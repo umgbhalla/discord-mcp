@@ -1,0 +1,25 @@
+# cargo deny check advisories bans sources
+
+[advisories]
+ignore = [
+    # Marvin timing attack on RSA decryption; no fixed rsa release exists.
+    # Not exploitable here: the key is generated per QR login and only
+    # decrypts a handful of payloads from Discord, locally.
+    { id = "RUSTSEC-2023-0071", reason = "ephemeral key, local decryption only" },
+    # Unmaintained zbus internals behind keyring's Linux Secret Service store.
+    { id = "RUSTSEC-2026-0370", reason = "transitive via keyring; no maintained alternative yet" },
+    { id = "RUSTSEC-2026-0371", reason = "transitive via keyring; no maintained alternative yet" },
+    { id = "RUSTSEC-2026-0372", reason = "transitive via keyring; no maintained alternative yet" },
+]
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-git = "deny"
+# Chrome 152+ TLS is only in git so far (see Cargo.toml).
+allow-git = [
+    "https://github.com/0x676e67/wreq",
+    "https://github.com/0x676e67/wreq-util",
+    "https://github.com/0x676e67/btls",
+]
