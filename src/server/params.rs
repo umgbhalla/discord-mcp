@@ -40,9 +40,9 @@ pub struct ReadParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SearchParams {
-    /// Search a whole server. Give this or `channel_id` (for DMs, give only `channel_id`).
+    /// Search a whole server. Give this or `channel_id`.
     pub guild_id: Option<String>,
-    /// Restrict to one channel, or search a DM when `guild_id` is absent.
+    /// Search one channel, thread or DM.
     pub channel_id: Option<String>,
     /// Text to search for.
     pub content: Option<String>,

@@ -13,7 +13,7 @@ use base64::{
 };
 use rsa::{Oaep, RsaPrivateKey, pkcs8::EncodePublicKey, rand_core::OsRng};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use wreq::ws::message::Message;
 
 use crate::discord::Discord;
@@ -82,6 +82,11 @@ pub async fn login(discord: &Discord, mut on_step: impl FnMut(Step)) -> Result<S
                     .as_str()
                     .context("remote auth gateway sent no fingerprint")?
                     .to_owned();
+                // The QR code must point at our key, or someone else's
+                // session would get the login.
+                if fingerprint != URL_SAFE_NO_PAD.encode(Sha256::digest(public_key.as_bytes())) {
+                    bail!("remote auth gateway sent a fingerprint for another key; try again");
+                }
                 on_step(Step::Code(format!("https://discord.com/ra/{fingerprint}")));
             }
             "pending_ticket" => {

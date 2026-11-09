@@ -226,10 +226,22 @@ impl DiscordServer {
             Some("me") => Some(self.discord.whoami().await.map_err(|e| tool_error(&e))?.id),
             other => other.map(str::to_owned),
         };
-        // A channel filter only applies to a server-wide search.
-        let channel_filter = p.guild_id.as_ref().and(p.channel_id.clone());
+        // Only DMs have their own search; a server channel is a filter on its
+        // server's search.
+        let guild_id = match (p.guild_id, p.channel_id.as_deref()) {
+            (None, Some(channel)) => self
+                .discord
+                .guild_of(channel)
+                .await
+                .map_err(|e| tool_error(&e))?,
+            (guild_id, _) => guild_id,
+        };
+        let channel_filter = guild_id.as_ref().and(p.channel_id.clone());
         let query = Query::new()
             .set("limit", 25)
+            // Discord leaves NSFW channels out unless asked, even when
+            // searching one; it ignores this for accounts that can't see them.
+            .set("include_nsfw", true)
             .set_opt("channel_id", channel_filter)
             .set_opt("content", p.content)
             .set_opt("author_id", p.author_id)
@@ -247,7 +259,7 @@ impl DiscordServer {
             .set_opt("offset", p.offset);
         let mut result = self
             .discord
-            .search(p.guild_id.as_deref(), p.channel_id.as_deref(), &query)
+            .search(guild_id.as_deref(), p.channel_id.as_deref(), &query)
             .await
             .map_err(|e| tool_error(&e))?;
         result.messages = self.readable(result.messages).await.messages;

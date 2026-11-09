@@ -25,6 +25,9 @@ const QUERY: &str = "/?encoding=json&v=9&compress=zlib-stream";
 /// mautrix-discord use them).
 const CAPABILITIES: u64 = 1_734_653;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// The web client's quality-of-service heartbeat version.
+const QOS_VERSION: u64 = 31;
+const TIME_SPENT_INTERVAL: Duration = Duration::from_mins(30);
 
 mod op {
     pub const DISPATCH: u64 = 0;
@@ -35,12 +38,16 @@ mod op {
     pub const INVALID_SESSION: u64 = 9;
     pub const HELLO: u64 = 10;
     pub const HEARTBEAT_ACK: u64 = 11;
+    pub const QOS_HEARTBEAT: u64 = 40;
+    pub const UPDATE_TIME_SPENT_SESSION_ID: u64 = 41;
 }
 
 mod close {
+    pub const NOT_AUTHENTICATED: u16 = 4003;
     pub const AUTHENTICATION_FAILED: u16 = 4004;
     pub const INVALID_SEQ: u16 = 4007;
     pub const SESSION_TIMED_OUT: u16 = 4009;
+    pub const TOO_MANY_SESSIONS: u16 = 4015;
 }
 
 /// What lets a closed connection be resumed.
@@ -58,8 +65,12 @@ struct Wants {
 }
 
 enum End {
-    /// Connect again, resuming if the session allows.
+    /// Connect again after a backoff, resuming if the session allows.
     Reconnect,
+    /// Discord asked to reconnect: do it right away.
+    ReconnectNow,
+    /// Retrying soon won't help: wait the longest backoff.
+    Throttled,
     /// The token changed or the user went offline: close without backoff.
     Stopped,
     /// Discord rejected the token.
@@ -98,6 +109,13 @@ async fn run(discord: Arc<Discord>) {
         let started = Instant::now();
         match connect(&discord, token.clone(), &mut session, &mut wants).await {
             Ok(End::Reconnect) => tracing::debug!("gateway reconnecting"),
+            Ok(End::ReconnectNow) => continue,
+            Ok(End::Throttled) => {
+                tracing::warn!(
+                    "too many Discord sessions open; close some clients. Retrying in a minute"
+                );
+                backoff = MAX_BACKOFF;
+            }
             Ok(End::Stopped) => {
                 session = Session::default();
                 discord.live.reset();
@@ -189,6 +207,8 @@ impl Connection<'_> {
     ) -> Result<End> {
         let mut commands = self.discord.live.command_rx.lock().await;
         let mut next_heartbeat = Instant::now() + interval.mul_f64(jitter());
+        let mut time_spent =
+            tokio::time::interval_at(Instant::now() + TIME_SPENT_INTERVAL, TIME_SPENT_INTERVAL);
         let mut acked = true;
         loop {
             tokio::select! {
@@ -196,9 +216,12 @@ impl Connection<'_> {
                     if !acked {
                         return Ok(End::Reconnect); // zombie connection
                     }
-                    self.send(op::HEARTBEAT, json!(session.seq)).await?;
+                    self.heartbeat(session).await?;
                     acked = false;
                     next_heartbeat = Instant::now() + interval;
+                }
+                _ = time_spent.tick(), if session.id.is_some() => {
+                    self.update_time_spent(session).await?;
                 }
                 changed = wants.token.changed() => {
                     if changed.is_err() || wants.token.borrow().as_deref() != Some(self.token.as_str()) {
@@ -210,7 +233,7 @@ impl Connection<'_> {
                         return Ok(self.stop().await);
                     }
                 }
-                Some(command) = commands.recv() => {
+                Some(command) = commands.recv(), if self.discord.live.is_ready() => {
                     self.ws.send(Message::text(command.to_string())).await?;
                 }
                 payload = self.read() => {
@@ -238,17 +261,18 @@ impl Connection<'_> {
                 let (event, data) = (payload["t"].as_str().unwrap_or_default(), &payload["d"]);
                 if event == "READY" {
                     self.on_ready(data, session);
+                    self.update_time_spent(session).await?;
                 }
                 self.discord.live.handle(event, data);
             }
-            Some(op::HEARTBEAT) => self.send(op::HEARTBEAT, json!(session.seq)).await?,
-            Some(op::RECONNECT) => return Ok(Some(End::Reconnect)),
+            Some(op::HEARTBEAT) => self.heartbeat(session).await?,
+            Some(op::RECONNECT) => return Ok(Some(End::ReconnectNow)),
             Some(op::INVALID_SESSION) => {
                 if payload["d"] != true {
                     *session = Session::default();
                 }
                 tokio::time::sleep(Duration::from_secs_f64(1.0 + 4.0 * jitter())).await;
-                return Ok(Some(End::Reconnect));
+                return Ok(Some(End::ReconnectNow));
             }
             _ => {}
         }
@@ -267,6 +291,22 @@ impl Connection<'_> {
             }
             self.discord.set_token(Some(self.token.clone()));
         }
+    }
+
+    /// A heartbeat as the web client sends it, with its quality-of-service report: an open,
+    /// focused window.
+    async fn heartbeat(&mut self, session: &Session) -> Result<()> {
+        let qos = json!({ "active": true, "ver": QOS_VERSION, "reasons": ["foregrounded"] });
+        self.send(op::QOS_HEARTBEAT, json!({ "seq": session.seq, "qos": qos }))
+            .await
+    }
+
+    /// Reports the analytics session, on connect and every 30 minutes, each
+    /// time followed by a heartbeat as the web client does.
+    async fn update_time_spent(&mut self, session: &Session) -> Result<()> {
+        let payload = self.discord.time_spent_session().await.clone();
+        self.send(op::UPDATE_TIME_SPENT_SESSION_ID, payload).await?;
+        self.heartbeat(session).await
     }
 
     /// Closes with 1000, which ends the session so Discord shows the user
@@ -309,10 +349,11 @@ fn closed(error: &anyhow::Error, session: &mut Session) -> Option<End> {
     let Closed(code) = error.downcast_ref::<Closed>()?;
     Some(match *code {
         close::AUTHENTICATION_FAILED => End::AuthFailed,
-        close::INVALID_SEQ | close::SESSION_TIMED_OUT => {
+        close::NOT_AUTHENTICATED | close::INVALID_SEQ | close::SESSION_TIMED_OUT => {
             *session = Session::default();
             End::Reconnect
         }
+        close::TOO_MANY_SESSIONS => End::Throttled,
         _ => End::Reconnect,
     })
 }

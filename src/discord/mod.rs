@@ -3,14 +3,14 @@
 
 mod model;
 
-use std::time::Duration;
+use std::{fmt::Write, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use tokio::sync::{OnceCell, watch};
 use wreq::{
     Method, StatusCode,
-    header::{HeaderMap, HeaderValue},
+    header::{HeaderMap, HeaderValue, RETRY_AFTER},
 };
 
 pub use self::model::{Channel, Dm, Guild, Message, SearchResult, Thread, User};
@@ -26,6 +26,9 @@ const APP_REFERER: &str = "https://discord.com/channels/@me";
 const LOGIN_REFERER: &str = "https://discord.com/login";
 /// Longest rate-limit wait worth sitting through inside a tool call.
 const MAX_RETRY_WAIT_SECS: f64 = 15.0;
+const MAX_ATTEMPTS: u32 = 4;
+/// Server errors Discord says to retry with a backoff.
+const RETRIED_SERVER_ERRORS: [u16; 7] = [502, 503, 504, 507, 522, 523, 524];
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
@@ -146,6 +149,10 @@ impl Discord {
         self.identity().await.gateway_properties()
     }
 
+    pub async fn time_spent_session(&self) -> &Value {
+        self.identity().await.time_spent_session()
+    }
+
     /// Opens a websocket the way Chrome does from the web app.
     pub async fn websocket(&self, url: &str) -> Result<wreq::ws::WebSocket> {
         self.identity().await;
@@ -187,8 +194,8 @@ impl Discord {
         result
     }
 
-    /// Sends a request, retrying rate limits (429) and search-index warmups
-    /// (202) a few times.
+    /// Sends a request, retrying rate limits (429), resources still being
+    /// prepared such as a search index (202), and transient server errors.
     async fn send(
         &self,
         method: Method,
@@ -197,48 +204,67 @@ impl Discord {
         body: Option<&Value>,
         headers: HeaderMap,
     ) -> Result<Value> {
-        for _ in 0..3 {
+        let mut not_ready = 0;
+        let mut server_errors = 0;
+        for _ in 0..MAX_ATTEMPTS {
+            let mut params = query.0.clone();
+            if not_ready > 0 {
+                params.push(("attempts", not_ready.to_string()));
+            }
             let mut request = self
                 .http
                 .request(method.clone(), format!("{API}{path}"))
                 .default_headers(false)
                 .headers(headers.clone())
-                .query(&query.0);
+                .query(&params);
             if let Some(body) = body {
                 request = request.json(body);
             }
             let response = request.send().await?;
             let status = response.status();
+            let retry_after_header = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
             let bytes = response.bytes().await?;
             let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
 
-            match status {
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::ACCEPTED
-                    if value.get("retry_after").is_some() =>
-                {
-                    let wait = value["retry_after"].as_f64().unwrap_or(1.0);
-                    if wait > MAX_RETRY_WAIT_SECS {
-                        bail!("Discord rate limit: retry after {wait:.0}s");
-                    }
-                    tokio::time::sleep(Duration::from_secs_f64(wait.max(0.5))).await;
-                }
+            let wait = match status {
                 StatusCode::UNAUTHORIZED => return Err(AuthError::Rejected.into()),
-                status if status.is_success() => return Ok(value),
-                status => {
-                    if value.get("captcha_key").is_some() {
-                        bail!(
-                            "Discord requires a captcha for this action; do it once in the official client and retry"
-                        );
-                    }
-                    let message = value["message"].as_str().map_or_else(
-                        || String::from_utf8_lossy(&bytes).chars().take(300).collect(),
-                        str::to_owned,
-                    );
-                    bail!("Discord API {} on {path}: {message}", status.as_u16());
+                // Error codes 11xxxx: not available yet, retry_after 0 or
+                // missing means about 5s.
+                StatusCode::ACCEPTED
+                    if value["code"]
+                        .as_u64()
+                        .is_some_and(|c| (110_000..120_000).contains(&c)) =>
+                {
+                    not_ready += 1;
+                    value["retry_after"]
+                        .as_f64()
+                        .filter(|&s| s > 0.0)
+                        .unwrap_or(5.0)
                 }
+                status if status.is_success() => return Ok(value),
+                // Cloudflare's 429s are HTML with only the header; without
+                // either, retrying is unwelcome.
+                StatusCode::TOO_MANY_REQUESTS => {
+                    match value["retry_after"].as_f64().or(retry_after_header) {
+                        Some(wait) => wait,
+                        None => bail!("Discord blocked requests to {path} (HTTP 429)"),
+                    }
+                }
+                status if RETRIED_SERVER_ERRORS.contains(&status.as_u16()) => {
+                    server_errors += 1;
+                    f64::from(1 + 2 * server_errors)
+                }
+                status => bail!(api_error(status, path, &value, &bytes)),
+            };
+            if wait > MAX_RETRY_WAIT_SECS {
+                bail!("Discord asks to wait {wait:.0}s before retrying {path}");
             }
+            tokio::time::sleep(Duration::from_secs_f64(wait.max(0.5))).await;
         }
-        bail!("Discord kept rate limiting {path}; try again later")
+        bail!("Discord didn't complete {path} after {MAX_ATTEMPTS} tries; try again later")
     }
 
     // ---- login ----
@@ -338,6 +364,17 @@ impl Discord {
         })
     }
 
+    /// The guild of a channel, or `None` for a DM.
+    pub async fn guild_of(&self, channel_id: &str) -> Result<Option<String>> {
+        if let Some(guild_id) = self.live.guild_of(channel_id) {
+            return Ok(Some(guild_id));
+        }
+        let channel = self
+            .get(&format!("/channels/{channel_id}"), &Query::new())
+            .await?;
+        Ok(channel["guild_id"].opt_string())
+    }
+
     pub async fn pins(&self, channel_id: &str) -> Result<Vec<Message>> {
         let pins = self
             .get(
@@ -382,7 +419,7 @@ impl Discord {
         files: &[String],
     ) -> Result<Message> {
         let mut body = json!({
-            "content": content, "nonce": snowflake::now(), "tts": false, "flags": 0,
+            "content": content, "nonce": snowflake::now().to_string(), "tts": false, "flags": 0,
         });
         if let Some(message_id) = reply_to {
             body["message_reference"] =
@@ -415,29 +452,20 @@ impl Discord {
                 .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
             files.push((name, bytes));
         }
-        let requests: Vec<Value> = files
-            .iter()
-            .enumerate()
-            .map(|(i, (name, bytes))| {
-                json!({ "id": i.to_string(), "filename": name, "file_size": bytes.len(), "is_clip": false })
-            })
-            .collect();
-        let slots = self
-            .call(
-                Method::POST,
-                &format!("/channels/{channel_id}/attachments"),
-                &Query::new(),
-                Some(&json!({ "files": requests })),
-            )
-            .await?;
-
         let headers = self.identity().await.upload_headers();
         let mut attachments = Vec::with_capacity(files.len());
-        for (i, ((name, bytes), slot)) in files
-            .into_iter()
-            .zip(slots["attachments"].items())
-            .enumerate()
-        {
+        for (i, (name, bytes)) in files.into_iter().enumerate() {
+            // The web app asks for one upload URL per file.
+            let request = json!({ "id": (i + 1).to_string(), "filename": name, "file_size": bytes.len(), "is_clip": false });
+            let slots = self
+                .call(
+                    Method::POST,
+                    &format!("/channels/{channel_id}/attachments"),
+                    &Query::new(),
+                    Some(&json!({ "files": [request] })),
+                )
+                .await?;
+            let slot = &slots["attachments"][0];
             let url = slot["upload_url"]
                 .as_str()
                 .context("Discord gave no upload URL")?;
@@ -504,6 +532,50 @@ impl Discord {
     }
 }
 
+/// Describes a failed request: Discord's message and error code, plus the
+/// per-field reasons of a form error.
+fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> String {
+    if let Some(reason) = value["captcha_key"].get(0).and_then(Value::as_str) {
+        return format!(
+            "Discord wants a captcha for {path} ({reason}), which this server can't solve; do it in the official client"
+        );
+    }
+    let mut text = format!("Discord API {} on {path}: ", status.as_u16());
+    match value["message"].as_str() {
+        Some(message) => text.push_str(message),
+        None => text.extend(String::from_utf8_lossy(body).chars().take(300)),
+    }
+    if let Some(code) = value["code"].as_u64() {
+        let _ = write!(text, " (code {code})");
+    }
+    let mut fields = Vec::new();
+    field_errors(&value["errors"], "", &mut fields);
+    if !fields.is_empty() {
+        text.push_str(": ");
+        text.push_str(&fields.join("; "));
+    }
+    text
+}
+
+/// Flattens `{"content": {"_errors": [{"message": ...}]}}` into
+/// `content: ...`.
+fn field_errors(errors: &Value, path: &str, out: &mut Vec<String>) {
+    let Some(map) = errors.as_object() else {
+        return;
+    };
+    for (key, value) in map {
+        if key == "_errors" {
+            for error in value.items() {
+                out.push(format!("{path}: {}", error["message"].string()));
+            }
+        } else if path.is_empty() {
+            field_errors(value, key, out);
+        } else {
+            field_errors(value, &format!("{path}.{key}"), out);
+        }
+    }
+}
+
 /// Percent-encodes a path segment, keeping `:` for `name:id` emoji.
 fn percent_encode(segment: &str) -> String {
     segment
@@ -515,4 +587,34 @@ fn percent_encode(segment: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_form_errors() {
+        let body = json!({
+            "code": 50035,
+            "message": "Invalid Form Body",
+            "errors": {
+                "content": {"_errors": [{"code": "BASE_TYPE_MAX_LENGTH", "message": "Too long."}]},
+                "message_reference": {"message_id": {"_errors": [{"message": "Unknown message"}]}},
+            },
+        });
+        assert_eq!(
+            api_error(StatusCode::BAD_REQUEST, "/x", &body, b""),
+            "Discord API 400 on /x: Invalid Form Body (code 50035): content: Too long.; message_reference.message_id: Unknown message"
+        );
+        assert!(
+            api_error(
+                StatusCode::BAD_REQUEST,
+                "/x",
+                &json!({"captcha_key": ["captcha-required"]}),
+                b""
+            )
+            .contains("captcha-required")
+        );
+    }
 }

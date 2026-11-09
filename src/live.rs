@@ -16,10 +16,14 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::json::ValueExt;
+use crate::{json::ValueExt, snowflake};
 
 /// Gateway opcode for Request Guild Members.
 const REQUEST_GUILD_MEMBERS: u8 = 8;
+/// Relationship type of a blocked user.
+const BLOCKED: u64 = 2;
+/// Message type of a user leaving a group DM.
+const RECIPIENT_REMOVE: u64 = 2;
 
 pub struct Live {
     state: Mutex<State>,
@@ -36,8 +40,11 @@ struct State {
     guild_names: HashMap<String, String>,
     channels: HashMap<String, ChannelInfo>,
     read_states: HashMap<String, ReadState>,
-    /// Muted guild and channel IDs.
-    muted: HashSet<String>,
+    /// Notification settings by guild ID; `""` holds the DM settings.
+    settings: HashMap<String, Settings>,
+    /// The user's own roles by guild ID.
+    my_roles: HashMap<String, HashSet<String>>,
+    blocked: HashSet<String>,
     users: HashMap<String, KnownUser>,
     /// Role ID -> name, across all guilds (snowflakes are globally unique).
     role_names: HashMap<String, String>,
@@ -47,7 +54,48 @@ struct ChannelInfo {
     /// `#name` for guild channels, `@user` for DMs.
     name: String,
     guild_id: Option<String>,
+    /// Category of a channel, or channel of a thread.
+    parent_id: Option<String>,
     last_message_id: u64,
+}
+
+#[derive(Default)]
+struct Settings {
+    muted: Option<Mute>,
+    muted_channels: HashMap<String, Mute>,
+    suppress_everyone: bool,
+    suppress_roles: bool,
+}
+
+impl Settings {
+    fn from_json(settings: &Value) -> Self {
+        Self {
+            muted: Mute::from_json(settings),
+            muted_channels: settings["channel_overrides"]
+                .items()
+                .filter_map(|o| Some((o["channel_id"].string(), Mute::from_json(o)?)))
+                .collect(),
+            suppress_everyone: settings["suppress_everyone"] == true,
+            suppress_roles: settings["suppress_roles"] == true,
+        }
+    }
+}
+
+/// A mute, ending at the instant of this snowflake or never.
+#[derive(Clone, Copy)]
+struct Mute(Option<u64>);
+
+impl Mute {
+    fn from_json(settings: &Value) -> Option<Self> {
+        let end = settings["mute_config"]["end_time"]
+            .as_str()
+            .and_then(|end| snowflake::parse(end).ok()?.parse().ok());
+        (settings["muted"] == true).then_some(Self(end))
+    }
+
+    fn active(self, now: u64) -> bool {
+        self.0.is_none_or(|end| end > now)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -136,19 +184,77 @@ impl Live {
                     .role_names
                     .insert(role["id"].string(), role["name"].string());
             }
-            "CHANNEL_CREATE" | "THREAD_CREATE" => {
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
                 self.state()
                     .add_channel(data, data["guild_id"].opt_string());
             }
+            "THREAD_LIST_SYNC" => {
+                let mut state = self.state();
+                for thread in data["threads"].items() {
+                    state.add_channel(thread, data["guild_id"].opt_string());
+                }
+            }
+            "CHANNEL_DELETE" | "THREAD_DELETE" => {
+                let mut state = self.state();
+                let id = data["id"].string();
+                state.channels.remove(&id);
+                state.read_states.remove(&id);
+            }
+            // Without `unavailable`, the user left or was removed.
+            "GUILD_DELETE" if data["unavailable"] != true => {
+                let guild_id = data["id"].opt_string();
+                self.state()
+                    .channels
+                    .retain(|_, channel| channel.guild_id != guild_id);
+            }
+            // In large guilds Discord sends new message IDs this way instead
+            // of MESSAGE_CREATE.
+            "PASSIVE_UPDATE_V2" => {
+                let mut state = self.state();
+                for update in data["updated_channels"].items() {
+                    if let Some(channel) = state
+                        .channels
+                        .get_mut(update["id"].as_str().unwrap_or_default())
+                    {
+                        channel.last_message_id = channel
+                            .last_message_id
+                            .max(update["last_message_id"].snowflake());
+                    }
+                }
+            }
+            "USER_GUILD_SETTINGS_UPDATE" => {
+                let guild_id = data["guild_id"].string();
+                self.state()
+                    .settings
+                    .insert(guild_id, Settings::from_json(data));
+            }
+            "GUILD_MEMBER_UPDATE" => {
+                let mut state = self.state();
+                if data["user"]["id"].as_str() == Some(&state.my_id) {
+                    let roles = data["roles"].items().map(ValueExt::string).collect();
+                    state.my_roles.insert(data["guild_id"].string(), roles);
+                }
+            }
+            "RELATIONSHIP_ADD" if data["type"] == BLOCKED => {
+                self.state().blocked.insert(data["id"].string());
+            }
+            "RELATIONSHIP_REMOVE" => {
+                self.state()
+                    .blocked
+                    .remove(data["id"].as_str().unwrap_or_default());
+            }
             "MESSAGE_CREATE" => self.state().on_message(data),
             "MESSAGE_ACK" => {
-                let read = ReadState {
-                    last_acked_id: data["message_id"].snowflake(),
-                    mention_count: data["mention_count"].as_u64().unwrap_or(0),
-                };
-                self.state()
+                let mut state = self.state();
+                let read = state
                     .read_states
-                    .insert(data["channel_id"].string(), read);
+                    .entry(data["channel_id"].string())
+                    .or_default();
+                read.last_acked_id = data["message_id"].snowflake();
+                // Left out when unchanged.
+                if let Some(mentions) = data["mention_count"].as_u64() {
+                    read.mention_count = mentions;
+                }
             }
             "GUILD_MEMBERS_CHUNK" => {
                 let waiter = data["nonce"]
@@ -167,17 +273,14 @@ impl Live {
     /// or they mention the user.
     pub fn unread(&self, include_muted: bool) -> Vec<Unread> {
         let state = self.state();
+        let now = snowflake::now();
         let mut unread: Vec<(u64, Unread)> = state
             .channels
             .iter()
             .filter_map(|(id, channel)| {
                 let read = state.read_states.get(id)?;
-                let muted = state.muted.contains(id)
-                    || channel
-                        .guild_id
-                        .as_ref()
-                        .is_some_and(|g| state.muted.contains(g));
-                let visible = include_muted || !muted || read.mention_count > 0;
+                let visible =
+                    include_muted || read.mention_count > 0 || !state.is_muted(id, channel, now);
                 (channel.last_message_id > read.last_acked_id && visible).then(|| {
                     let unread = Unread {
                         channel_id: id.clone(),
@@ -220,6 +323,11 @@ impl Live {
         out
     }
 
+    /// The guild of a known server channel or thread.
+    pub fn guild_of(&self, channel_id: &str) -> Option<String> {
+        self.state().channels.get(channel_id)?.guild_id.clone()
+    }
+
     /// Users whose username or display name contains `query`: friends, DM
     /// partners and authors seen since connecting.
     pub fn find_known_users(&self, query: &str) -> Vec<FoundUser> {
@@ -250,9 +358,9 @@ impl Live {
         let command = json!({ "op": REQUEST_GUILD_MEMBERS, "d": {
             "guild_id": [guild_id], "query": query, "limit": 10, "presences": false, "nonce": nonce,
         }});
-        if self.commands.send(command).is_err() {
-            bail!("the Discord gateway is not running");
-        }
+        self.commands
+            .send(command)
+            .expect("Live holds the receiver");
         let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_secs(10), reply_rx).await else {
             self.member_requests().remove(&nonce);
             bail!("Discord didn't answer the member search in time");
@@ -286,9 +394,25 @@ impl State {
         }
         for relationship in ready["relationships"].items() {
             state.add_user(&relationship["user"]);
+            if relationship["type"] == BLOCKED {
+                state.blocked.insert(relationship["id"].string());
+            }
         }
-        for guild in ready["guilds"].items() {
+        // merged_members has the user's own member object for each guild,
+        // in the order of `guilds`.
+        let members = ready["merged_members"]
+            .items()
+            .map(Some)
+            .chain(std::iter::repeat(None));
+        for (guild, members) in ready["guilds"].items().zip(members) {
             state.add_guild(guild);
+            let me = members.into_iter().flat_map(ValueExt::items).find(|m| {
+                m["user_id"].as_str().or_else(|| m["user"]["id"].as_str()) == Some(&state.my_id)
+            });
+            if let Some(me) = me {
+                let roles = me["roles"].items().map(ValueExt::string).collect();
+                state.my_roles.insert(guild["id"].string(), roles);
+            }
         }
         for channel in ready["private_channels"].items() {
             for user in channel["recipients"].items() {
@@ -307,18 +431,69 @@ impl State {
             }
         }
         for settings in versioned(&ready["user_guild_settings"]) {
-            if settings["muted"] == true
-                && let Some(guild_id) = settings["guild_id"].as_str()
-            {
-                state.muted.insert(guild_id.to_owned());
-            }
-            for channel in settings["channel_overrides"].items() {
-                if channel["muted"] == true {
-                    state.muted.insert(channel["channel_id"].string());
-                }
-            }
+            state
+                .settings
+                .insert(settings["guild_id"].string(), Settings::from_json(settings));
         }
         state
+    }
+
+    /// Whether the channel is muted, directly, through its category (or a
+    /// thread's channel and that one's category), or through its guild.
+    fn is_muted(&self, id: &str, channel: &ChannelInfo, now: u64) -> bool {
+        let Some(settings) = self
+            .settings
+            .get(channel.guild_id.as_deref().unwrap_or_default())
+        else {
+            return false;
+        };
+        if settings.muted.is_some_and(|m| m.active(now)) {
+            return true;
+        }
+        let mut next = Some(id);
+        while let Some(id) = next {
+            if settings
+                .muted_channels
+                .get(id)
+                .is_some_and(|m| m.active(now))
+            {
+                return true;
+            }
+            next = self.channels.get(id).and_then(|c| c.parent_id.as_deref());
+        }
+        false
+    }
+
+    /// Whether a message from someone else counts as a mention, as the
+    /// official clients count them.
+    /// <https://docs.discord.food/topics/read-state#channel-read-state-automations>
+    fn counts_as_mention(&self, message: &Value, channel_id: &str, now: u64) -> bool {
+        if message["author"]["id"]
+            .as_str()
+            .is_some_and(|author| self.blocked.contains(author))
+        {
+            return false;
+        }
+        let mentions_me = message["mentions"]
+            .items()
+            .any(|u| u["id"].as_str() == Some(&self.my_id));
+        let Some(guild_id) = message["guild_id"].as_str() else {
+            // Every DM message counts, unless the DM is muted.
+            let muted = self
+                .channels
+                .get(channel_id)
+                .is_some_and(|c| self.is_muted(channel_id, c, now));
+            return message["type"] != RECIPIENT_REMOVE && (mentions_me || !muted);
+        };
+        let settings = self.settings.get(guild_id);
+        let everyone =
+            message["mention_everyone"] == true && !settings.is_some_and(|s| s.suppress_everyone);
+        let my_roles = self.my_roles.get(guild_id);
+        let role = !settings.is_some_and(|s| s.suppress_roles)
+            && message["mention_roles"].items().any(|r| {
+                my_roles.is_some_and(|mine| mine.contains(r.as_str().unwrap_or_default()))
+            });
+        mentions_me || everyone || role
     }
 
     fn add_user(&mut self, user: &Value) {
@@ -360,10 +535,17 @@ impl State {
             Some(name) => name.to_owned(),
             None => self.dm_name(channel),
         };
+        // Updates may leave out the last message ID.
+        let last_message_id = self
+            .channels
+            .get(&id)
+            .map_or(0, |c| c.last_message_id)
+            .max(channel["last_message_id"].snowflake());
         let info = ChannelInfo {
             name,
             guild_id,
-            last_message_id: channel["last_message_id"].snowflake(),
+            parent_id: channel["parent_id"].opt_string(),
+            last_message_id,
         };
         self.channels.insert(id, info);
     }
@@ -396,22 +578,22 @@ impl State {
             ChannelInfo {
                 name,
                 guild_id,
+                parent_id: None,
                 last_message_id: 0,
             }
         });
         channel.last_message_id = channel.last_message_id.max(message_id);
 
+        let from_me = message["author"]["id"].as_str() == Some(&self.my_id);
+        let mention = !from_me && self.counts_as_mention(message, &channel_id, snowflake::now());
         let read = self.read_states.entry(channel_id).or_default();
-        let mentions_me = message["mentions"]
-            .items()
-            .any(|u| u["id"].as_str() == Some(&self.my_id));
-        if message["author"]["id"].as_str() == Some(&self.my_id) {
+        if from_me {
             // Sending a message acknowledges the channel.
             *read = ReadState {
                 last_acked_id: message_id,
                 mention_count: 0,
             };
-        } else if mentions_me || message["mention_everyone"] == true {
+        } else if mention {
             read.mention_count += 1;
         }
     }
@@ -497,5 +679,83 @@ mod tests {
             live.resolve_mentions("hey <@&55> see <#100>, not <@&99> or <3"),
             "hey @Miners see #general, not <@&99> or <3"
         );
+    }
+
+    #[test]
+    fn follows_mutes_and_mention_rules() {
+        let live = Live::new();
+        live.handle(
+            "READY",
+            &json!({
+                "user": {"id": "1"},
+                "guilds": [{"id": "10", "properties": {"name": "G"}, "channels": [
+                    {"id": "90", "name": "cat", "type": 4},
+                    {"id": "100", "name": "in-cat", "parent_id": "90", "last_message_id": "500"},
+                    {"id": "101", "name": "big", "last_message_id": "400"},
+                ]}],
+                "merged_members": [[{"user_id": "1", "roles": ["77"]}]],
+                "read_state": {"entries": [
+                    {"id": "100", "last_message_id": "400"},
+                    {"id": "101", "last_message_id": "400"},
+                ]},
+                "user_guild_settings": {"entries": [
+                    {"guild_id": "10", "suppress_everyone": true, "channel_overrides": [
+                        {"channel_id": "90", "muted": true, "mute_config": null},
+                    ]},
+                ]},
+            }),
+        );
+        let names = || {
+            live.unread(false)
+                .into_iter()
+                .map(|u| u.name)
+                .collect::<Vec<_>>()
+        };
+        // Muted through its category.
+        assert_eq!(names(), Vec::<String>::new());
+
+        // A large guild reports new messages as passive updates.
+        live.handle(
+            "PASSIVE_UPDATE_V2",
+            &json!({"guild_id": "10", "updated_channels": [{"id": "101", "last_message_id": "600"}]}),
+        );
+        assert_eq!(names(), ["#big"]);
+
+        // A mute that already ended doesn't count.
+        live.handle(
+            "USER_GUILD_SETTINGS_UPDATE",
+            &json!({"guild_id": "10", "suppress_everyone": true, "channel_overrides": [
+                {"channel_id": "90", "muted": true, "mute_config": {"end_time": "2020-01-01T00:00:00+00:00"}},
+            ]}),
+        );
+        assert_eq!(names().len(), 2);
+
+        // Suppressed @everyone doesn't count; a mention of the user's role does.
+        let message = |id: &str, extra: Value| {
+            let mut message =
+                json!({"id": id, "channel_id": "101", "guild_id": "10", "author": {"id": "2"}});
+            message
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            live.handle("MESSAGE_CREATE", &message);
+        };
+        message("700", json!({"mention_everyone": true}));
+        message("701", json!({"mention_roles": ["77"]}));
+        let big = |live: &Live| {
+            live.unread(false)
+                .into_iter()
+                .find(|u| u.name == "#big")
+                .unwrap()
+                .mentions
+        };
+        assert_eq!(big(&live), 1);
+
+        // An ack without mention_count keeps it.
+        live.handle(
+            "MESSAGE_ACK",
+            &json!({"channel_id": "101", "message_id": "650"}),
+        );
+        assert_eq!(big(&live), 1);
     }
 }

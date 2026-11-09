@@ -3,7 +3,10 @@
 //! Chrome's order, and the `X-Super-Properties` the app sends, with the live
 //! client build number read from discord.com the way the app gets it.
 
-use std::{fmt::Write, time::Duration};
+use std::{
+    fmt::Write,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -161,6 +164,7 @@ pub fn websocket_headers() -> (HeaderMap, OrigHeaderMap) {
 pub struct Identity {
     super_properties: HeaderValue,
     gateway_properties: Value,
+    time_spent_session: Value,
     timezone: Option<HeaderValue>,
 }
 
@@ -185,13 +189,20 @@ impl Identity {
             "client_event_source": null,
             "client_launch_id": uuid_v4(),
         });
+        let heartbeat_session_id = uuid_v4();
+        let time_spent_session = json!({
+            "initialization_timestamp": unix_ms(),
+            "session_id": heartbeat_session_id,
+            "client_launch_id": common["client_launch_id"],
+        });
         let mut super_properties = common.clone();
         super_properties["launch_signature"] = json!(launch_signature());
-        super_properties["client_heartbeat_session_id"] = json!(uuid_v4());
+        super_properties["client_heartbeat_session_id"] = json!(heartbeat_session_id);
         super_properties["client_app_state"] = json!("focused");
         let mut gateway_properties = common;
         gateway_properties["is_fast_connect"] = json!(true);
         Self {
+            time_spent_session,
             super_properties: HeaderValue::from_str(&STANDARD.encode(super_properties.to_string()))
                 .expect("base64 is a valid header value"),
             gateway_properties,
@@ -202,6 +213,12 @@ impl Identity {
     /// The `properties` of a gateway IDENTIFY.
     pub const fn gateway_properties(&self) -> &Value {
         &self.gateway_properties
+    }
+
+    /// The gateway's Update Time Spent Session ID payload: the analytics
+    /// heartbeat session this launch reports in `X-Super-Properties`.
+    pub const fn time_spent_session(&self) -> &Value {
+        &self.time_spent_session
     }
 
     /// Headers of an API request from the web app at `referer`.
@@ -257,6 +274,13 @@ fn header_order(names: &[&'static str]) -> OrigHeaderMap {
         order.insert(name);
     }
     order
+}
+
+fn unix_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
 }
 
 fn uuid_v4() -> String {

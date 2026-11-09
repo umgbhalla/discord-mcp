@@ -6,13 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// 2015-01-01T00:00:00Z in Unix milliseconds.
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
-/// The snowflake for the current instant, used as a message nonce.
-pub fn now() -> String {
+/// The snowflake for the current instant.
+pub fn now() -> u64 {
     let unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    from_unix_ms(i64::try_from(unix_ms).unwrap_or(i64::MAX)).to_string()
+    from_unix_ms(i64::try_from(unix_ms).unwrap_or(i64::MAX))
 }
 
 /// Parses a message ID, or a UTC date (`YYYY-MM-DD` or RFC 3339 like
