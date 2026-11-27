@@ -6,22 +6,25 @@ use discord_client::inbox::model::{
     SearchQuery,
 };
 use schemars::{JsonSchema, schema_for};
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value, json};
 
 use crate::params::{
-    ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams, FindUserParams,
-    GetMessage, GuildPage, Guilds, MentionsParams, MessageParams, Messages, NoArguments, PinPage,
-    PinsParams, ReactParams, ReadParams, SearchPage, SearchParams, SendParams, Threads,
-    ThreadsParams, UnreadChannels, UnreadParams, Users,
+    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
+    FindUserParams, GetMessage, GuildPage, Guilds, LoginParams, MentionsParams, MessageParams,
+    Messages, NoArguments, PinPage, PinsParams, ReactParams, ReadParams, SearchPage, SearchParams,
+    SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
-pub const LEGACY_VERSIONS: [&str; 2] = ["2025-06-18", "2025-11-25"];
-pub const SUPPORTED_VERSIONS: [&str; 3] = [LEGACY_VERSIONS[0], LEGACY_VERSIONS[1], MODERN_VERSION];
+pub const LATEST_LEGACY_VERSION: &str = "2025-11-25";
+pub const LEGACY_VERSIONS: [&str; 2] = ["2025-06-18", LATEST_LEGACY_VERSION];
+pub const SUPPORTED_VERSIONS: [&str; 3] =
+    [LEGACY_VERSIONS[0], LATEST_LEGACY_VERSION, MODERN_VERSION];
 
 pub const GET_ACCOUNT: &str = "discord_get_account";
 pub const GET_MESSAGE: &str = "discord_get_message";
+pub const GET_CHANNEL: &str = "discord_get_channel";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -104,14 +107,16 @@ impl ToolContract {
         self.surface == Surface::InboxRead
     }
 
-    pub fn definition(&self, hosted: bool) -> Value {
-        let input = if hosted && self.name == "discord_list_pins" {
-            schema::<PinsParams>()
-        } else {
-            (self.input_schema)()
-        };
+    pub fn definition(&self) -> Value {
+        let mut input = (self.input_schema)();
+        if let Some(limit) = self.default_page_size() {
+            input["properties"]["limit"]["default"] = json!(limit);
+            input["properties"]["limit"]["description"] =
+                json!("Items per page, 1–100, default 50.");
+        }
         let mut definition = json!({
             "name": self.name,
+            "title": self.title,
             "description": self.description,
             "inputSchema": input,
             "annotations": {
@@ -181,17 +186,26 @@ impl ToolContract {
         {
             return Err("Supply only one of before, after, or around".into());
         }
-        if self.name == "discord_find_user"
-            && args["query"].as_str().is_some_and(|q| q.trim().is_empty())
-        {
-            return Err("query must contain a name".into());
+        if self.name == "discord_find_user" {
+            if args["query"].as_str().is_some_and(|q| q.trim().is_empty()) {
+                return Err("query must contain a name".into());
+            }
+            if let Some(limit) = args["member_limit"].as_u64()
+                && (!(1..=100).contains(&limit) || args["guild_id"].is_null())
+            {
+                return Err("member_limit must be 1–100 and requires guild_id".into());
+            }
         }
-        if self.name == SEARCH
-            && args["content"]
+        if self.name == SEARCH {
+            if args["guild_id"].is_null() && args["channel_id"].is_null() {
+                return Err("Search needs guild_id or channel_id".into());
+            }
+            if args["content"]
                 .as_str()
                 .is_some_and(|query| query.chars().count() > 1024)
-        {
-            return Err("content must contain at most 1024 characters".into());
+            {
+                return Err("content must contain at most 1024 characters".into());
+            }
         }
         if self.name == REPLY {
             let count = args["content"].as_str().unwrap_or_default().chars().count();
@@ -213,9 +227,94 @@ impl ToolContract {
         }
         Ok(())
     }
+
+    /// Apply the advertised defaults before passing arguments to the implementation.
+    ///
+    /// # Errors
+    /// Returns an error when the caller's arguments do not meet the tool contract.
+    pub fn prepare(&self, args: Value) -> Result<Map<String, Value>, String> {
+        self.validate(&args)?;
+        let Value::Object(mut fields) = args else {
+            return Err("Discord tool arguments must be an object".into());
+        };
+        if let Some(limit) = self.default_page_size()
+            && fields.get("limit").is_none_or(Value::is_null)
+        {
+            fields.insert("limit".to_owned(), json!(limit));
+        }
+        Ok(fields)
+    }
+
+    fn default_page_size(&self) -> Option<u8> {
+        matches!(self.name, INBOX | HISTORY).then_some(50)
+    }
 }
 
 pub use crate::params::discord_id;
+
+/// Error details carried as JSON text in MCP tool error results.
+#[derive(Debug, Serialize)]
+pub struct ToolFailure {
+    #[serde(rename = "error")]
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<f64>,
+}
+
+impl ToolFailure {
+    /// Build the tool error from a Discord HTTP response. Delays are in seconds.
+    pub fn upstream(
+        status: u16,
+        body: &Value,
+        message: Option<String>,
+        retry_after: Option<f64>,
+    ) -> Self {
+        let retry_after = retry_after
+            .or_else(|| body["retry_after"].as_f64())
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+        let message = match status {
+            202 => "Discord is still indexing these results (HTTP 202)".into(),
+            429 => "Discord rate limit exceeded (HTTP 429)".into(),
+            _ => message.unwrap_or_else(|| format!("Discord request failed (HTTP {status})")),
+        };
+        let message = match retry_after {
+            Some(seconds) => format!("{message}. Retry after {seconds} seconds."),
+            None => message,
+        };
+        Self {
+            message,
+            status: Some(status),
+            code: body["code"].as_u64(),
+            retry_after,
+        }
+    }
+}
+
+impl From<String> for ToolFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+            code: None,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<&str> for ToolFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+/// Encodes an error in the text-based MCP error envelope.
+pub fn error_text(message: &str) -> String {
+    json!(ToolFailure::from(message)).to_string()
+}
 
 /// The cached search verifies text and author. Other filters need upstream evidence.
 pub fn allows_search_fallback(query: &SearchQuery) -> bool {
@@ -232,6 +331,14 @@ fn schema<T: JsonSchema>() -> Value {
 fn inbox_schema<T: JsonSchema>() -> Value {
     let mut value = schema::<T>();
     value["additionalProperties"] = Value::Bool(false);
+    value
+}
+
+fn inbox_search_schema() -> Value {
+    let mut value = inbox_schema::<SearchQuery>();
+    value["properties"]["has"]["description"] = json!(
+        "Only messages with link, embed, file, image, video, sound, sticker, poll or snapshot."
+    );
     value
 }
 
@@ -297,6 +404,15 @@ pub const TOOLS: &[ToolContract] = &[
         Some(message_schema)
     ),
     route!(
+        GET_CHANNEL,
+        "Get Discord channel",
+        "Read one channel, thread or conversation by ID, including its full topic and channel settings when Discord supplies them.",
+        Read,
+        READ_HINTS,
+        ChannelParams,
+        Some(schema::<ChannelDetails>)
+    ),
+    route!(
         "discord_list_guilds",
         "List Discord servers",
         "List the Discord servers (guilds) the user is a member of. Pass the last guild ID as after for the next page.",
@@ -344,10 +460,10 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_list_pins",
         "List Discord pins",
-        "List pinned messages of a channel, thread, or DM.",
+        "List one page of pinned messages of a channel, thread, or DM. Pass next_cursor as before to get more pins.",
         Read,
         READ_HINTS,
-        ChannelParams,
+        PinsParams,
         Some(schema::<PinPage>)
     ),
     route!(
@@ -380,7 +496,7 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_find_user",
         "Find Discord users",
-        "Find users by username, display name, or server nickname. Search friends, DM partners, and a server's members when guild_id is given.",
+        "Find users by username, display name, or server nickname. Search friends and DM partners. Over stdio, pass guild_id to also search members, or member_limit to search just that server.",
         Read,
         READ_HINTS,
         FindUserParams,
@@ -404,15 +520,18 @@ pub const TOOLS: &[ToolContract] = &[
         HistoryQuery,
         Some(schema::<Page<HistoryItem>>)
     ),
-    route!(
-        SEARCH,
-        "Search Discord conversations",
-        SEARCH_DESCRIPTION,
-        InboxRead,
-        READ_HINTS,
-        SearchQuery,
-        Some(schema::<Page<SearchHit>>)
-    ),
+    ToolContract {
+        input_schema: inbox_search_schema,
+        ..route!(
+            SEARCH,
+            "Search Discord conversations",
+            SEARCH_DESCRIPTION,
+            InboxRead,
+            READ_HINTS,
+            SearchQuery,
+            Some(schema::<Page<SearchHit>>)
+        )
+    },
     route!(
         REPLY,
         "Reply to a Discord message",
@@ -425,10 +544,10 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_login",
         "Log in to Discord",
-        "Sign in to the user's Discord account with a QR code, or report who is signed in.",
+        "Sign in to the user's Discord account with a QR code, or report who is signed in. Set relogin to start sign-in without first checking a stored credential.",
         Native,
         READ_HINTS,
-        NoArguments,
+        LoginParams,
         None
     ),
     route!(
@@ -443,7 +562,7 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_send_message",
         "Send a Discord message",
-        "Send a message as the user, optionally with local files. Only send what the user asked for and only attach files the user named.",
+        "Send a message as the user, optionally with local files. Only send what the user asked for and only attach files the user named. If delivery is ambiguous, check channel history before sending again.",
         Native,
         ADDITIVE,
         SendParams,
@@ -492,15 +611,24 @@ mod tests {
 
     #[test]
     fn hosted_surface_excludes_writes_and_respects_the_inbox_flag() {
-        assert_eq!(hosted_tools(false).count(), 12);
-        assert_eq!(
-            hosted_tools(true).filter(|tool| tool.uses_inbox()).count(),
-            3
-        );
-        assert!(hosted_tools(true).all(|tool| tool.read_only));
+        for inbox in [false, true] {
+            assert_eq!(
+                hosted_tools(inbox)
+                    .map(|tool| tool.name)
+                    .collect::<Vec<_>>(),
+                TOOLS
+                    .iter()
+                    .filter(|tool| tool.native(inbox, true) && tool.read_only)
+                    .map(|tool| tool.name)
+                    .collect::<Vec<_>>(),
+            );
+        }
         assert!(!tool(REPLY).unwrap().native(false, true));
         assert!(tool(REPLY).unwrap().native(true, true));
         for tool in TOOLS {
+            let definition = tool.definition();
+            assert_eq!(definition["title"], tool.title);
+            assert_eq!(definition["annotations"]["title"], tool.title);
             assert_eq!((tool.input_schema)()["type"], "object", "{}", tool.name);
             if let Some(schema) = tool.output_schema {
                 assert_eq!(schema()["type"], "object", "{}", tool.name);
@@ -526,5 +654,45 @@ mod tests {
                 .validate(&json!({"channel_id":"42","limt":2}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn inbox_defaults_and_validation_match_the_advertised_contract() {
+        for (name, args) in [(INBOX, json!({})), (HISTORY, json!({"channel_id":"10"}))] {
+            let tool = tool(name).unwrap();
+            assert_eq!(
+                tool.definition()["inputSchema"]["properties"]["limit"]["default"],
+                50
+            );
+            assert_eq!(tool.prepare(args.clone()).unwrap()["limit"], 50);
+            let mut explicit = args;
+            explicit["limit"] = json!(12);
+            assert_eq!(tool.prepare(explicit).unwrap()["limit"], 12);
+        }
+        let search = tool(SEARCH).unwrap();
+        for (args, expected) in [
+            (json!({"channel_id":"-1"}), "channel_id"),
+            (json!({"guild_id":"42","before":"2026-12-99"}), "valid date"),
+            (
+                json!({"content":"test"}),
+                "Search needs guild_id or channel_id",
+            ),
+        ] {
+            assert!(search.prepare(args).unwrap_err().contains(expected));
+        }
+        let reply = tool(REPLY).unwrap();
+        let bad = json!({"channel_id":"42","reply_to_message_id":"50","request_id":"unique","content":" "});
+        assert!(reply.prepare(bad).unwrap_err().contains("content"));
+    }
+
+    #[test]
+    fn shared_instructions_guide_both_transports() {
+        for inbox in [false, true] {
+            for hosted in [false, true] {
+                let instructions = instructions(hosted, inbox);
+                assert!(instructions.starts_with(COMMON_INSTRUCTIONS));
+                assert_eq!(instructions.contains(INBOX_INSTRUCTIONS), inbox);
+            }
+        }
     }
 }

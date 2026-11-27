@@ -123,6 +123,9 @@ pub async fn deliver_due(
         // No await between rechecking current access and starting the HTTPS request.
         let outcome = match access(&claim.event) {
             Access::Revoked => Outcome::Cancelled,
+            _ if claim.attempt > MAX_ATTEMPTS => {
+                Outcome::Failed("Delivery outcome was unknown after the last attempt".into())
+            }
             Access::Unverified => Outcome::VerifyLater,
             Access::Allowed => subscription.send(&claim.event.event).await,
         };
@@ -149,7 +152,7 @@ fn claim(
         )?;
         if let Some(row) = rows.first() {
             let event = activity::decode(row)?;
-            let attempt = row[3].int() + 1;
+            let attempt = row[3].int().saturating_add(1);
             db.query(
                 "UPDATE activity_delivery SET state = 1, attempts = ?3, next_attempt = ?4
                  WHERE event_id = ?1 AND destination = ?2",
@@ -187,7 +190,7 @@ fn finish(
     let attempts = if matches!(outcome, Outcome::VerifyLater) {
         claim.attempt - 1
     } else {
-        claim.attempt
+        claim.attempt.min(MAX_ATTEMPTS)
     };
     backend.transaction(&mut |db| {
         db.query(

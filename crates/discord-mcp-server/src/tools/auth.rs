@@ -1,7 +1,8 @@
 use super::{DiscordServer, ToolResult, done, tool_error};
+use crate::params::LoginParams;
 use discord_client::{self as discord, LoginSession, LoginStatus};
 use rmcp::{
-    handler::server::tool::InputResponses,
+    handler::server::{tool::InputResponses, wrapper::Parameters},
     model::{
         CallToolResponse, CallToolResult, ElicitRequest, ElicitRequestParams, ElicitResult,
         ElicitationAction, InputRequest, InputRequests, InputRequiredResult,
@@ -18,23 +19,10 @@ impl DiscordServer {
     #[tool]
     async fn discord_login(
         &self, // T18-T22, A1-A14
+        Parameters(p): Parameters<LoginParams>,
         context: RequestContext<RoleServer>,
         InputResponses(responses): InputResponses,
     ) -> ToolResult<CallToolResponse> {
-        if self.discord.has_token() {
-            // whoami() forgets the token itself if Discord rejects it.
-            match self.discord.whoami().await {
-                Ok(user) => {
-                    return Ok(text(format!(
-                        "Logged in as {} (id {}).",
-                        user.username, user.id
-                    )));
-                }
-                Err(e) if discord::is_auth_error(&e) => {}
-                Err(e) => return Err(tool_error(&e)),
-            }
-        }
-
         // MRTR retry (2026-07-28): the user has been shown the URL.
         if let Some(response) = responses.as_ref().and_then(|r| r.get(LOGIN_INPUT)) {
             let accepted = serde_json::from_value::<ElicitResult>(response.clone())
@@ -47,6 +35,25 @@ impl DiscordServer {
                 || text("Login session expired. Call discord_login to get a new code."),
                 Self::login_progress,
             ));
+        }
+
+        if !p.relogin && self.discord.has_token() {
+            if let Some(session) = self.current_login().await
+                && !session.status().is_final()
+            {
+                return Ok(Self::login_progress(&session));
+            }
+            // whoami() forgets the token itself if Discord rejects it.
+            match self.discord.whoami().await {
+                Ok(user) => {
+                    return Ok(text(format!(
+                        "Logged in as {} (id {}).",
+                        user.username, user.id
+                    )));
+                }
+                Err(e) if discord::is_auth_error(&e) => {}
+                Err(e) => return Err(tool_error(&e)),
+            }
         }
 
         let session = self.login_session().await.map_err(|e| tool_error(&e))?;

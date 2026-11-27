@@ -1,20 +1,19 @@
 //! Project typed MCP reads onto the hosted client's read-only transport.
 
-use discord_client::{Channel, Guild, Message, Thread, inbox::read::search_hits};
+use discord_client::{Message, Thread, User, inbox::read::search_hits};
 use discord_mcp_server::{
-    contract,
+    contract::{self, ToolFailure},
     params::{
-        Channels, ChannelsParams, GetMessage, GuildPage, Guilds, MentionsParams, Messages, PinPage,
-        PinsParams, SearchPage, SearchParams, Threads, ThreadsParams,
+        ChannelDetails, ChannelParams, ChannelsParams, Dms, DmsParams, FindUserParams, GetMessage,
+        GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
+        SearchPage, SearchParams, Threads, ThreadsParams, found_user,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use worker::Env;
 
-use crate::discord::DiscordNetwork;
-
-type Result<T> = std::result::Result<T, String>;
+use crate::{discord::DiscordNetwork, protocol::ToolResult as Result};
 
 pub(crate) async fn read(
     env: &Env,
@@ -24,13 +23,18 @@ pub(crate) async fn read(
 ) -> Result<Option<Value>> {
     if !matches!(
         name,
-        contract::GET_MESSAGE
+        contract::GET_ACCOUNT
+            | contract::GET_MESSAGE
+            | contract::GET_CHANNEL
             | "discord_list_guilds"
             | "discord_list_channels"
+            | "discord_list_dms"
+            | "discord_read_messages"
             | "discord_search_messages"
             | "discord_list_pins"
             | "discord_recent_mentions"
             | "discord_list_threads"
+            | "discord_find_user"
     ) {
         return Ok(None);
     }
@@ -39,13 +43,18 @@ pub(crate) async fn read(
         token,
     };
     let response = match name {
+        contract::GET_ACCOUNT => client.account().await,
         contract::GET_MESSAGE => client.exact_message(&parse(args)?).await,
+        contract::GET_CHANNEL => client.channel(&parse(args)?).await,
         "discord_list_guilds" => client.guilds(&parse(args)?).await,
         "discord_list_channels" => client.channels(&parse(args)?).await,
+        "discord_list_dms" => client.dms(&parse(args)?).await,
+        "discord_read_messages" => client.messages(&parse(args)?).await,
         "discord_search_messages" => client.search(&parse(args)?).await,
         "discord_list_pins" => client.pins(&parse(args)?).await,
         "discord_recent_mentions" => client.mentions(&parse(args)?).await,
         "discord_list_threads" => client.threads(&parse(args)?).await,
+        "discord_find_user" => client.find_user(&parse(args)?).await,
         _ => unreachable!("handled tool names were checked above"),
     }?;
     Ok(Some(response))
@@ -59,27 +68,15 @@ struct ReadClient<'a> {
 impl ReadClient<'_> {
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let response = self.network.get(self.token, path, query).await?;
-        match response.status {
-            200 => Ok(response.body),
-            status @ (202 | 429) => {
-                let message = if status == 429 {
-                    "Discord rate limit exceeded (HTTP 429)"
-                } else {
-                    "Discord is still indexing these results (HTTP 202)"
-                };
-                Err(response
-                    .retry_after
-                    .or_else(|| response.body["retry_after"].as_f64())
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                    .map_or_else(
-                        || message.to_owned(),
-                        |seconds| format!("{message}. Retry after {seconds} seconds."),
-                    ))
-            }
-            status => Err(response
-                .message
-                .unwrap_or_else(|| format!("Discord request failed (HTTP {status})"))),
+        if response.status == 200 {
+            return Ok(response.body);
         }
+        Err(ToolFailure::upstream(
+            response.status,
+            &response.body,
+            response.message,
+            response.retry_after,
+        ))
     }
 
     async fn exact_message(&self, args: &GetMessage) -> Result<Value> {
@@ -103,26 +100,49 @@ impl ReadClient<'_> {
             .ok_or_else(|| "Discord could not find that message in the requested channel".into())
     }
 
+    async fn account(&self) -> Result<Value> {
+        let raw = self.get("/users/@me", &[]).await?;
+        serialize(User::from(&raw))
+    }
+
+    async fn channel(&self, args: &ChannelParams) -> Result<Value> {
+        let id = contract::discord_id(&args.channel_id, "channel_id")?;
+        let raw = self.get(&format!("/channels/{id}"), &[]).await?;
+        serialize(ChannelDetails::from(raw))
+    }
+
     async fn guilds(&self, args: &GuildPage) -> Result<Value> {
-        let mut query = vec![("limit", args.limit().to_string())];
-        query.extend(
-            [("after", &args.after), ("before", &args.before)]
-                .into_iter()
-                .filter_map(|(key, value)| Some((key, value.clone()?))),
-        );
-        let result = self.get("/users/@me/guilds", &query).await?;
+        let result = self.get("/users/@me/guilds", &args.query()).await?;
         serialize(Guilds {
-            guilds: array(&result)?.iter().map(Guild::from).collect(),
+            guilds: into_array(result)?
+                .into_iter()
+                .map(GuildDetails::from)
+                .collect(),
         })
     }
 
     async fn channels(&self, args: &ChannelsParams) -> Result<Value> {
         let path = format!("/guilds/{}/channels", args.guild_id);
-        let result = self.get(&path, &[]).await?;
-        let mut channels: Vec<Channel> =
-            discord_client::sidebar_order(array(&result)?, args.query.as_deref());
-        args.filter(&mut channels);
-        serialize(Channels { channels })
+        let channels = into_array(self.get(&path, &[]).await?)?;
+        serialize(args.listing(channels))
+    }
+
+    async fn dms(&self, args: &DmsParams) -> Result<Value> {
+        if args.limit == Some(0) {
+            return serialize(Dms { dms: Vec::new() });
+        }
+        let channels = into_array(self.get("/users/@me/channels", &[]).await?)?;
+        serialize(args.listing(channels))
+    }
+
+    async fn messages(&self, args: &ReadParams) -> Result<Value> {
+        let path = format!("/channels/{}/messages", args.channel_id);
+        let result = self.get(&path, &args.query()).await?;
+        let mut messages: Vec<_> = array(&result)?.iter().map(Message::from).collect();
+        if !args.newest_first() {
+            messages.reverse();
+        }
+        serialize(Messages { messages })
     }
 
     async fn search(&self, args: &SearchParams) -> Result<Value> {
@@ -172,66 +192,26 @@ impl ReadClient<'_> {
             let channel = channel.ok_or("Search needs guild_id or channel_id")?;
             format!("/channels/{channel}/messages/search")
         };
-        let result = self.get(&path, &query).await?;
-        array(&result["messages"])?;
-        let mut page = SearchPage {
-            messages: Vec::new(),
-            total_results: result["total_results"].as_u64().unwrap_or_default(),
-            context: std::collections::BTreeMap::new(),
-        };
-        for (hit, group) in search_hits(&result) {
-            let message = Message::from(hit);
-            if !group.is_empty() {
-                page.context.insert(
-                    message.id.clone(),
-                    group.into_iter().map(Message::from).collect(),
-                );
-            }
-            page.messages.push(message);
-        }
-        serialize(page)
+        serialize(search_page(&self.get(&path, &query).await?)?)
     }
 
     async fn pins(&self, args: &PinsParams) -> Result<Value> {
         let path = format!("/channels/{}/messages/pins", args.channel_id);
-        let mut query = vec![("limit", args.limit.unwrap_or(50).clamp(1, 50).to_string())];
-        if let Some(before) = &args.before {
-            query.push(("before", before.clone()));
-        }
-        let result = self.get(&path, &query).await?;
-        let pins = array(&result["items"])?;
+        let mut result = self.get(&path, &args.query()).await?;
         let has_more = result["has_more"]
             .as_bool()
             .ok_or("Discord returned an invalid pins page")?;
-        let next_cursor = if has_more {
-            let cursor = pins
-                .last()
-                .and_then(|pin| pin["pinned_at"].as_str())
-                .ok_or("Discord omitted the next pins cursor")?;
-            if args.before.as_deref() == Some(cursor) {
-                return Err("Discord repeated a pins cursor".into());
-            }
-            Some(cursor.to_owned())
-        } else {
-            None
-        };
-        let messages: Vec<_> = pins
-            .iter()
-            .map(|pin| Message::from(&pin["message"]))
-            .collect();
-        let pinned_at = pins
-            .iter()
-            .zip(&messages)
-            .filter_map(|(pin, message)| {
-                Some((message.id.clone(), pin["pinned_at"].as_str()?.to_owned()))
+        let pins = into_array(result["items"].take())?
+            .into_iter()
+            .map(|mut pin| {
+                let time = pin["pinned_at"]
+                    .as_str()
+                    .ok_or("Discord omitted a pin timestamp")?
+                    .to_owned();
+                Ok((pin["message"].take(), time))
             })
-            .collect();
-        serialize(PinPage {
-            messages,
-            pinned_at,
-            next_cursor,
-            has_more: Some(has_more),
-        })
+            .collect::<std::result::Result<Vec<_>, &str>>()?;
+        serialize(PinPage::from_items(pins, has_more, args.before.as_deref())?)
     }
 
     async fn mentions(&self, args: &MentionsParams) -> Result<Value> {
@@ -253,10 +233,51 @@ impl ReadClient<'_> {
             total_results: result["total_results"].as_u64(),
         })
     }
+
+    async fn find_user(&self, args: &FindUserParams) -> Result<Value> {
+        if args.guild_id.is_some() {
+            return Err("Use stdio for Discord guild member searches".into());
+        }
+        let (relationships, channels) = futures::try_join!(
+            self.get("/users/@me/relationships", &[]),
+            self.get("/users/@me/channels", &[]),
+        )?;
+        let friends = array(&relationships)?
+            .iter()
+            .filter(|relation| relation["type"] == 1)
+            .filter_map(|relation| found_user(&relation["user"], None));
+        let recipients = array(&channels)?
+            .iter()
+            .flat_map(|channel| channel["recipients"].as_array().into_iter().flatten())
+            .filter_map(|user| found_user(user, None));
+        serialize(args.results(friends.chain(recipients).collect()))
+    }
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T> {
-    T::deserialize(args).map_err(|error| error.to_string())
+    T::deserialize(args).map_err(|error| error.to_string().into())
+}
+
+fn search_page(result: &Value) -> Result<SearchPage> {
+    array(&result["messages"])?;
+    let mut page = SearchPage {
+        messages: Vec::new(),
+        total_results: result["total_results"].as_u64().unwrap_or_default(),
+        context: std::collections::BTreeMap::new(),
+    };
+    for (hit, group) in search_hits(result).filter(|(hit, _)| hit["hit"] != false) {
+        let message = Message::from(hit);
+        let context: Vec<_> = group
+            .into_iter()
+            .filter(|other| other["channel_id"] == hit["channel_id"])
+            .map(Message::from)
+            .collect();
+        if !context.is_empty() {
+            page.context.insert(message.id.clone(), context);
+        }
+        page.messages.push(message);
+    }
+    Ok(page)
 }
 
 fn array(value: &Value) -> Result<&[Value]> {
@@ -266,6 +287,40 @@ fn array(value: &Value) -> Result<&[Value]> {
         .ok_or_else(|| "Discord returned an unexpected response".into())
 }
 
+fn into_array(value: Value) -> Result<Vec<Value>> {
+    match value {
+        Value::Array(rows) => Ok(rows),
+        _ => Err("Discord returned an unexpected response".into()),
+    }
+}
+
 fn serialize(value: impl Serialize) -> Result<Value> {
-    serde_json::to_value(value).map_err(|error| error.to_string())
+    serde_json::to_value(value).map_err(|error| error.to_string().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn hosted_search_returns_marked_hits_and_accepts_missing_count() {
+        let page = search_page(&json!({"messages":[
+            [
+                {"id":"1","channel_id":"6","hit":false},
+                {"id":"2","channel_id":"6","hit":true}
+            ],
+            [{"id":"3","channel_id":"6","hit":false}],
+            [{"id":"4","channel_id":"6"}]
+        ]}))
+        .unwrap();
+        let ids: Vec<_> = page
+            .messages
+            .iter()
+            .map(|message| message.id.as_str())
+            .collect();
+        assert_eq!(ids, ["2", "4"]);
+        assert_eq!(page.context["2"][0].id, "1");
+        assert_eq!(page.total_results, 0);
+    }
 }
