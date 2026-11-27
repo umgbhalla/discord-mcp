@@ -255,7 +255,7 @@ Critical subsets only; the rest is in the breadth tail below.
 | L2 | Drain on SIGTERM/SIGINT: stop accepting, 5 s in-flight bound, close the Gateway with a resumable code, flush checkpoint, drop the lease | L1 | partial | SIGTERM/SIGINT stop accepting, 5 s bound, `Discord::shutdown`; a process shutdown now closes the Gateway with 4000 (resumable) instead of 1000; exit in ~600 ms verified; Resume-after-restart needs a native Gateway fixture (MISSING) | HOSTS Q3, `gateway/mod.rs` |
 | L3 | `inbox` CLI through the running instance: `info`/`list` answered by it, `export` via online backup, `delete` refused while running | L1 | todo | Each command while `serve` runs | `session/local_inbox.rs`, HOSTS Q2 |
 | L4 | Transport-neutral protocol script run against the Worker and `serve`; `serverInfo.title` names the host | L1 | todo | Identical `tools/list` and -32602 behaviour on both | `cloudflare/emulation/journeys/protocol.ts`, HOSTS Q4 |
-| L5 | launchd plist and systemd user unit with restart delay ≥ `DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS` | L2 | todo | Units in the repo; a killed `serve` restarts after the delay | HOSTS Q3 |
+| L5 | launchd plist and systemd user unit with restart delay ≥ `DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS` | L2 | partial | Units in `contrib/headless/` (systemd `Restart=on-failure`, `RestartSec=60`; launchd `KeepAlive` on failure, `ThrottleInterval` 60); plist passes `plutil -lint`; a kill-and-restart run was not done because it installs an agent on the owner's machine | HOSTS Q3 |
 | L6 | Reply journal across headless clients | L1 | todo | Two clients sending the same reply produce one Discord send | `store/replies.rs`, HOSTS Q11 |
 
 ## Side tracks

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- launchd user agent for the local headless instance (docs/target/HOSTS.md, Q3).
+     Install: cp com.discord-mcp.serve.plist ~/Library/LaunchAgents/ &&
+              launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.discord-mcp.serve.plist
+     Edit the program path if discord-mcp is not in ~/.cargo/bin. -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.discord-mcp.serve</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string><string>-c</string><string>exec "$HOME/.cargo/bin/discord-mcp" serve</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>DISCORD_MCP_INBOX</key><string>1</string></dict>
+  <key>RunAtLoad</key><true/>
+  <!-- Restart only after a failure; launchd sends SIGTERM on stop, which drains. -->
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <!-- At least DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS (default 60). -->
+  <key>ThrottleInterval</key><integer>60</integer>
+  <key>StandardErrorPath</key><string>/tmp/discord-mcp-serve.log</string>
+</dict>
+</plist>

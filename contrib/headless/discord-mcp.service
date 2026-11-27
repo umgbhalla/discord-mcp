@@ -1,0 +1,19 @@
+# systemd user unit for the local headless instance (docs/target/HOSTS.md, Q3).
+# Install: cp discord-mcp.service ~/.config/systemd/user/ && systemctl --user enable --now discord-mcp
+[Unit]
+Description=discord-mcp headless MCP server (loopback)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.cargo/bin/discord-mcp serve
+Environment=DISCORD_MCP_INBOX=1
+# SIGTERM drains: stop accepting, 5 s for requests, then a resumable Gateway close.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+Restart=on-failure
+# At least DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS (default 60), so a crash loop
+# never reconnects faster than the Gateway supervisor would.
+RestartSec=60
+
+[Install]
+WantedBy=default.target
