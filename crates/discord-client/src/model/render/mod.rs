@@ -25,26 +25,26 @@ pub(super) fn is_forward(message: &MessageData) -> bool {
     match reference {
         Some(kind) => *kind == ReferenceType::Forward,
         None => {
-            message
-                .flags
-                .value()
-                .is_some_and(|flags| flags.contains(MessageFlags::HAS_SNAPSHOT))
-                || forward_snapshot(message).is_some()
+            has_flag(message, MessageFlags::HAS_SNAPSHOT) || forward_snapshot(message).is_some()
         }
     }
 }
 
 pub(super) fn is_reply(message: &MessageData, forwarded: bool) -> bool {
     !forwarded
-        && !message
-            .flags
-            .value()
-            .is_some_and(|flags| flags.contains(MessageFlags::IS_CROSSPOST))
+        && !has_flag(message, MessageFlags::IS_CROSSPOST)
         && match message.kind.value() {
             Some(MessageType::Reply | MessageType::ContextMenuCommand) => true,
             None => message.kind.is_missing(),
             _ => false,
         }
+}
+
+fn has_flag(message: &MessageData, flag: MessageFlags) -> bool {
+    message
+        .flags
+        .value()
+        .is_some_and(|flags| flags.contains(flag))
 }
 
 pub(super) fn display_text(message: &MessageData) -> String {
@@ -53,16 +53,34 @@ pub(super) fn display_text(message: &MessageData) -> String {
     if let Some(components) = message.components.value() {
         component_text(components, message, &mut rendered);
     }
-    if rendered.is_empty()
-        && let Some(text) = message
-            .poll
-            .value()
-            .and_then(|poll| poll.question.value())
-            .and_then(|question| question.text.value())
+    if !rendered.is_empty() {
+        return rendered;
+    }
+    if let Some(text) = message
+        .poll
+        .value()
+        .and_then(|poll| poll.question.value())
+        .and_then(|question| question.text.value())
     {
         return tokens::render(text, message);
     }
-    rendered
+    if has_flag(message, MessageFlags::LOADING) {
+        return "[Bot response pending]".to_owned();
+    }
+    if message.shared_client_theme.value().is_some() {
+        return "[Shared theme]".to_owned();
+    }
+    thread_opening_text(message).unwrap_or(rendered)
+}
+
+fn thread_opening_text(message: &MessageData) -> Option<String> {
+    if message.kind.value() != Some(&MessageType::ThreadStarterMessage) {
+        return None;
+    }
+    message
+        .referenced_message
+        .value()
+        .map(|referenced| preview_text(referenced))
 }
 
 fn component_text(components: &[Component], message: &MessageData, output: &mut String) {
@@ -92,10 +110,6 @@ pub(super) fn embed_summary(embed: &Embed, message: &MessageData) -> Option<Stri
 }
 
 pub(super) fn preview_text(message: &MessageData) -> String {
-    let text = display_text(message);
-    if !text.is_empty() {
-        return text;
-    }
     if let Some(snapshot) = is_forward(message)
         .then(|| forward_snapshot(message))
         .flatten()
@@ -104,6 +118,10 @@ pub(super) fn preview_text(message: &MessageData) -> String {
         if !text.is_empty() {
             return text;
         }
+    }
+    let text = display_text(message);
+    if !text.is_empty() {
+        return text;
     }
     let stickers = message
         .sticker_items
@@ -147,8 +165,11 @@ pub(super) fn preview_text(message: &MessageData) -> String {
     system::notice(message).unwrap_or_default()
 }
 
-pub(super) fn preview(message: &MessageData, max_chars: usize) -> String {
-    let text = truncate(&preview_text(message), max_chars);
+pub(super) fn preview(message: &MessageData, limit: Option<usize>) -> String {
+    let mut text = preview_text(message);
+    if let Some(max_chars) = limit {
+        text = truncate(&text, max_chars);
+    }
     let mut name = author(message);
     if let Some(edited) = message.edited_timestamp.value() {
         let _ = write!(name, " (edited {edited})");

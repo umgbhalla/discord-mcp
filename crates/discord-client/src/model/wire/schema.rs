@@ -45,7 +45,11 @@ impl<T: JsonSchema> JsonSchema for Field<T> {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        Option::<T>::json_schema(generator)
+        // Describe the known shape while allowing the original value through
+        // when Discord adds a shape this client cannot decode.
+        schemars::json_schema!({
+            "anyOf": [Option::<T>::json_schema(generator), {}]
+        })
     }
 }
 

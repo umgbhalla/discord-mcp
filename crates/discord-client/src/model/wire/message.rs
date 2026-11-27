@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
 
 use super::{
     component::{Component, Poll},
@@ -172,7 +172,7 @@ wire_object!(GiftSound { id: String });
 wire_object!(MessageSound {
     sound_id: String,
     name: String,
-    volume: f64,
+    volume: Number,
     emoji_id: String,
     emoji_name: String,
     guild_id: String,
