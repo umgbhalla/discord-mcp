@@ -58,12 +58,19 @@ pub enum Sequence {
     Fenced,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DispatchOwner {
+    account_id: u64,
+    credential: u64,
+    writer: u64,
+}
+
 /// Tracks the last accepted sequence even when READY omitted the resume URL.
 #[derive(Default)]
 pub struct GatewaySession {
     checkpoint: Option<SessionCheckpoint>,
     sequence: Option<u64>,
-    fence: Option<(u64, u64)>,
+    fence: Option<DispatchOwner>,
 }
 
 impl GatewaySession {
@@ -89,24 +96,19 @@ impl GatewaySession {
         Some(Self {
             sequence: Some(saved.sequence),
             checkpoint: Some(saved),
-            fence: Some((credential_generation, writer_generation)),
+            fence: Some(DispatchOwner {
+                account_id,
+                credential: credential_generation,
+                writer: writer_generation,
+            }),
         })
     }
 
-    fn baseline(
-        data: &Value,
-        sequence: u64,
-        credential_generation: u64,
-        writer_generation: u64,
-    ) -> Option<SessionCheckpoint> {
+    fn baseline(data: &Value, sequence: u64, owner: DispatchOwner) -> Option<SessionCheckpoint> {
         Some(SessionCheckpoint {
-            account_id: data["user"]["id"]
-                .as_str()?
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id != 0)?,
-            credential_generation,
-            writer_generation,
+            account_id: owner.account_id,
+            credential_generation: owner.credential,
+            writer_generation: owner.writer,
             session_id: data["session_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())?
@@ -158,7 +160,25 @@ impl GatewaySession {
         writer_generation: u64,
         persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
     ) -> Result<Sequence, E> {
-        let fence = (credential_generation, writer_generation);
+        let account_id = if event == "READY" {
+            let Some(id) = data["user"]["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+            else {
+                return Ok(Sequence::Fenced);
+            };
+            id
+        } else if let Some(owner) = self.fence {
+            owner.account_id
+        } else {
+            return Ok(Sequence::Gap);
+        };
+        let fence = DispatchOwner {
+            account_id,
+            credential: credential_generation,
+            writer: writer_generation,
+        };
         if self.fence.is_some_and(|active| active != fence) {
             return Ok(Sequence::Fenced);
         }
@@ -166,7 +186,7 @@ impl GatewaySession {
             if self.replayed_ready(data, next) {
                 return Ok(Sequence::Duplicate);
             }
-            Self::baseline(data, next, credential_generation, writer_generation)
+            Self::baseline(data, next, fence)
         } else {
             let disposition = self.classify(next);
             if disposition != Sequence::Apply {
@@ -361,6 +381,15 @@ mod tests {
     fn replay_after_restart_checks_owner_and_sequence() {
         let mut session = GatewaySession::default();
         session.dispatch("READY", &json!({"user":{"id":"42"},"session_id":"s","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"}), 5, 3, 1, |_| Ok::<_, ()>(())).unwrap();
+        let wrong_owner = session.dispatch(
+            "READY",
+            &json!({"user":{"id":"43"},"session_id":"s"}),
+            5,
+            3,
+            1,
+            |_| -> Result<(), ()> { panic!("foreign READY reached the projection") },
+        );
+        assert_eq!(wrong_owner, Ok(Sequence::Fenced));
         let failure = session.dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |_| Err("rollback"));
         assert_eq!(failure, Err("rollback"));
         assert_eq!(session.sequence(), Some(5));
