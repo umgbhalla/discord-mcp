@@ -246,7 +246,7 @@ impl Transport {
             let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
 
             let wait = match status {
-                StatusCode::UNAUTHORIZED if account_action(&value).is_none() => {
+                StatusCode::UNAUTHORIZED if rejected_credential(status.as_u16(), &value) => {
                     return Err(AuthError::Rejected.into());
                 }
                 // Error codes 11xxxx: not available yet, retry_after 0 or
@@ -326,6 +326,10 @@ fn rate_limit_error(path: &str, retry_after: Option<f64>) -> String {
         || format!("Discord rate limited {path} (HTTP 429, retry_after unknown)"),
         |seconds| format!("Discord rate limited {path} (HTTP 429, retry_after {seconds}s)"),
     )
+}
+
+pub(crate) fn rejected_credential(status: u16, body: &Value) -> bool {
+    status == 401 && account_action(body).is_none()
 }
 
 fn account_action(value: &Value) -> Option<&'static str> {

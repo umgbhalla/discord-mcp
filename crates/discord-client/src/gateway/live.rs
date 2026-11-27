@@ -86,14 +86,11 @@ impl Live {
     }
 
     pub fn pending(&self, command: &Value) -> bool {
-        command["d"]["nonce"]
-            .as_str()
-            .and_then(|nonce| {
-                self.member_requests()
-                    .get(nonce)
-                    .map(|r| Instant::now() < r.until && !r.reply.is_closed())
-            })
-            .unwrap_or(false)
+        command["d"]["nonce"].as_str().is_some_and(|nonce| {
+            self.member_requests()
+                .get(nonce)
+                .is_some_and(|r| Instant::now() < r.until && !r.reply.is_closed())
+        })
     }
 
     pub fn is_ready(&self) -> bool {

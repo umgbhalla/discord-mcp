@@ -232,31 +232,7 @@ fn html_escape(s: &str) -> String {
 impl crate::Discord {
     /// Revokes the active session. An environment override never changes the keyring.
     pub async fn revoke_login(&self) -> Result<()> {
-        let token = self
-            .credentials
-            .current()
-            .ok_or(crate::AuthError::NotLoggedIn)?;
-        let response = self
-            .transport
-            .call_once(
-                wreq::Method::POST,
-                "/auth/logout",
-                &[],
-                Some(&serde_json::json!({})),
-                &token,
-            )
-            .await?;
-        if response.status != 401 && !(200..300).contains(&response.status) {
-            bail!(
-                "{}",
-                response
-                    .message
-                    .unwrap_or_else(|| format!("logout failed (HTTP {})", response.status))
-            );
-        }
-        self.credentials
-            .revoke(&token)
-            .context("Discord session revoked, but the stored token could not be removed")
+        self.logout_sessions(None).await
     }
 
     pub async fn auth_sessions(&self) -> Result<String> {
@@ -271,21 +247,42 @@ impl crate::Discord {
         if !(1..=64).contains(&hashes.len()) || hashes.iter().any(|s| s.trim().is_empty()) {
             bail!("supply between 1 and 64 non-empty session hashes from discord-mcp sessions");
         }
-        let response = self
-            .call_once(
-                wreq::Method::POST,
+        self.logout_sessions(Some(hashes)).await
+    }
+
+    async fn logout_sessions(&self, hashes: Option<&[&str]>) -> Result<()> {
+        let token = self
+            .credentials
+            .current()
+            .ok_or(crate::AuthError::NotLoggedIn)?;
+        let (path, body) = match hashes {
+            Some(ids) => (
                 "/auth/sessions/logout",
-                &crate::Query::new(),
-                Some(&serde_json::json!({"session_id_hashes": hashes})),
-            )
+                serde_json::json!({"session_id_hashes":ids}),
+            ),
+            None => ("/auth/logout", serde_json::json!({})),
+        };
+        let response = self
+            .transport
+            .call_once(wreq::Method::POST, path, &[], Some(&body), &token)
             .await?;
-        if response.status != 204 {
+        let rejected = crate::transport::rejected_credential(response.status, &response.body);
+        if rejected && hashes.is_some() {
+            self.credentials.reject(&token);
+            return Err(crate::AuthError::Rejected.into());
+        }
+        if !rejected && !(200..300).contains(&response.status) {
             bail!(
                 "{}",
                 response
                     .message
                     .unwrap_or_else(|| format!("session logout failed (HTTP {})", response.status))
             );
+        }
+        if hashes.is_none() {
+            self.credentials
+                .revoke(&token)
+                .context("Discord session revoked, but the stored token could not be removed")?;
         }
         Ok(())
     }
