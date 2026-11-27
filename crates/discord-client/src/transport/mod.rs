@@ -246,7 +246,9 @@ impl Transport {
             let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
 
             let wait = match status {
-                StatusCode::UNAUTHORIZED => return Err(AuthError::Rejected.into()),
+                StatusCode::UNAUTHORIZED if account_action(&value).is_none() => {
+                    return Err(AuthError::Rejected.into());
+                }
                 // Error codes 11xxxx: not available yet, retry_after 0 or
                 // missing means about 5s.
                 StatusCode::ACCEPTED
@@ -312,7 +314,10 @@ impl Transport {
         let user = self
             .call(Method::GET, "/users/@me", &[], None, token)
             .await?;
-        Ok(user["username"].string())
+        user["username"]
+            .opt_string()
+            .filter(|s| !s.is_empty())
+            .context("Discord returned no username for the credential")
     }
 }
 
@@ -323,10 +328,8 @@ fn rate_limit_error(path: &str, retry_after: Option<f64>) -> String {
     )
 }
 
-/// Describes a failed request: Discord's message and error code, plus the
-/// per-field reasons of a form error.
-fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> String {
-    let action = if value.get("suspended_user_token").is_some() {
+fn account_action(value: &Value) -> Option<&'static str> {
+    if value.get("suspended_user_token").is_some() {
         Some("Account suspended. Review account standing in Discord.")
     } else {
         match value["code"].as_u64() {
@@ -336,8 +339,13 @@ fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> Stri
             Some(20011) => Some("This Discord account is marked for deletion."),
             _ => None,
         }
-    };
-    if let Some(action) = action {
+    }
+}
+
+/// Describes a failed request: Discord's message and error code, plus the
+/// per-field reasons of a form error.
+fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> String {
+    if let Some(action) = account_action(value) {
         return format!("Discord API {} on {path}: {action}", status.as_u16());
     }
     if let Some(reason) = value["captcha_key"].get(0).and_then(Value::as_str) {

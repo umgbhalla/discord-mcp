@@ -83,6 +83,10 @@ enum End {
 #[error("gateway closed with code {0}")]
 struct Closed(u16);
 
+#[derive(Debug, thiserror::Error)]
+#[error("malformed Gateway payload")]
+struct Malformed;
+
 pub(crate) struct Gateway {
     live: Live,
     inbox: Arc<Inbox>,
@@ -226,6 +230,11 @@ impl Gateway {
             let end = match result {
                 Ok(end) => end,
                 Err(e) if e.is::<Closed>() => End::Closed(e.downcast_ref::<Closed>().unwrap().0),
+                Err(e) if e.is::<Malformed>() => {
+                    tracing::warn!(target: "discord_mcp::gateway", "discarding malformed Gateway stream: {e:#}");
+                    session = GatewaySession::default();
+                    End::Reconnect
+                }
                 Err(e) if e.is::<GatewayRateLimit>() => End::Halt(e.to_string()),
                 Err(e) => {
                     tracing::warn!(target: "discord_mcp::gateway", "gateway connection failed: {e:#}");
@@ -411,6 +420,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
         key: (u64, u64),
     ) -> Result<End> {
         let start = Instant::now();
+        start
+            .checked_add(interval)
+            .context("unusable Gateway heartbeat interval")?;
         let mut beats =
             Heartbeats::new(interval, jitter()).context("invalid heartbeat interval")?;
         let mut identify_at = None;
@@ -505,8 +517,12 @@ impl<S: GatewaySocket> Connection<'_, S> {
     ) -> Result<Option<End>> {
         let event = payload["t"]
             .as_str()
-            .context("dispatch needs an event name")?;
-        let seq = payload["s"].as_u64().context("dispatch needs a sequence")?;
+            .context("dispatch needs an event name")
+            .context(Malformed)?;
+        let seq = payload["s"]
+            .as_u64()
+            .context("dispatch needs a sequence")
+            .context(Malformed)?;
         let data = &payload["d"];
         if event == "READY" {
             let account = data["user"]["id"]
@@ -514,7 +530,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|id| *id != 0)
                 .context("READY needs an account ID")?;
-            if !writer.as_ref().is_some_and(|w| w.account() == account) {
+            if writer.as_ref().is_none_or(|w| w.account() != account) {
                 *writer = match writer::Writer::claim(account) {
                     Ok(lease) => Some(lease),
                     Err(e) => return Ok(Some(End::Halt(e.to_string()))),
@@ -595,11 +611,15 @@ impl<S: GatewaySocket> Connection<'_, S> {
     /// The next payload, or `None` while a compressed one is still arriving.
     async fn read(&mut self) -> Result<Option<Value>> {
         match self.ws.recv().await {
-            Some(Ok(Message::Binary(bytes))) => match self.inflater.push(&bytes)? {
-                Some(json) => Ok(Some(serde_json::from_slice(&json)?)),
-                None => Ok(None),
-            },
-            Some(Ok(Message::Text(text))) => Ok(Some(serde_json::from_str(text.as_str())?)),
+            Some(Ok(Message::Binary(bytes))) => {
+                match self.inflater.push(&bytes).context(Malformed)? {
+                    Some(json) => Ok(Some(serde_json::from_slice(&json).context(Malformed)?)),
+                    None => Ok(None),
+                }
+            }
+            Some(Ok(Message::Text(text))) => Ok(Some(
+                serde_json::from_str(text.as_str()).context(Malformed)?,
+            )),
             Some(Ok(Message::Close(frame))) => {
                 Err(Closed(frame.map_or(1005, |f| f.code.into())).into())
             }

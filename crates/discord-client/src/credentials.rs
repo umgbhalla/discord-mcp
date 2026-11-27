@@ -67,6 +67,11 @@ pub fn clear_saved_login() -> Result<()> {
 /// Accepts a token as copied from browser devtools, with or without quotes.
 pub(crate) fn clean(token: &str) -> Result<String> {
     let token = token.trim().trim_matches(['"', '\'']).trim();
+    if token.starts_with("Bot ") {
+        bail!(
+            "this account client requires a user token; bot credentials cannot access personal read state or user login sessions"
+        );
+    }
     if token.is_empty() || token.contains(char::is_whitespace) {
         bail!("that doesn't look like a Discord token");
     }
@@ -82,14 +87,16 @@ pub(crate) struct Credentials {
 
 impl Credentials {
     pub fn load(invalidate_gateway: impl Fn() + Send + Sync + 'static) -> Result<Self> {
-        let supplied = env_token()?;
-        let from_env = supplied.is_some();
+        let (from_env, token) = match env_token() {
+            Ok(Some(token)) => (true, Some(token)),
+            Ok(None) => (false, load_saved_token()?),
+            Err(error) => {
+                tracing::warn!(target: "discord_mcp::login", "{error:#}; replace or unset DISCORD_TOKEN");
+                (true, None)
+            }
+        };
         Ok(Self {
-            token: watch::Sender::new(if from_env {
-                supplied
-            } else {
-                load_saved_token()?
-            }),
+            token: watch::Sender::new(token),
             from_env,
             generation: Mutex::new(0),
             invalidate_gateway: Box::new(invalidate_gateway),
