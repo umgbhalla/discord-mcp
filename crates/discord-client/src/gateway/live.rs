@@ -136,6 +136,19 @@ impl Live {
     /// Applies a gateway dispatch event and returns the inbox operations it
     /// implies.
     pub fn handle(&self, event: &str, data: &Value) -> Vec<Op> {
+        if event == "RATE_LIMITED"
+            && data["opcode"] == 8
+            && let Some(request) = data["meta"]["nonce"]
+                .as_str()
+                .and_then(|n| self.member_requests().remove(n))
+        {
+            let wait = data["retry_after"]
+                .as_f64()
+                .map_or_else(|| "unknown".to_owned(), |s| format!("{s}s"));
+            let _ = request.reply.send(Err(anyhow::anyhow!(
+                "Discord rate limited the member request (retry_after {wait})"
+            )));
+        }
         if event == "GUILD_MEMBERS_CHUNK" {
             if let Some(nonce) = data["nonce"].as_str() {
                 let mut requests = self.member_requests();
@@ -246,6 +259,25 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rate_limited_member_request_returns_the_delay_without_resending() {
+        let (live, mut commands) = Live::new();
+        live.mark_ready();
+        let request = live.query_members("42", "fi");
+        let answer = async {
+            let cmd = commands.recv().await.unwrap();
+            live.handle("RATE_LIMITED", &json!({"opcode":8,"retry_after":1.25,"meta":{"guild_id":"42","nonce":cmd["d"]["nonce"]}}));
+        };
+        let (result, ()) = tokio::join!(request, answer);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("retry_after 1.25s")
+        );
+        assert!(commands.try_recv().is_err());
+    }
 
     #[test]
     fn tracks_unread_users_and_names_from_gateway_events() {
