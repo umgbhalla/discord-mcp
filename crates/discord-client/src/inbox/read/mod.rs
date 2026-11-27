@@ -57,7 +57,7 @@ impl Raw {
     fn retry_seconds(&self) -> Option<f64> {
         self.retry_after
             .or_else(|| self.body["retry_after"].as_f64())
-            .filter(|s| *s > 0.0)
+            .filter(|s| s.is_finite() && *s >= 0.0)
     }
 }
 

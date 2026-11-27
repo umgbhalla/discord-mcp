@@ -65,7 +65,10 @@ impl State {
         if data["roles"].is_array() {
             self.set_roles(&guild_id, &data["roles"]);
         }
-        self.guild_scopes(&guild_id, now)
+        self.feature_heads(data);
+        let mut ops = self.guild_scopes(&guild_id, now);
+        ops.extend(self.feature_ops(&guild_id));
+        ops
     }
 
     pub(super) fn on_role_update(&mut self, data: &Value, now: u64) -> Vec<Op> {

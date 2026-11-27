@@ -72,15 +72,10 @@ impl State {
         }
         let feature = self.feature(resource, kind);
         feature.last_acked_id = Some(entity.to_owned());
-        feature.badge_count = if feature
-            .latest_id
-            .as_deref()
-            .is_some_and(|head| numeric(head) > numeric(entity))
-        {
-            None
-        } else {
-            Some(0)
-        };
+        feature.badge_count = data["badge_count"].as_u64().or_else(|| {
+            let head = feature.latest_id.as_deref()?.parse::<u64>().ok()?;
+            (head <= entity.parse::<u64>().ok()?).then_some(0)
+        });
         self.feature_ops(resource)
     }
 
