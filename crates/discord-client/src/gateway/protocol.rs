@@ -271,7 +271,7 @@ impl GatewaySupervisor {
         }
     }
 
-    /// An open socket can retry its handshake after INVALID_SESSION. Count
+    /// An open socket can retry its handshake after `INVALID_SESSION`. Count
     /// those attempts against the same backoff as replacement sockets.
     pub fn invalid_session_delay(
         &mut self,
