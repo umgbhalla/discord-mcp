@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::json::ValueExt;
 
-use super::{Message, render::truncate};
+use super::Message;
 
 #[derive(Serialize, JsonSchema)]
 pub struct Channel {
@@ -27,8 +27,15 @@ impl From<&Value> for Channel {
             topic: v["topic"]
                 .as_str()
                 .filter(|t| !t.is_empty())
-                .map(|t| truncate(t, 150)), // T28: topic cut to 150 characters.
+                .map(channel_topic_preview),
         }
+    }
+}
+
+fn channel_topic_preview(topic: &str) -> String {
+    match topic.char_indices().nth(150) {
+        Some((cut, _)) => format!("{}...", &topic[..cut]),
+        None => topic.to_owned(),
     }
 }
 
