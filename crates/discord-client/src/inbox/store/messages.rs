@@ -21,7 +21,8 @@ impl<B: Backend> Store<B> {
     pub fn message(&self, channel_id: u64, message_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND message_id = ?2
                    AND deleted = 0 AND partial = 0",
                 &[key(channel_id), key(message_id)],
             )?;
@@ -33,7 +34,8 @@ impl<B: Backend> Store<B> {
     pub fn latest(&self, channel_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message WHERE channel_id = ?1 AND deleted = 0 AND partial = 0
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND deleted = 0 AND partial = 0
                  ORDER BY message_id DESC LIMIT 1",
                 &[key(channel_id)],
             )?;
@@ -52,8 +54,8 @@ impl<B: Backend> Store<B> {
     ) -> Result<Vec<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message
-                 WHERE channel_id = ?1 AND message_id > ?2 AND message_id < ?3
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND message_id > ?2 AND message_id < ?3
                    AND deleted = 0 AND partial = 0
                  ORDER BY message_id DESC LIMIT ?4",
                 &[key(channel_id), key(lo), key(before), count(limit)],
@@ -73,6 +75,20 @@ impl<B: Backend> Store<B> {
             JOIN scope s ON s.channel_id=m.channel_id WHERE m.channel_id=?2 AND NOT m.partial AND NOT m.deleted
             AND s.session=?3 AND s.visible AND s.history AND s.acl_generation=?4 ORDER BY j.key",
             &[serde_json::to_string(&keys)?.into(), key(channel_id), fence.session.into(),fence.acl_generation.into()])?)))
+    }
+
+    pub(crate) fn readable_channels(
+        &self,
+        ids: &[String],
+        session: i64,
+        start: i64,
+    ) -> Result<std::collections::HashSet<u64>> {
+        self.tx(|db|{
+            let rows=db.query("SELECT s.channel_id FROM json_each(?1) j JOIN scope s ON s.channel_id=j.value
+                WHERE s.session=?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_revision<=?3",
+                &[serde_json::to_string(ids)?.into(),session.into(),start.into()])?;
+            Ok(rows.iter().map(|r|r[0].id()).collect())
+        })
     }
 
     pub fn coverage(&self, channel_id: u64) -> Result<Vec<Interval>> {
@@ -97,7 +113,7 @@ impl<B: Backend> Store<B> {
             let rows = db.query(
                 &format!(
                     "SELECT g.body FROM message g JOIN scope s ON s.channel_id = g.channel_id
-                     WHERE {column} = ?1 AND s.session = ?2 AND s.visible = 1 AND s.history = 1
+                     WHERE {column} = ?1 AND s.session = ?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible = 1 AND s.history = 1
                        AND g.deleted = 0 AND g.partial = 0
                        AND instr(lower(json_extract(g.body, '$.content')), lower(?3)) > 0
                        AND (?4 IS NULL OR json_extract(g.body, '$.author.id') = ?4)

@@ -50,6 +50,13 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
         None => None,
     };
     let verified = scope.as_ref().filter(|s| view.verified(s));
+    if scope.is_some() && verified.is_none() {
+        return Ok(Page::empty(
+            Freshness::Stale,
+            Coverage::unknown(scope_name),
+            as_of,
+        ));
+    }
     if verified.is_some_and(|s| !s.grants.view || !s.grants.history) {
         return Ok(inaccessible(scope_name, as_of));
     }
@@ -129,6 +136,9 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
             return Ok(page);
         }
     };
+    if !view.matches(&host.view()) {
+        return Ok(inaccessible(scope_name, as_of));
+    }
     let ids: Vec<u64> = bodies.iter().map(|b| b["id"].snowflake()).collect();
     // Only positive history access lets a short page prove the start.
     let exhausted = exhausted && verified.is_some();
@@ -157,12 +167,12 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
             return Ok(inaccessible(scope_name, as_of));
         }
     }
-    if (fence.is_some()
-        || store
-            .as_ref()
-            .is_some_and(|s| s.scope(channel_id).ok().flatten().is_some()))
-        && !still_readable(host, channel_id)?
-    {
+    let observed_scope = store
+        .as_ref()
+        .map(|s| s.scope(channel_id))
+        .transpose()?
+        .flatten();
+    if observed_scope.is_some() && !still_readable(host, channel_id)? {
         return Ok(inaccessible(scope_name, as_of));
     }
     let next_cursor = match (&store, ids.iter().copied().min()) {

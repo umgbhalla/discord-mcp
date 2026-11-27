@@ -33,10 +33,14 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
     let (guild, channel) = (guild.flatten(), channel.flatten());
     let view = host.view();
     let store = view.store.clone();
+    let start_revision = store
+        .as_ref()
+        .map(|s| s.revision())
+        .transpose()?
+        .unwrap_or(0);
     if let (Some(store), Some(channel)) = (&store, channel)
         && let Some(scope) = store.scope(channel)?
-        && view.verified(&scope)
-        && (!scope.grants.view || !scope.grants.history)
+        && (!view.verified(&scope) || !scope.grants.view || !scope.grants.history)
     {
         return Ok(inaccessible(format!("channel:{channel}"), as_of));
     }
@@ -73,10 +77,7 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
         },
     };
 
-    let mut params: Vec<(&'static str, String)> = vec![
-        ("limit", SEARCH_PAGE.to_string()),
-        ("include_nsfw", "true".into()),
-    ];
+    let mut params = vec![("limit", SEARCH_PAGE.to_string())];
     if let (Some(_), Some(channel)) = (guild, channel) {
         params.push(("channel_id", channel.to_string()));
     }
@@ -107,6 +108,9 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
         ));
     }
     let raw = host.fetch(&path, params).await?;
+    if !view.matches(&host.view()) {
+        return Ok(inaccessible(scope_name, as_of));
+    }
 
     let mut coverage = Coverage::unknown(scope_name);
     coverage.query = Some(fingerprint);
@@ -161,15 +165,22 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
     let mut seen = cursor.seen;
     let mut groups = 0;
     let mut items = Vec::new();
-    for (hit, context) in search_hits(&raw.body) {
+    let hits: Vec<_> = search_hits(&raw.body).collect();
+    let readable = if let Some(store) = view.live_store() {
+        let ids: Vec<_> = hits
+            .iter()
+            .map(|(hit, _)| format!("{:020}", hit["channel_id"].snowflake()))
+            .collect();
+        Some(store.readable_channels(&ids, view.session, start_revision)?)
+    } else {
+        None
+    };
+    for (hit, context) in hits {
         groups += 1;
         let hit_channel = hit["channel_id"].snowflake();
-        let withdrawn = match &store {
-            Some(store) => store
-                .scope(hit_channel)?
-                .is_some_and(|s| view.verified(&s) && (!s.grants.view || !s.grants.history)),
-            None => false,
-        };
+        let withdrawn = readable
+            .as_ref()
+            .is_some_and(|allowed| !view.healthy || !allowed.contains(&hit_channel));
         let key = format!("{hit_channel}/{}", hit["id"].string());
         if withdrawn || seen.contains(&key) {
             continue;
@@ -178,7 +189,11 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
         items.push(SearchHit {
             message: Message::from(hit),
             origin: Source::DiscordSearch,
-            context: context.into_iter().map(Message::from).collect(),
+            context: context
+                .into_iter()
+                .filter(|m| m["channel_id"].snowflake() == hit_channel)
+                .map(Message::from)
+                .collect(),
         });
     }
     let offset = cursor.offset + SEARCH_PAGE;

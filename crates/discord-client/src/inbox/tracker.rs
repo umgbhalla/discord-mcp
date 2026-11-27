@@ -43,6 +43,17 @@ impl<B> View<B> {
         self.healthy && self.session != 0 && scope.session == self.session
     }
 
+    /// Whether an in-flight read still belongs to the same verified account.
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.healthy == other.healthy
+            && match (&self.store, &other.store) {
+                (Some(first), Some(next)) => Arc::ptr_eq(first, next),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// The store, once a session has been established in it.
     pub fn live_store(&self) -> Option<&Arc<Store<B>>> {
         self.store.as_ref().filter(|_| self.session != 0)

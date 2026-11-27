@@ -54,7 +54,7 @@ const CANDIDATES:&str="channels AS (
                     SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
                            CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND (s.last_message_id>?5 OR s.pin IS NOT NULL)
+                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history AND (s.last_message_id>?5 OR s.pin IS NOT NULL)
                       AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id OR s.pin>coalesce(r.pin,-1))
                       AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL)
                       AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0)
@@ -64,7 +64,7 @@ const CANDIDATES:&str="channels AS (
                     FROM mention m JOIN scope s USING(channel_id)
                     JOIN message g USING(channel_id,message_id)
                     LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
+                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
                       AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?4
                 ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions
@@ -76,7 +76,7 @@ const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.nam
                     LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
                           WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
-                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history
+                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history
                       AND ((w.message_id IS NULL AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
                         OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
                             AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))";
@@ -150,7 +150,7 @@ impl<B: Backend> Store<B> {
         now: u64,
     ) -> Result<Vec<crate::inbox::model::FeatureReadState>> {
         self.tx(|db|{
-            let rows=db.query("SELECT body FROM feature_read_state WHERE session=?1 AND (resource_id,kind)>(?2,?3)
+            let rows=db.query("SELECT body FROM feature_read_state WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session') AND (resource_id,kind)>(?2,?3)
                 ORDER BY resource_id,kind LIMIT ?4",&[session.into(),key(after.0),i64::from(after.1).into(),count(limit)])?;
             rows.iter().map(|r|{
                 let mut state:crate::inbox::model::FeatureReadState=serde_json::from_str(r[0].text().unwrap_or(""))?;
