@@ -95,29 +95,7 @@ impl Transport {
             request = request.json(body);
         }
         tracing::debug!(target: "discord_mcp::http", "{method} {path}");
-        let response = request.send().await?;
-        let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
-        let bytes = response.bytes().await?;
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        let retry_after = body["retry_after"].as_f64().or(retry_after);
-        let message = (status >= 400).then(|| {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                rate_limit_error(path, retry_after)
-            } else {
-                api_error(status, path, &body, &bytes)
-            }
-        });
-        Ok(Raw {
-            status,
-            body,
-            retry_after,
-            message,
-        })
+        raw_response(request.send().await?, path).await
     }
 
     pub async fn upload(&self, url: &str, bytes: Vec<u8>, name: &str) -> Result<()> {
@@ -314,11 +292,72 @@ impl Transport {
         let user = self
             .call(Method::GET, "/users/@me", &[], None, token)
             .await?;
+        if user["bot"].as_bool() == Some(true) {
+            bail!("this login needs a Discord user account");
+        }
         user["username"]
             .opt_string()
             .filter(|s| !s.is_empty())
             .context("Discord returned no username for the credential")
     }
+}
+
+/// Authentication secrets travel only to the fixed API origin. This client
+/// has no ambient credentials, cookie jar, redirect following or retry loop.
+pub(crate) struct LoginHttp(wreq::Client);
+
+impl LoginHttp {
+    pub fn new() -> Result<Self> {
+        Ok(Self(
+            wreq::Client::builder()
+                .redirect(wreq::redirect::Policy::none())
+                .timeout(Duration::from_secs(30))
+                .build()?,
+        ))
+    }
+
+    pub async fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        let response = self
+            .0
+            .post(format!("{API}{path}"))
+            .json(body)
+            .send()
+            .await?;
+        let raw = raw_response(response, path).await?;
+        if !(200..300).contains(&raw.status) {
+            bail!(
+                "{}",
+                raw.message
+                    .unwrap_or_else(|| format!("Discord login failed (HTTP {})", raw.status))
+            );
+        }
+        Ok(raw.body)
+    }
+}
+
+async fn raw_response(response: wreq::Response, path: &str) -> Result<Raw> {
+    let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
+    let bytes = response.bytes().await?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let retry_after = body["retry_after"].as_f64().or(retry_after);
+    let message = (status >= 400).then(|| {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            rate_limit_error(path, retry_after)
+        } else {
+            api_error(status, path, &body, &bytes)
+        }
+    });
+    Ok(Raw {
+        status,
+        body,
+        retry_after,
+        message,
+    })
 }
 
 fn rate_limit_error(path: &str, retry_after: Option<f64>) -> String {
@@ -360,6 +399,9 @@ fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> Stri
     let mut text = format!("Discord API {} on {path}: ", status.as_u16());
     match value["message"].as_str() {
         Some(message) => text.push_str(message),
+        None if path.starts_with("/auth/") || path.starts_with("/mfa/") => {
+            text.push_str("authentication request failed");
+        }
         None => text.extend(String::from_utf8_lossy(body).chars().take(300)),
     }
     if let Some(code) = value["code"].as_u64() {

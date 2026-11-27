@@ -18,6 +18,8 @@ Usage:
   discord-mcp                 Run the MCP server on stdio
   discord-mcp login           Log in by scanning a QR code with the Discord mobile app
   discord-mcp login --token   Log in with a token read from stdin
+  discord-mcp login --password  Log in with email or phone, password, and MFA if requested
+  discord-mcp login --one-time  Log in with a one-time ticket from Discord
   discord-mcp logout          Remove the stored token from the OS keychain
   discord-mcp logout --revoke Revoke the active Discord session and remove its saved token
   discord-mcp sessions        List active Discord authentication sessions
@@ -71,10 +73,35 @@ async fn main() -> Result<()> {
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
-            eprintln!("Paste the token and press Enter:");
-            let mut line = String::new();
-            std::io::stdin().lock().read_line(&mut line)?;
-            let username = Discord::from_saved_login()?.login_with_token(&line).await?;
+            let token = prompt("Discord token", true)?;
+            let username = Discord::from_saved_login()?
+                .login_with_token(&token)
+                .await?;
+            println!("Logged in as {username}.");
+        }
+        ["login", "--password"] => {
+            let login = prompt("Email or phone number", false)?;
+            let password = prompt("Discord password", true)?;
+            let username = Discord::from_saved_login()?
+                .login_with_password(
+                    &login,
+                    &password,
+                    |methods| {
+                        prompt(
+                            &format!("Choose a verification method ({})", methods.join(", ")),
+                            false,
+                        )
+                    },
+                    || prompt("Verification code", true),
+                )
+                .await?;
+            println!("Logged in as {username}.");
+        }
+        ["login", "--one-time"] => {
+            let ticket = prompt("One-time login ticket", true)?;
+            let username = Discord::from_saved_login()?
+                .login_with_ticket(&ticket)
+                .await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {
@@ -102,6 +129,45 @@ async fn main() -> Result<()> {
         _ => bail!("unknown arguments\n\n{USAGE}"),
     }
     Ok(())
+}
+
+/// Keep secrets out of argv, history and terminal echo. Redirected stdin uses
+/// the same line format on all platforms and preserves spaces in passwords.
+fn prompt(label: &str, secret: bool) -> Result<String> {
+    eprintln!("{label}:");
+    let mut value = String::new();
+    if secret && std::io::stdin().is_terminal() {
+        use std::process::{Command, Stdio};
+
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut cmd = Command::new("/bin/bash");
+            cmd.args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                r#"IFS= read -rs value && printf '%s' "$value""#,
+            ]);
+            cmd
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write([Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password)"]);
+            cmd
+        };
+        let output = cmd.stdin(Stdio::inherit()).stderr(Stdio::inherit()).output()
+            .context("could not open hidden input; a credential provider can also pipe the input on stdin")?;
+        eprintln!();
+        if !output.status.success() {
+            bail!("input cancelled");
+        }
+        return Ok(String::from_utf8(output.stdout)?);
+    }
+    if std::io::stdin().lock().read_line(&mut value)? == 0 {
+        bail!("input ended while reading {label}");
+    }
+    Ok(value.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 fn env_flag(name: &str) -> bool {

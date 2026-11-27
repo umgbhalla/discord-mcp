@@ -14,6 +14,7 @@ use tokio::{
     time::Instant,
 };
 
+mod password;
 mod remote_auth;
 
 use crate::{
