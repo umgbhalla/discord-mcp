@@ -83,6 +83,8 @@ impl State {
         let ping = advances && observation.ping();
         let mention = advances && observation.counted();
         let low = mention && !ping;
+        let unknown =
+            advances && observation.importance == super::observations::Importance::Unknown;
         if advances && let Some(channel) = self.channels.get_mut(&channel_id) {
             channel.observations.insert(message_id, observation);
         }
@@ -99,6 +101,8 @@ impl State {
                 mention_count: Some(0),
                 ..read
             };
+        } else if unknown && read.last_acked_id.is_none_or(|ack| message_id > ack) {
+            read.mention_count = None;
         } else if mention && read.last_acked_id.is_none_or(|ack| message_id > ack) {
             if low && read.mention_count == Some(0) {
                 read.flags = Some(read.flags.unwrap_or(0) | 4);
@@ -119,7 +123,7 @@ impl State {
             mentions_me: ping,
             own_nonce: message["nonce"].opt_string().filter(|_| from_me),
         });
-        if own_ack || mention {
+        if own_ack || mention || unknown {
             self.read_states.insert(channel_id.clone(), read);
             ops.push(read.op(&channel_id));
         }

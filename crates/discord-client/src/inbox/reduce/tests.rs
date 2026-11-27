@@ -486,3 +486,20 @@ fn passive_heads_wait_for_verified_channel_details() {
     assert_eq!(scope_of(&ops, 105).unwrap().last_message_id, 701);
     assert_eq!(state.unread(true, NOW)[0].mentions, None);
 }
+
+#[test]
+fn unresolved_role_membership_invalidates_the_badge_but_a_direct_ping_is_known() {
+    let mut data = ready_with_roles();
+    data["merged_members"] = json!([]);
+    for (direct, expected) in [(false, None), (true, Some(3))] {
+        let mut state = State::default();
+        state.apply("READY", &data, NOW);
+        let mentions = if direct {
+            json!([{"id":"1"}])
+        } else {
+            json!([])
+        };
+        state.apply("MESSAGE_CREATE",&json!({"id":"701","channel_id":"100","author":{"id":"2"},"mentions":mentions,"mention_roles":["77"]}),NOW);
+        assert_eq!(state.read_states["100"].mention_count, expected);
+    }
+}

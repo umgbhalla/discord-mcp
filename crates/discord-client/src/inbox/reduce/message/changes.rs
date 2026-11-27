@@ -10,6 +10,7 @@ impl State {
     pub(super) fn observe(&self, channel: &str, data: &Value, head: u64, now: u64) -> Observation {
         let mut seen = Observation {
             author: data["author"]["id"].string(),
+            role: Some(false),
             message_type: data["type"].as_u64().unwrap_or(0),
             previous: (data["id"].snowflake() > head).then_some(head),
             ..Observation::default()
@@ -27,14 +28,16 @@ impl State {
                 .any(|u| u["id"].as_str() == Some(&self.my_id));
         }
         if let Some(roles) = data.get("mention_roles") {
-            seen.role = guild
-                .and_then(|g| self.my_roles.get(g))
-                .is_some_and(|mine| {
+            seen.role = if roles.items().next().is_none() {
+                Some(false)
+            } else {
+                guild.and_then(|g| self.my_roles.get(g)).map(|mine| {
                     roles
                         .items()
                         .filter_map(Value::as_str)
                         .any(|role| mine.contains(role))
-                });
+                })
+            };
         }
         if let Some(all) = data["mention_everyone"].as_bool() {
             seen.everyone = all;
@@ -43,17 +46,21 @@ impl State {
             seen.edited = Some(edit);
         }
         let muted = self.is_muted(id, c, now);
-        let ping = if let Some(guild) = guild {
+        let (ping, unknown) = if let Some(guild) = guild {
             let (everyone, roles) = self.suppression(id, guild);
-            seen.direct || (seen.role && !roles) || (seen.everyone && !everyone)
+            (
+                seen.direct || (seen.role == Some(true) && !roles) || (seen.everyone && !everyone),
+                seen.role.is_none() && !roles,
+            )
         } else {
-            seen.message_type != 2 && (seen.direct || !muted)
+            (seen.direct || !muted, false)
         };
         seen.importance = if seen.author == self.my_id
             || self.blocked.contains(&seen.author)
             || self.ignored.contains(&seen.author)
             || c.is_spam()
             || c.message_request
+            || (guild.is_none() && seen.message_type == 2)
         {
             Importance::None
         } else if ping {
@@ -64,6 +71,8 @@ impl State {
             && self.notification_level(id, c) == Some(0)
         {
             Importance::Low
+        } else if unknown {
+            Importance::Unknown
         } else {
             Importance::None
         };
@@ -124,11 +133,14 @@ impl State {
             && let Some(read) = self.read_states.get_mut(&channel)
             && read.last_acked_id.is_none_or(|ack| id > ack)
         {
-            read.mention_count = read.mention_count.map(|n| match (old, seen.counted()) {
-                (Importance::None, true) => n.saturating_add(1),
-                (_, false) => n.saturating_sub(1),
-                _ => n,
-            });
+            read.mention_count = read
+                .mention_count
+                .filter(|_| old != Importance::Unknown && seen.importance != Importance::Unknown)
+                .map(|n| match (old, seen.counted()) {
+                    (Importance::None, true) => n.saturating_add(1),
+                    (_, false) => n.saturating_sub(1),
+                    _ => n,
+                });
             if seen.ping() {
                 read.flags = read.flags.map(|flags| flags & !4);
             }
@@ -176,7 +188,7 @@ impl State {
             let predecessor = old.and_then(|s| s.previous);
             if ack.is_none_or(|ack| id > ack) {
                 counter = match (old, counter) {
-                    (Some(seen), Some(count)) => {
+                    (Some(seen), Some(count)) if seen.importance != Importance::Unknown => {
                         Some(count.saturating_sub(u64::from(seen.counted())))
                     }
                     (None, Some(0)) => Some(0),

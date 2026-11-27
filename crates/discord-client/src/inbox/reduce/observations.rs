@@ -8,6 +8,7 @@ pub(super) enum Importance {
     None,
     Low,
     Mention,
+    Unknown,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -19,7 +20,7 @@ pub(super) struct Observation {
     pub(super) author: String,
     pub(super) message_type: u64,
     pub(super) direct: bool,
-    pub(super) role: bool,
+    pub(super) role: Option<bool>,
     pub(super) everyone: bool,
     pub(super) importance: Importance,
     pub(super) previous: Option<u64>,
@@ -33,7 +34,7 @@ impl Observation {
     }
 
     pub(super) fn counted(&self) -> bool {
-        self.importance != Importance::None
+        matches!(self.importance, Importance::Mention | Importance::Low)
     }
 }
 
