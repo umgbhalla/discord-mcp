@@ -60,11 +60,14 @@ pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -
                 .build();
             eprintln!(
                 "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
-                expiry_text(deadline)
+                expiry_text(Some(deadline))
             );
         }
-        remote_auth::Step::Scanned(name) => {
-            eprintln!("Scanned by {name}. Confirm on your phone...");
+        remote_auth::Step::Scanned(name, deadline) => {
+            eprintln!(
+                "Scanned by {name}. Confirm on your phone. {}",
+                expiry_text(Some(deadline))
+            );
         }
     })
     .await?;
@@ -112,8 +115,12 @@ impl LoginSession {
         tokio::spawn(async move {
             let result = remote_auth::login(&transport, |step| {
                 tx.send_replace(match step {
-                    remote_auth::Step::Code(link, deadline) => (LoginStatus::Code(link), deadline),
-                    remote_auth::Step::Scanned(name) => (LoginStatus::Scanned(name), None),
+                    remote_auth::Step::Code(link, deadline) => {
+                        (LoginStatus::Code(link), Some(deadline))
+                    }
+                    remote_auth::Step::Scanned(name, deadline) => {
+                        (LoginStatus::Scanned(name), Some(deadline))
+                    }
                 });
             })
             .await;
@@ -230,8 +237,9 @@ fn page(status: &LoginStatus, deadline: Option<Instant>) -> String {
         }
         LoginStatus::Scanned(name) => (
             format!(
-                "<p>Scanned by <b>{}</b>. Confirm the login on your phone.</p>",
-                html_escape(name)
+                "<p>Scanned by <b>{}</b>. Confirm the login on your phone.</p><p class=dim>{}</p>",
+                html_escape(name),
+                expiry_text(deadline)
             ),
             true,
         ),
@@ -411,5 +419,34 @@ pub fn data_dir() -> Result<PathBuf> {
     match base {
         Some(base) => Ok(base.join("discord-mcp")),
         None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_the_issued_loopback_url_displays_the_login() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_status, rx) = watch::channel((
+            LoginStatus::Scanned("fixture".into()),
+            Some(Instant::now() + Duration::from_secs(30)),
+        ));
+        let task = tokio::spawn(serve_page(listener, "/login/example".into(), rx));
+        for (path, code) in [("/", "404"), ("/login/example", "200")] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket
+                .write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut text = String::new();
+            socket.read_to_string(&mut text).await.unwrap();
+            assert!(text.starts_with(&format!("HTTP/1.1 {code}")));
+            assert_eq!(text.contains("fixture"), code == "200");
+            assert_eq!(text.contains("Code expires"), code == "200");
+        }
+        task.abort();
     }
 }

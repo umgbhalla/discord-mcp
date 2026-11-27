@@ -24,9 +24,9 @@ const GATEWAY: &str = "wss://remote-auth-gateway.discord.gg/?v=2";
 #[derive(Debug, Clone)]
 pub enum Step {
     /// The URL to encode as a QR code.
-    Code(String, Option<Instant>),
+    Code(String, Instant),
     /// Someone scanned the code and is being asked to confirm on their phone.
-    Scanned(String),
+    Scanned(String, Instant),
 }
 
 /// Runs one QR login session to completion and returns the token.
@@ -83,7 +83,7 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
                     }
                     on_step(Step::Code(
                         format!("https://discord.com/ra/{fingerprint}"),
-                        Some(deadline),
+                        deadline,
                     ));
                 }
                 "pending_ticket" => {
@@ -104,7 +104,7 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
                         "" | "0" => username.to_owned(),
                         value => format!("{username}#{value}"),
                     };
-                    on_step(Step::Scanned(format!("{tag} (ID {account})")));
+                    on_step(Step::Scanned(format!("{tag} (ID {account})"), deadline));
                 }
                 "pending_login" => {
                     let ticket = msg["ticket"]
