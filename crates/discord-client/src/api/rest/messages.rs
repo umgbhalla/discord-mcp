@@ -330,7 +330,8 @@ impl<H: crate::platform::Http> Rest<'_, H> {
         )
     }
 
-    async fn list_messages(&self, channel_id: &str, query: &Query) -> Result<Value> {
+    /// One page of channel messages, newest first, as Discord returns them.
+    pub async fn list_messages(&self, channel_id: &str, query: &Query) -> Result<Value> {
         validate_id(channel_id)?;
         validate_message_cursor(query)?;
         if let Some(value) = query.value("limit") {
@@ -394,7 +395,8 @@ impl<H: crate::platform::Http> Rest<'_, H> {
         self.fetch_mentions(&params.query()?).await
     }
 
-    async fn fetch_mentions(&self, query: &Query) -> Result<Vec<ReadObject<Message>>> {
+    /// Messages that mentioned the user recently, newest first.
+    pub async fn fetch_mentions(&self, query: &Query) -> Result<Vec<ReadObject<Message>>> {
         objects(self.get("/users/@me/mentions", query).await?)
     }
 

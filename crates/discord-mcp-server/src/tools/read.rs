@@ -12,8 +12,7 @@ use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
 impl DiscordServer {
     #[tool]
     async fn discord_get_account(&self) -> ToolResult<Json<discord::User>> {
-        self.discord
-            .whoami()
+        crate::reads::get_account(&self.discord.rest())
             .await
             .map(Json)
             .map_err(|e| tool_error(&e))
@@ -35,19 +34,10 @@ impl DiscordServer {
         &self,
         Parameters(p): Parameters<GetMessage>,
     ) -> ToolResult<Json<discord::Message>> {
-        let query = Query::new().set("around", &p.message_id).set("limit", 1);
-        let messages = self
-            .discord
-            .messages(&p.channel_id, &query)
+        crate::reads::get_message(&self.discord.rest(), &p)
             .await
-            .map_err(|e| tool_error(&e))?;
-        messages
-            .into_iter()
-            .find(|m| p.matches(&m.channel_id, &m.id))
             .map(Json)
-            .ok_or_else(|| {
-                "Discord could not find that message in the requested channel".to_owned()
-            })
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -88,16 +78,10 @@ impl DiscordServer {
         &self, // T32-T39
         Parameters(p): Parameters<ReadParams>,
     ) -> ToolResult<Json<Messages>> {
-        let query = native_query(p.query());
-        let mut messages = self
-            .discord
-            .messages(&p.channel_id, &query)
+        let page = crate::reads::read_messages(&self.discord.rest(), &p)
             .await
             .map_err(|e| tool_error(&e))?;
-        if p.newest_first() {
-            messages.reverse();
-        }
-        Ok(Json(self.readable(messages).await))
+        Ok(Json(self.readable(page.messages).await))
     }
 
     #[tool]
@@ -156,13 +140,10 @@ impl DiscordServer {
         &self, // T61
         Parameters(p): Parameters<MentionsParams>,
     ) -> ToolResult<Json<Messages>> {
-        let query = native_query(p.query());
-        let messages = self
-            .discord
-            .recent_mentions(&query)
+        let page = crate::reads::recent_mentions(&self.discord.rest(), &p)
             .await
             .map_err(|e| tool_error(&e))?;
-        Ok(Json(self.readable(messages).await))
+        Ok(Json(self.readable(page.messages).await))
     }
 
     #[tool]
@@ -170,19 +151,15 @@ impl DiscordServer {
         &self, // T62-T65
         Parameters(p): Parameters<ThreadsParams>,
     ) -> ToolResult<Json<Threads>> {
-        let query = native_query(p.query()?);
-        let mut threads = self
-            .discord
-            .threads(&p.channel_id, &query)
+        let mut page = crate::reads::list_threads(&self.discord.rest(), &p)
             .await
             .map_err(|e| tool_error(&e))?;
-        let previews = threads.iter_mut().filter_map(|t| t.first_message.as_mut());
+        let previews = page
+            .threads
+            .iter_mut()
+            .filter_map(|t| t.first_message.as_mut());
         self.discord.resolve_mentions(previews.collect()).await;
-        Ok(Json(Threads {
-            threads,
-            has_more: None,
-            total_results: None,
-        }))
+        Ok(Json(page))
     }
 
     #[tool]

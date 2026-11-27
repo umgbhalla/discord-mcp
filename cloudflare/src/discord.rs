@@ -16,7 +16,7 @@ use worker::{
 pub(crate) use discord_client as model;
 use discord_client::{ValueExt, rest::Rest};
 use discord_mcp_server::reads;
-use model::{Message, SearchResult, Thread, inbox::read::Raw};
+use model::{Message, SearchResult, inbox::read::Raw};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -349,13 +349,16 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
     let network = WORKER_ENV.with(DiscordNetwork::from_env)?;
     let auth = Discord { token, network };
     match name {
-        "discord_get_account" => serialize(model::User::from(&auth.get("/users/@me", &[]).await?)),
-        "discord_get_message" => {
-            let channel = required_id(args, "channel_id")?;
-            let message = required_id(args, "message_id")?;
-            auth.get(&format!("/channels/{channel}/messages/{message}"), &[])
+        "discord_get_account" => serialize(
+            reads::get_account(&Rest::new(&auth))
                 .await
-        }
+                .map_err(|e| rest_error(&e))?,
+        ),
+        "discord_get_message" => serialize(
+            reads::get_message(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
         "discord_list_guilds" => serialize(
             reads::list_guilds(&Rest::new(&auth), &params(args)?)
                 .await
@@ -371,15 +374,27 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
                 .await
                 .map_err(|e| rest_error(&e))?,
         ),
-        "discord_read_messages" => auth.messages(args).await,
+        "discord_read_messages" => serialize(
+            reads::read_messages(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
         "discord_search_messages" => auth.search(args).await,
         "discord_list_pins" => serialize(
             reads::list_pins(&Rest::new(&auth), &params(args)?)
                 .await
                 .map_err(|e| rest_error(&e))?,
         ),
-        "discord_recent_mentions" => auth.mentions(args).await,
-        "discord_list_threads" => auth.threads(args).await,
+        "discord_recent_mentions" => serialize(
+            reads::recent_mentions(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
+        "discord_list_threads" => serialize(
+            reads::list_threads(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
         "discord_find_user" => auth.find_user(args).await,
         "discord_unread" if auth.network.binding.is_none() && !auth.network.fixture => {
             crate::unread::unread(token, args).await
@@ -441,23 +456,6 @@ impl Discord<'_> {
         }
     }
 
-    async fn messages(&self, args: &Value) -> Result<Value> {
-        let channel = required_id(args, "channel_id")?;
-        let mut query = vec![("limit", limit(args, 50)?.clamp(1, 100).to_string())];
-        for key in ["before", "after", "around"] {
-            if let Some(id) = optional_id(args, key)? {
-                query.push((key, id.into()));
-            }
-        }
-        if query.len() > 2 {
-            return Err("Supply only one of before, after, or around".into());
-        }
-        let result = self
-            .get(&format!("/channels/{channel}/messages"), &query)
-            .await?;
-        list("messages", array(&result)?.iter().rev().map(Message::from))
-    }
-
     async fn search(&self, args: &Value) -> Result<Value> {
         let channel = optional_id(args, "channel_id")?;
         let mut guild = optional_id(args, "guild_id")?.map(str::to_owned);
@@ -513,44 +511,6 @@ impl Discord<'_> {
             total_results,
             messages,
         })
-    }
-
-    async fn mentions(&self, args: &Value) -> Result<Value> {
-        let mut query = vec![
-            ("limit", limit(args, 25)?.clamp(1, 100).to_string()),
-            ("roles", "true".into()),
-            ("everyone", "true".into()),
-        ];
-        for key in ["guild_id", "before"] {
-            if let Some(id) = optional_id(args, key)? {
-                query.push((key, id.into()));
-            }
-        }
-        let result = self.get("/users/@me/mentions", &query).await?;
-        list("messages", array(&result)?.iter().map(Message::from))
-    }
-
-    async fn threads(&self, args: &Value) -> Result<Value> {
-        let channel = required_id(args, "channel_id")?;
-        let mut query = vec![
-            ("sort_by", "last_message_time".into()),
-            ("sort_order", "desc".into()),
-            ("limit", "25".into()),
-        ];
-        if let Some(name) = optional_str(args, "query")? {
-            query.push(("name", name.into()));
-        }
-        add_bool(&mut query, args, "archived")?;
-        add_offset(&mut query, args)?;
-        let result = self
-            .get(&format!("/channels/{channel}/threads/search"), &query)
-            .await?;
-        list(
-            "threads",
-            array(&result["threads"])?
-                .iter()
-                .map(|thread| Thread::new(thread, &result["first_messages"])),
-        )
     }
 
     async fn find_user(&self, args: &Value) -> Result<Value> {
@@ -668,13 +628,6 @@ fn optional_integer(args: &Value, key: &str) -> Result<Option<u64>> {
             .map(Some)
             .ok_or_else(|| format!("{key} must be a non-negative integer"))
     }
-}
-
-fn limit(args: &Value, default: usize) -> Result<usize> {
-    optional_integer(args, "limit")?
-        .map(|value| usize::try_from(value).map_err(|_| "limit is too large".into()))
-        .transpose()
-        .map(|value| value.unwrap_or(default))
 }
 
 fn add_offset(query: &mut Vec<(&str, String)>, args: &Value) -> Result<()> {

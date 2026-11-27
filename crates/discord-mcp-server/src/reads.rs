@@ -6,10 +6,28 @@
 use anyhow::{Result, anyhow};
 use discord_client::{platform::Http, rest::Rest};
 
+use discord_client::{Message, Query, User};
+use serde_json::Value;
+
 use crate::params::{
-    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, GuildDetails,
-    GuildPage, Guilds, PinPage, PinsParams,
+    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, GetMessage,
+    GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
+    Threads, ThreadsParams,
 };
+
+fn query(pairs: Vec<(&'static str, String)>) -> Query {
+    pairs
+        .into_iter()
+        .fold(Query::new(), |query, (key, value)| query.set(key, value))
+}
+
+fn models(body: &Value) -> Vec<Message> {
+    body.as_array()
+        .into_iter()
+        .flatten()
+        .map(Message::from)
+        .collect()
+}
 
 fn id(raw: &str, field: &str) -> Result<u64> {
     crate::contract::discord_id(raw, field).map_err(|e| anyhow!(e))
@@ -81,6 +99,58 @@ pub async fn list_pins<H: Http>(rest: &Rest<'_, H>, p: &PinsParams) -> Result<Pi
         p.before.as_deref(),
     )
     .map_err(|e| anyhow!(e))
+}
+
+/// `discord_get_account`.
+pub async fn get_account<H: Http>(rest: &Rest<'_, H>) -> Result<User> {
+    Ok(rest.current_user().await?.model)
+}
+
+/// `discord_read_messages`: oldest first unless the caller asks for newest
+/// first. Mentions are returned as Discord wrote them.
+pub async fn read_messages<H: Http>(rest: &Rest<'_, H>, p: &ReadParams) -> Result<Messages> {
+    let body = rest.list_messages(&p.channel_id, &query(p.query())).await?;
+    let mut messages = models(&body);
+    if !p.newest_first() {
+        messages.reverse(); // Discord returns newest first
+    }
+    Ok(Messages { messages })
+}
+
+/// `discord_get_message`, through the channel history window around the
+/// message (the direct message endpoint is application-only).
+pub async fn get_message<H: Http>(rest: &Rest<'_, H>, p: &GetMessage) -> Result<Message> {
+    let around = Query::new().set("around", &p.message_id).set("limit", 1);
+    let body = rest.list_messages(&p.channel_id, &around).await?;
+    models(&body)
+        .into_iter()
+        .find(|m| p.matches(&m.channel_id, &m.id))
+        .ok_or_else(|| anyhow!("Discord could not find that message in the requested channel"))
+}
+
+/// `discord_recent_mentions`, newest first.
+pub async fn recent_mentions<H: Http>(rest: &Rest<'_, H>, p: &MentionsParams) -> Result<Messages> {
+    let messages = rest.fetch_mentions(&query(p.query())).await?;
+    Ok(Messages {
+        messages: messages.into_iter().map(|message| message.model).collect(),
+    })
+}
+
+/// `discord_list_threads`.
+pub async fn list_threads<H: Http>(rest: &Rest<'_, H>, p: &ThreadsParams) -> Result<Threads> {
+    let pairs = p.query().map_err(|e| anyhow!(e))?;
+    let page = rest
+        .search_thread_page(&p.channel_id, &query(pairs))
+        .await?;
+    Ok(Threads {
+        threads: page
+            .threads
+            .into_iter()
+            .map(|thread| thread.thread.model)
+            .collect(),
+        has_more: None,
+        total_results: None,
+    })
 }
 
 #[cfg(test)]
@@ -166,6 +236,40 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_get_channel", &out);
+
+        let user = json!({"id": "5", "username": "a", "global_name": null, "discriminator": "0"});
+        let out = ready(get_account(&Rest::new(&Fixture(user)))).unwrap();
+        matches_contract("discord_get_account", &out);
+
+        let message = json!({"id": "11", "channel_id": "20", "content": "hi", "type": 0,
+            "author": {"id": "5", "username": "a"}, "timestamp": "2026-01-01T00:00:00Z"});
+        let history = json!([message.clone()]);
+        let out = ready(read_messages(
+            &Rest::new(&Fixture(history.clone())),
+            &args(json!({"channel_id": "20"})),
+        ))
+        .unwrap();
+        matches_contract("discord_read_messages", &out);
+        let out = ready(get_message(
+            &Rest::new(&Fixture(history.clone())),
+            &args(json!({"channel_id": "20", "message_id": "11"})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_message", &out);
+        let out = ready(recent_mentions(
+            &Rest::new(&Fixture(history)),
+            &args(json!({})),
+        ))
+        .unwrap();
+        matches_contract("discord_recent_mentions", &out);
+
+        let threads = json!({"threads": [], "members": [], "has_more": false, "total_results": 0});
+        let out = ready(list_threads(
+            &Rest::new(&Fixture(threads)),
+            &args(json!({"channel_id": "20"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_threads", &out);
 
         let pins = json!({"items": [], "has_more": false});
         let out = ready(list_pins(

@@ -281,7 +281,8 @@ impl<H: crate::platform::Http> Rest<'_, H> {
             .await
     }
 
-    async fn search_thread_page(&self, channel_id: &str, query: &Query) -> Result<ThreadPage> {
+    /// Search a channel's threads, keeping the page metadata.
+    pub async fn search_thread_page(&self, channel_id: &str, query: &Query) -> Result<ThreadPage> {
         validate_id(channel_id)?;
         validate_search(query)?;
         self.fetch_threads(&format!("/channels/{channel_id}/threads/search"), query)
