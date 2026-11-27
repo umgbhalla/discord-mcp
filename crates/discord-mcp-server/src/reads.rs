@@ -10,9 +10,9 @@ use discord_client::{Message, Query, User};
 use serde_json::Value;
 
 use crate::params::{
-    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, GetMessage,
-    GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
-    SearchPage, SearchParams, Threads, ThreadsParams,
+    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
+    GetMessage, GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams,
+    ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, Users, found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -181,11 +181,45 @@ pub async fn search_messages<H: Http>(
     let page = rest
         .message_search_page(guild_id.as_deref(), p.channel_id.as_deref(), &query)
         .await?;
+    let mut context = std::collections::BTreeMap::new();
+    let mut messages = Vec::with_capacity(page.hits.len());
+    for hit in page.hits {
+        if !hit.context.is_empty() {
+            context.insert(
+                hit.message.model.id.clone(),
+                hit.context.into_iter().map(|around| around.model).collect(),
+            );
+        }
+        messages.push(hit.message.model);
+    }
     Ok(SearchPage {
-        messages: page.hits.into_iter().map(|hit| hit.message.model).collect(),
+        messages,
         total_results: page.total_results,
-        context: std::collections::BTreeMap::new(),
+        context,
     })
+}
+
+/// `discord_find_user` for a host with no live session: friends and DM
+/// recipients over REST. Guild member search needs the Gateway (native).
+pub async fn find_user_without_session<H: Http>(
+    rest: &Rest<'_, H>,
+    p: &FindUserParams,
+) -> Result<Users> {
+    anyhow::ensure!(
+        !p.searches_members(),
+        "Use stdio for Discord guild member searches"
+    );
+    let relationships = rest.relationships().await?;
+    let channels = rest.private_channels().await?;
+    let friends = relationships
+        .iter()
+        .filter(|relation| relation["type"] == 1)
+        .filter_map(|relation| found_user(&relation["user"], None));
+    let recipients = channels
+        .iter()
+        .flat_map(|channel| channel.raw["recipients"].as_array().into_iter().flatten())
+        .filter_map(|user| found_user(user, None));
+    Ok(p.results(friends.chain(recipients).collect()))
 }
 
 /// A channel's guild from Discord, for hosts with no live cache.
@@ -255,6 +289,35 @@ mod tests {
 
     fn args<P: serde::de::DeserializeOwned>(value: Value) -> P {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn search_keeps_marked_hits_and_their_context() {
+        let body = json!({"total_results": 3, "messages": [
+            [
+                {"id": "1", "channel_id": "6", "hit": false},
+                {"id": "2", "channel_id": "6", "hit": true}
+            ],
+            [{"id": "3", "channel_id": "6", "hit": false}],
+            [{"id": "4", "channel_id": "6"}]
+        ]});
+        let page = ready(search_messages(
+            &Rest::new(&Fixture(body)),
+            &args(json!({"guild_id": "10", "content": "x"})),
+            async |_| Ok(None),
+        ))
+        .unwrap();
+        let ids: Vec<_> = page.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            ["2", "4"],
+            "only marked hits, and unmarked singletons, are results"
+        );
+        assert_eq!(
+            page.context["2"][0].id, "1",
+            "neighbours are kept as context"
+        );
+        assert_eq!(page.total_results, 3);
     }
 
     #[test]

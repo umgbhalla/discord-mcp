@@ -657,6 +657,11 @@ pub struct FindUserParams {
 }
 
 impl FindUserParams {
+    /// Whether the lookup asks for a guild member search (Gateway only).
+    pub fn searches_members(&self) -> bool {
+        self.guild_id.is_some()
+    }
+
     pub fn results(&self, users: Vec<FoundUser>) -> Users {
         let query = self.query.to_lowercase();
         let mut ranked: Vec<_> = users
