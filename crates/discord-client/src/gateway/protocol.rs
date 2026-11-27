@@ -1,0 +1,344 @@
+//! Gateway lifecycle shared by native sockets and durable account hosts.
+//! Persist a checkpoint with the projection changes for the same dispatch.
+//! Restore it only after loading those projections and verifying their owner.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+/// The fields needed to resume from the last committed dispatch. Contains no token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCheckpoint {
+    account_id: u64,
+    credential_generation: u64,
+    writer_generation: u64,
+    session_id: String,
+    resume_gateway_url: String,
+    sequence: u64,
+}
+
+impl SessionCheckpoint {
+    pub fn account_id(&self) -> u64 {
+        self.account_id
+    }
+    pub fn credential_generation(&self) -> u64 {
+        self.credential_generation
+    }
+    pub fn writer_generation(&self) -> u64 {
+        self.writer_generation
+    }
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
+/// Accept only a Gateway origin. A restored checkpoint must never redirect a
+/// token to a different service, use plaintext, or supply its own query.
+pub fn gateway_origin(url: &str) -> Option<&str> {
+    let origin = url.strip_suffix('/').unwrap_or(url);
+    let authority = origin.strip_prefix("wss://")?;
+    let host = authority.strip_suffix(":443").unwrap_or(authority);
+    let label = host.strip_suffix(".discord.gg")?;
+    let valid = label == "gateway"
+        || label.strip_prefix("gateway-").is_some_and(|region| {
+            !region.is_empty()
+                && region
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        });
+    valid.then_some(origin)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sequence {
+    Apply,
+    Duplicate,
+    Gap,
+    Fenced,
+}
+
+/// Tracks the last accepted sequence even when READY omitted the resume URL.
+#[derive(Default)]
+pub struct GatewaySession {
+    checkpoint: Option<SessionCheckpoint>,
+    sequence: Option<u64>,
+    fence: Option<(u64, u64)>,
+}
+
+impl GatewaySession {
+    /// The host must claim the writer generation and rehydrate its matching
+    /// projections before replay. The credential generation belongs to the
+    /// verified account and survives process restarts.
+    pub fn restore(
+        mut saved: SessionCheckpoint,
+        account_id: u64,
+        credential_generation: u64,
+        writer_generation: u64,
+    ) -> Option<Self> {
+        if account_id == 0
+            || saved.account_id != account_id
+            || saved.credential_generation != credential_generation
+            || saved.session_id.is_empty()
+            || gateway_origin(&saved.resume_gateway_url).is_none()
+        {
+            return None;
+        }
+        saved.writer_generation = writer_generation;
+        Some(Self {
+            sequence: Some(saved.sequence),
+            checkpoint: Some(saved),
+            fence: Some((credential_generation, writer_generation)),
+        })
+    }
+
+    fn baseline(
+        data: &Value,
+        sequence: u64,
+        credential_generation: u64,
+        writer_generation: u64,
+    ) -> Option<SessionCheckpoint> {
+        Some(SessionCheckpoint {
+            account_id: data["user"]["id"]
+                .as_str()?
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id != 0)?,
+            credential_generation,
+            writer_generation,
+            session_id: data["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())?
+                .to_owned(),
+            resume_gateway_url: gateway_origin(data["resume_gateway_url"].as_str()?)?.to_owned(),
+            sequence,
+        })
+    }
+
+    pub fn checkpoint(&self) -> Option<&SessionCheckpoint> {
+        self.checkpoint.as_ref()
+    }
+
+    pub fn resume_origin(&self) -> Option<&str> {
+        gateway_origin(&self.checkpoint.as_ref()?.resume_gateway_url)
+    }
+
+    pub fn resume_payload(&self, token: &str) -> Option<Value> {
+        let checkpoint = self.checkpoint.as_ref()?;
+        Some(json!({"token":token, "session_id":checkpoint.session_id, "seq":checkpoint.sequence}))
+    }
+
+    pub fn sequence(&self) -> Option<u64> {
+        self.sequence
+    }
+
+    pub fn classify(&self, next: u64) -> Sequence {
+        match self.sequence {
+            Some(last) if next <= last => Sequence::Duplicate,
+            Some(last) if last.checked_add(1) == Some(next) => Sequence::Apply,
+            _ => Sequence::Gap,
+        }
+    }
+
+    pub fn replayed_ready(&self, data: &Value, next: u64) -> bool {
+        self.checkpoint.as_ref().is_some_and(|c| {
+            data["session_id"].as_str() == Some(c.session_id.as_str()) && next <= c.sequence
+        })
+    }
+
+    /// The host commits its projection changes and this candidate checkpoint
+    /// in one transaction. A failed or skipped dispatch leaves the cursor intact.
+    pub fn dispatch<E>(
+        &mut self,
+        event: &str,
+        data: &Value,
+        next: u64,
+        credential_generation: u64,
+        writer_generation: u64,
+        persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
+    ) -> Result<Sequence, E> {
+        let fence = (credential_generation, writer_generation);
+        if self.fence.is_some_and(|active| active != fence) {
+            return Ok(Sequence::Fenced);
+        }
+        let candidate = if event == "READY" {
+            if self.replayed_ready(data, next) {
+                return Ok(Sequence::Duplicate);
+            }
+            Self::baseline(data, next, credential_generation, writer_generation)
+        } else {
+            let disposition = self.classify(next);
+            if disposition != Sequence::Apply {
+                return Ok(disposition);
+            }
+            self.checkpoint.clone().map(|mut c| {
+                c.sequence = next;
+                c
+            })
+        };
+        persist(candidate.as_ref())?;
+        self.sequence = Some(next);
+        self.checkpoint = candidate;
+        self.fence = Some(fence);
+        Ok(Sequence::Apply)
+    }
+
+    pub fn invalid_session(&mut self, resumable: bool) {
+        if !resumable {
+            *self = Self::default();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseAction {
+    Resume,
+    Identify,
+    RejectCredential,
+    Throttle,
+    Stop,
+}
+
+pub fn close_action(code: u16) -> CloseAction {
+    match code {
+        1000 | 1001 | 4003 | 4007 | 4009 => CloseAction::Identify,
+        4004 => CloseAction::RejectCredential,
+        4008 | 4015 => CloseAction::Throttle,
+        4010..=4014 | 4016 => CloseAction::Stop,
+        _ => CloseAction::Resume,
+    }
+}
+
+/// Monotonic time since socket open. Incoming dispatches do not move either
+/// deadline. An immediate heartbeat request cannot postpone an outstanding ACK.
+pub struct Heartbeats {
+    interval: Duration,
+    next: Duration,
+    outstanding: Option<Duration>,
+}
+
+impl Heartbeats {
+    pub fn new(interval: Duration, jitter: f64) -> Option<Self> {
+        if interval.is_zero() || !(0.0..1.0).contains(&jitter) {
+            return None;
+        }
+        Some(Self {
+            interval,
+            next: interval.mul_f64(jitter),
+            outstanding: None,
+        })
+    }
+
+    pub fn deadline(&self) -> Duration {
+        self.outstanding.map_or(self.next, |sent| {
+            self.next.min(sent.saturating_add(self.interval))
+        })
+    }
+
+    pub fn expired(&self, now: Duration) -> bool {
+        self.outstanding
+            .is_some_and(|sent| now.saturating_sub(sent) >= self.interval)
+    }
+
+    pub fn sent(&mut self, now: Duration, scheduled: bool) {
+        self.outstanding.get_or_insert(now);
+        if scheduled {
+            self.next = now.saturating_add(self.interval);
+        }
+    }
+
+    pub fn acknowledge(&mut self, now: Duration) -> Option<Duration> {
+        self.outstanding.take().map(|sent| now.saturating_sub(sent))
+    }
+}
+
+pub fn reconnect_delay(failures: u32, jitter: f64) -> Duration {
+    let base = Duration::from_secs(1 << failures.min(6));
+    base.mul_f64(0.5 + jitter.clamp(0.0, 1.0))
+        .min(Duration::from_secs(60))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_after_restart_checks_owner_and_sequence() {
+        let mut session = GatewaySession::default();
+        session.dispatch("READY", &json!({"user":{"id":"42"},"session_id":"s","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"}), 5, 3, 1, |_| Ok::<_, ()>(())).unwrap();
+        let failure = session.dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |_| Err("rollback"));
+        assert_eq!(failure, Err("rollback"));
+        assert_eq!(session.sequence(), Some(5));
+        session
+            .dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |candidate| {
+                assert_eq!(candidate.unwrap().sequence(), 6);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        let saved = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
+        let load = || serde_json::from_slice(&saved).unwrap();
+        assert!(GatewaySession::restore(load(), 43, 3, 2).is_none());
+        assert!(GatewaySession::restore(load(), 42, 4, 2).is_none());
+        let mut restored = GatewaySession::restore(load(), 42, 3, 2).unwrap();
+        for (credential, writer) in [(2, 2), (3, 1)] {
+            let outcome = restored.dispatch(
+                "MESSAGE_UPDATE",
+                &Value::Null,
+                7,
+                credential,
+                writer,
+                |_| -> Result<(), ()> { panic!("stale writer reached the store") },
+            );
+            assert_eq!(outcome, Ok(Sequence::Fenced));
+        }
+        assert_eq!(restored.classify(6), Sequence::Duplicate);
+        assert_eq!(restored.classify(7), Sequence::Apply);
+        assert_eq!(restored.classify(8), Sequence::Gap);
+        restored.invalid_session(true);
+        assert_eq!(restored.resume_payload("fixture").unwrap()["seq"], 6);
+        restored.invalid_session(false);
+        assert!(restored.resume_payload("fixture").is_none());
+        for url in [
+            "ws://gateway.discord.gg",
+            "wss://gateway.discord.gg@evil.test",
+            "wss://gateway-a.evil.test",
+            "wss://gateway.discord.gg:444",
+            "wss://gateway.discord.gg/?v=1",
+        ] {
+            assert!(gateway_origin(url).is_none());
+        }
+    }
+
+    #[test]
+    fn close_codes_choose_the_next_handshake() {
+        for code in [1005, 1006, 4000, 4001, 4002, 4005] {
+            assert_eq!(close_action(code), CloseAction::Resume);
+        }
+        for code in [1000, 1001, 4003, 4007, 4009] {
+            assert_eq!(close_action(code), CloseAction::Identify);
+        }
+        for code in [4008, 4015] {
+            assert_eq!(close_action(code), CloseAction::Throttle);
+        }
+        for code in [4010, 4011, 4012, 4013, 4014, 4016] {
+            assert_eq!(close_action(code), CloseAction::Stop);
+        }
+        assert_eq!(close_action(4004), CloseAction::RejectCredential);
+    }
+
+    #[test]
+    fn server_request_does_not_mask_a_missing_ack() {
+        let sec = Duration::from_secs;
+        let mut beats = Heartbeats::new(sec(10), 0.5).unwrap();
+        assert_eq!(beats.deadline(), sec(5));
+        beats.sent(sec(2), false);
+        beats.sent(sec(5), true);
+        assert_eq!(beats.deadline(), sec(12));
+        assert!(beats.expired(sec(12)));
+        assert_eq!(beats.acknowledge(sec(12)), Some(sec(10)));
+        assert_eq!(beats.deadline(), sec(15));
+        assert!(!beats.expired(sec(15)));
+        assert!(Heartbeats::new(Duration::ZERO, 0.0).is_none());
+        assert_eq!(reconnect_delay(30, 0.999), sec(60));
+    }
+}
