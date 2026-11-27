@@ -110,8 +110,9 @@ impl<B: Backend> Store<B> {
         let keys: Vec<_> = ids.iter().map(|id| format!("{id:020}")).collect();
         self.tx(|db| Ok(bodies(&db.query("SELECT m.body FROM json_each(?1) j JOIN message m ON m.message_id=j.value
             JOIN scope s ON s.channel_id=m.channel_id WHERE m.channel_id=?2 AND NOT m.partial AND NOT m.deleted
-            AND s.session=?3 AND s.visible AND s.history AND s.acl_generation=?4 ORDER BY j.key",
-            &[serde_json::to_string(&keys)?.into(), key(channel_id), fence.session.into(),fence.acl_generation.into()])?)))
+            AND s.session=?3 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_generation=?4
+            AND coalesce((SELECT value FROM meta WHERE key='writer'),0)=?5 ORDER BY j.key",
+            &[serde_json::to_string(&keys)?.into(), key(channel_id), fence.session.into(),fence.acl_generation.into(),self.writer.unwrap_or(0).into()])?)))
     }
 
     pub(crate) fn readable_channels(
@@ -122,8 +123,9 @@ impl<B: Backend> Store<B> {
     ) -> Result<std::collections::HashSet<u64>> {
         self.tx(|db|{
             let rows=db.query("SELECT s.channel_id FROM json_each(?1) j JOIN scope s ON s.channel_id=j.value
-                WHERE s.session=?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_revision<=?3",
-                &[serde_json::to_string(ids)?.into(),session.into(),start.into()])?;
+                WHERE s.session=?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_revision<=?3
+                AND coalesce((SELECT value FROM meta WHERE key='writer'),0)=?4",
+                &[serde_json::to_string(ids)?.into(),session.into(),start.into(),self.writer.unwrap_or(0).into()])?;
             Ok(rows.iter().map(|r|r[0].id()).collect())
         })
     }

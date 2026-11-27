@@ -274,7 +274,8 @@ impl<B: Backend> Store<B> {
     pub fn read_state(&self, channel_id: u64) -> Result<Option<ReadRow>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT last_acked_id, mention_count FROM read_state WHERE channel_id = ?1",
+                "SELECT last_acked_id, mention_count FROM read_state JOIN scope s USING(channel_id) WHERE channel_id = ?1
+                 AND s.visible AND s.history AND s.session>0 AND s.session=(SELECT value FROM meta WHERE key='session')",
                 &[key(channel_id)],
             )?;
             Ok(rows.first().map(|r| read_row(&r[0], &r[1])))
@@ -293,7 +294,7 @@ impl<B: Backend> Store<B> {
                 &format!(
                     "SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count
                      FROM scope s LEFT JOIN read_state r ON r.channel_id = s.channel_id
-                     WHERE s.session = ?1 AND s.inbox_visible AND s.visible = 1 AND s.history=1 AND s.last_message_id > ?3
+                     WHERE s.session = ?1 AND s.session>0 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible = 1 AND s.history=1 AND s.last_message_id > ?3
                        AND (s.guild_id IS NULL OR s.last_message_id > r.last_acked_id)
                      ORDER BY s.last_message_id DESC LIMIT ?2"
                 ),
@@ -316,7 +317,7 @@ impl<B: Backend> Store<B> {
                 "SELECT m.channel_id, m.message_id FROM mention m
                  JOIN scope s ON s.channel_id = m.channel_id
                  JOIN message g ON g.channel_id = m.channel_id AND g.message_id = m.message_id
-                 WHERE s.session = ?1 AND s.inbox_visible AND s.visible = 1 AND s.history = 1 AND g.deleted = 0 AND g.partial=0
+                 WHERE s.session = ?1 AND s.session>0 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible = 1 AND s.history = 1 AND g.deleted = 0 AND g.partial=0
                    AND NOT EXISTS (SELECT 1 FROM read_state r WHERE r.channel_id=m.channel_id AND r.last_acked_id>=m.message_id)
                  ORDER BY m.message_id DESC LIMIT ?2",
                 &[Arg::Int(session), count(limit)],
