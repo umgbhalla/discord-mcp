@@ -311,6 +311,77 @@ impl<H: Http> Rest<'_, H> {
 mod tests {
     use super::*;
 
+    /// A host with no native transport: proves the typed read endpoints run
+    /// over any `Http` port (the hosted Worker's path).
+    struct FakeHttp {
+        status: u16,
+        body: Value,
+        seen: std::cell::RefCell<Vec<Request>>,
+    }
+
+    impl Http for FakeHttp {
+        fn send(&self, request: Request) -> impl std::future::Future<Output = Result<Raw>> {
+            self.seen.borrow_mut().push(request);
+            std::future::ready(Ok(Raw {
+                status: self.status,
+                body: self.body.clone(),
+                retry_after: None,
+                message: None,
+            }))
+        }
+    }
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("fake Http is always ready"),
+        }
+    }
+
+    #[test]
+    fn typed_reads_run_over_any_http_port() {
+        let http = FakeHttp {
+            status: 200,
+            body: serde_json::json!({"id": "11", "channel_id": "10", "content": "hi",
+                "author": {"id": "5", "username": "a"}, "timestamp": "2026-01-01T00:00:00Z"}),
+            seen: std::cell::RefCell::default(),
+        };
+        let read = block_on(Rest::new(&http).message(10, 11)).unwrap();
+        assert_eq!(read.raw["id"], "11");
+        let sent = &http.seen.borrow()[0];
+        assert_eq!(sent.method, platform::Method::Get);
+        assert_eq!(sent.path, "/channels/10/messages/11");
+
+        let limited = FakeHttp {
+            status: 429,
+            body: serde_json::json!({"retry_after": 1.5, "global": false}),
+            seen: std::cell::RefCell::default(),
+        };
+        let error = block_on(Rest::new(&limited).message(10, 11)).err().unwrap();
+        assert!(matches!(
+            error.downcast_ref::<RestError>(),
+            Some(RestError::RateLimited { retry_after: Some(r), .. }) if (*r - 1.5).abs() < f64::EPSILON
+        ));
+
+        let indexing = FakeHttp {
+            status: 202,
+            body: serde_json::json!({"retry_after": 2, "documents_indexed": 0}),
+            seen: std::cell::RefCell::default(),
+        };
+        let error = block_on(Rest::new(&indexing).message(10, 11))
+            .err()
+            .unwrap();
+        assert!(matches!(
+            error.downcast_ref::<RestError>(),
+            Some(RestError::Indexing { .. })
+        ));
+    }
+
     #[test]
     fn retryable_responses_surface_the_delay_and_keep_zero_for_indexing() {
         let response = |status, fixture: &str| {
