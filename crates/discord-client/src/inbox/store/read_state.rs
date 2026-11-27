@@ -22,11 +22,84 @@ pub struct ScopeRow {
 /// Unread state as last observed from Discord.
 #[derive(Clone, Copy, Debug)]
 pub struct ReadRow {
-    pub last_acked_id: u64,
+    pub last_acked_id: Option<u64>,
     pub mention_count: Option<u64>,
 }
 
+/// A frozen row identity together with the current access-checked contents.
+pub(crate) struct InboxRow {
+    pub position: usize,
+    pub scope: ScopeRow,
+    pub read: ReadRow,
+    pub body: Option<serde_json::Value>,
+}
+
 impl<B: Backend> Store<B> {
+    pub(crate) fn manifest(
+        &self,
+        session: i64,
+        muted: bool,
+        limit: usize,
+    ) -> Result<(i64, Vec<(u64, Option<u64>, u64, String)>)> {
+        self.tx(|db| {
+            let rows = db.query(
+                "WITH channels AS (
+                    SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
+                           CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
+                    FROM scope s LEFT JOIN read_state r USING(channel_id)
+                    WHERE s.session=?1 AND s.visible AND s.history AND s.last_message_id>?4
+                      AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id)
+                      AND (?2 OR NOT s.muted OR r.mention_count>0)
+                    ORDER BY activity DESC, rank, s.channel_id LIMIT ?3
+                ), mentions AS (
+                    SELECT m.channel_id, m.message_id, m.message_id AS activity, 'mention', 0
+                    FROM mention m JOIN scope s USING(channel_id)
+                    JOIN message g USING(channel_id,message_id)
+                    LEFT JOIN read_state r USING(channel_id)
+                    WHERE s.session=?1 AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
+                      AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
+                    ORDER BY m.message_id DESC, m.channel_id LIMIT ?3
+                ) SELECT * FROM channels UNION ALL SELECT * FROM mentions
+                  ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?3",
+                &[session.into(), muted.into(), count(limit), key(0)],
+            )?;
+            Ok((super::checkpoint::meta(db,"revision")?, rows.iter().map(|r|
+                (r[0].id(),r[1].opt_id(),r[2].id(),r[3].string().unwrap_or_default())
+            ).collect()))
+        })
+    }
+
+    /// Bind IDs as fixed-width JSON strings so JavaScript and SQLite never
+    /// round large snowflakes. The ordinal retains the manifest's ordering.
+    pub(crate) fn inbox_page(
+        &self,
+        session: i64,
+        keys: &[(String, Option<String>)],
+        include_muted: bool,
+    ) -> Result<Vec<InboxRow>> {
+        self.tx(|db| {
+            let rows = db.query(&format!("WITH wanted AS (
+                        SELECT key AS position, value->>0 AS channel_id, value->>1 AS message_id FROM json_each(?1)
+                    ) SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count, w.position, g.body
+                    FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
+                    LEFT JOIN read_state r ON r.channel_id=s.channel_id
+                    LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
+                      AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
+                          WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
+                    WHERE s.session=?2 AND s.visible AND s.history
+                      AND ((w.message_id IS NULL AND (?3 OR NOT s.muted OR r.mention_count>0))
+                        OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
+                            AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))
+                    ORDER BY w.position"), &[serde_json::to_string(keys)?.into(), session.into(), include_muted.into()])?;
+            rows.iter().map(|r| Ok(InboxRow {
+                position: usize::try_from(r[14].int())?,
+                scope: scope_row(r),
+                read: read_row(&r[12], &r[13]),
+                body: r[15].text().map(serde_json::from_str).transpose()?,
+            })).collect()
+        })
+    }
+
     pub fn scope(&self, channel_id: u64) -> Result<Option<ScopeRow>> {
         self.tx(|db| {
             let rows = db.query(
@@ -59,7 +132,7 @@ impl<B: Backend> Store<B> {
                 &format!(
                     "SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count
                      FROM scope s LEFT JOIN read_state r ON r.channel_id = s.channel_id
-                     WHERE s.session = ?1 AND s.visible = 1 AND s.last_message_id > ?3
+                     WHERE s.session = ?1 AND s.visible = 1 AND s.history=1 AND s.last_message_id > ?3
                        AND (s.guild_id IS NULL OR s.last_message_id > r.last_acked_id)
                      ORDER BY s.last_message_id DESC LIMIT ?2"
                 ),
@@ -82,7 +155,8 @@ impl<B: Backend> Store<B> {
                 "SELECT m.channel_id, m.message_id FROM mention m
                  JOIN scope s ON s.channel_id = m.channel_id
                  JOIN message g ON g.channel_id = m.channel_id AND g.message_id = m.message_id
-                 WHERE s.session = ?1 AND s.visible = 1 AND s.history = 1 AND g.deleted = 0
+                 WHERE s.session = ?1 AND s.visible = 1 AND s.history = 1 AND g.deleted = 0 AND g.partial=0
+                   AND NOT EXISTS (SELECT 1 FROM read_state r WHERE r.channel_id=m.channel_id AND r.last_acked_id>=m.message_id)
                  ORDER BY m.message_id DESC LIMIT ?2",
                 &[Arg::Int(session), count(limit)],
             )?;
@@ -115,7 +189,7 @@ fn scope_row(r: &Row) -> ScopeRow {
 
 fn read_row(last_acked: &Arg, mentions: &Arg) -> ReadRow {
     ReadRow {
-        last_acked_id: last_acked.id(),
+        last_acked_id: last_acked.opt_id(),
         mention_count: mentions.opt_int().and_then(|n| u64::try_from(n).ok()),
     }
 }
@@ -178,7 +252,14 @@ pub(super) fn upsert_scope(
 
 /// Forgets everything cached for a scope the account lost.
 pub(super) fn purge(db: &mut dyn Db, channel_id: u64) -> Result<()> {
-    for table in ["message", "mention", "coverage", "cursor"] {
+    for table in [
+        "message",
+        "mention",
+        "coverage",
+        "cursor",
+        "read_state",
+        "preload_job",
+    ] {
         db.query(
             &format!("DELETE FROM {table} WHERE channel_id = ?1"),
             &[key(channel_id)],

@@ -358,7 +358,7 @@ fn preload_records_mentions_and_recent_pages() {
     block_on(preload(&host)).unwrap();
     assert!(host.requests.borrow()[1].starts_with("GET /channels/200/messages"));
     let page = inbox(&host, &InboxQuery::default()).unwrap();
-    assert_eq!(page.coverage.state, CoverageState::Complete);
+    assert_eq!(page.coverage.state, CoverageState::Partial);
     assert!(
         page.items
             .iter()

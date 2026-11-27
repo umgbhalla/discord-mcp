@@ -2,9 +2,7 @@ use crate::inbox::model::{
     Coverage, CoverageState, DomainError, ErrorCode, Freshness, InboxItem, InboxKind, InboxQuery,
     Page, Source, page_size,
 };
-use crate::inbox::sql::Backend;
-use crate::inbox::store::{ReadRow, ScopeRow, Store};
-use crate::inbox::tracker::View;
+use crate::inbox::store::InboxRow;
 use crate::model::Message;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -14,7 +12,6 @@ use super::{Host, as_of, expired, save_cursor};
 
 /// Rows an inbox manifest freezes.
 const MANIFEST_ROWS: usize = 500; // N130
-const MENTION_ROWS: usize = 50; // N131
 
 /// An inbox row's identity in a manifest.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,17 +20,6 @@ struct RowKey {
     channel: u64,
     message: Option<u64>,
     activity: u64,
-}
-
-impl RowKey {
-    fn rank(&self) -> u8 {
-        match self.kind {
-            InboxKind::Mention => 0,
-            InboxKind::Dm => 1,
-            InboxKind::GroupDm => 2,
-            InboxKind::Channel => 3,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,17 +58,49 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             Some(state) => serde_json::from_value::<Manifest>(state)?,
             None => return Ok(expired("inbox", as_of)),
         },
-        None => Manifest {
-            keys: inbox_keys(store, view.session, query.include_muted)?,
-            offset: 0,
-            revision: store.revision()?,
-        },
+        None => {
+            let (revision, rows) =
+                store.manifest(view.session, query.include_muted, MANIFEST_ROWS)?;
+            let keys = rows
+                .into_iter()
+                .map(|(channel, message, activity, kind)| RowKey {
+                    kind: match kind.as_str() {
+                        "mention" => InboxKind::Mention,
+                        "dm" => InboxKind::Dm,
+                        "group_dm" => InboxKind::GroupDm,
+                        _ => InboxKind::Channel,
+                    },
+                    channel,
+                    message,
+                    activity,
+                })
+                .collect();
+            Manifest {
+                keys,
+                offset: 0,
+                revision,
+            }
+        }
     };
-    let end = (manifest.offset + limit).min(manifest.keys.len());
-    let mut items = Vec::with_capacity(end - manifest.offset);
-    for key in &manifest.keys[manifest.offset..end] {
-        items.extend(hydrate(store, &view, key)?);
-    }
+    let end = manifest
+        .offset
+        .saturating_add(limit)
+        .min(manifest.keys.len());
+    let keys = &manifest.keys[manifest.offset..end];
+    let wanted: Vec<_> = keys
+        .iter()
+        .map(|k| {
+            (
+                format!("{:020}", k.channel),
+                k.message.map(|m| format!("{m:020}")),
+            )
+        })
+        .collect();
+    let items = store
+        .inbox_page(view.session, &wanted, query.include_muted)?
+        .into_iter()
+        .map(|row| item(&keys[row.position], row))
+        .collect();
     let next_cursor = if end < manifest.keys.len() {
         let next = Manifest {
             offset: end,
@@ -100,11 +118,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         None
     };
     let mut coverage = Coverage::unknown("inbox");
-    coverage.state = if view.preloaded {
-        CoverageState::Complete
-    } else {
-        CoverageState::Partial
-    };
+    coverage.state = CoverageState::Partial;
     Ok(Page {
         items,
         next_cursor,
@@ -119,87 +133,23 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     })
 }
 
-/// The ordered rows of a new inbox manifest.
-fn inbox_keys<B: Backend>(
-    store: &Store<B>, // N107
-    session: i64,
-    include_muted: bool,
-) -> Result<Vec<RowKey>> {
-    let mut keys = Vec::new();
-    for (scope, read) in store.inbox_scopes(session, MANIFEST_ROWS)? {
-        let mentioned = read.and_then(|r| r.mention_count).unwrap_or(0) > 0;
-        if scope.muted && !include_muted && !mentioned {
-            continue;
-        }
-        keys.push(RowKey {
-            kind: kind_of(&scope),
-            channel: scope.channel_id,
-            message: None,
-            activity: scope.last_message_id,
-        });
-    }
-    for (channel, message) in store.mentions(session, MENTION_ROWS)? {
-        keys.push(RowKey {
-            kind: InboxKind::Mention,
-            channel,
-            message: Some(message),
-            activity: message,
-        });
-    }
-    keys.sort_by(|a, b| {
-        b.activity
-            .cmp(&a.activity)
-            .then(a.rank().cmp(&b.rank()))
-            .then(a.channel.cmp(&b.channel))
-            .then(a.message.cmp(&b.message))
-    });
-    keys.truncate(MANIFEST_ROWS);
-    Ok(keys)
-}
-
-/// The current, authorized contents of a manifest row; `None` if withdrawn.
-fn hydrate<B: Backend>(
-    store: &Store<B>, // T113, N100
-    view: &View<B>,
-    key: &RowKey,
-) -> Result<Option<InboxItem>> {
-    let Some(scope) = store
-        .scope(key.channel)?
-        .filter(|s| view.verified(s) && s.grants.view)
-    else {
-        return Ok(None);
-    };
-    let read: Option<ReadRow> = store.read_state(key.channel)?;
-    let preview_body = match key.message {
-        Some(message) => match store.message(key.channel, message)? {
-            Some(body) if scope.grants.history => Some(body),
-            _ => return Ok(None),
-        },
-        None => store.latest(key.channel)?,
-    };
-    Ok(Some(InboxItem {
+fn item(key: &RowKey, row: InboxRow) -> InboxItem {
+    let scope = row.scope;
+    InboxItem {
         kind: key.kind,
         channel_id: key.channel.to_string(),
         message_id: key.message.map(|m| m.to_string()),
         guild_id: scope.guild_id.map(|g| g.to_string()),
-        guild_name: scope.guild_name.clone(),
-        name: scope.name.clone(),
+        guild_name: scope.guild_name,
+        name: scope.name,
         activity_id: key.activity.to_string(),
         latest_message_id: (scope.last_message_id > 0).then(|| scope.last_message_id.to_string()),
-        last_read_message_id: read.map(|r| r.last_acked_id.to_string()),
-        unread: read.map(|r| scope.last_message_id > r.last_acked_id),
-        mention_count: read.and_then(|r| r.mention_count),
+        last_read_message_id: row.read.last_acked_id.map(|id| id.to_string()),
+        unread: row.read.last_acked_id.map(|id| scope.last_message_id > id),
+        mention_count: row.read.mention_count,
         muted: scope.muted,
-        preview: preview_body.as_ref().map(preview),
+        preview: row.body.as_ref().map(preview),
         origin: Source::Cache,
-    }))
-}
-
-fn kind_of(scope: &ScopeRow) -> InboxKind {
-    match scope.kind.as_str() {
-        "dm" => InboxKind::Dm, // N99
-        "group_dm" => InboxKind::GroupDm,
-        _ => InboxKind::Channel,
     }
 }
 

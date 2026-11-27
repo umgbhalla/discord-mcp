@@ -29,6 +29,7 @@ use checkpoint::bump;
 
 pub use checkpoint::Fence;
 pub use messages::SearchScope;
+pub(crate) use read_state::InboxRow;
 pub use read_state::{ReadRow, ScopeRow};
 pub use replies::{ReplyRow, Reserved};
 
