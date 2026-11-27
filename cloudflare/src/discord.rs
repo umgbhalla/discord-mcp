@@ -167,7 +167,7 @@ impl DiscordNetwork {
             "http"
         };
         url.set_scheme(scheme)
-            .map_err(|_| "Invalid Discord Gateway scheme")?;
+            .map_err(|()| "Invalid Discord Gateway scheme")?;
         url.query_pairs_mut()
             .clear()
             .append_pair("encoding", "json")
