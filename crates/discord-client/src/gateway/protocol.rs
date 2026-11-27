@@ -271,6 +271,22 @@ impl GatewaySupervisor {
         }
     }
 
+    /// An open socket can retry its handshake after INVALID_SESSION. Count
+    /// those attempts against the same backoff as replacement sockets.
+    pub fn invalid_session_delay(
+        &mut self,
+        session: &mut GatewaySession,
+        resumable: bool,
+        jitter: f64,
+    ) -> Duration {
+        session.invalid_session(resumable);
+        let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
+        let backoff = capped_delay(self.failures, jitter, maximum);
+        self.failures = self.failures.saturating_add(1);
+        let protocol_wait = Duration::from_secs_f64(1.0 + 4.0 * jitter.clamp(0.0, 1.0));
+        backoff.max(protocol_wait)
+    }
+
     pub fn disconnected(
         &mut self,
         session: &mut GatewaySession,
@@ -305,8 +321,9 @@ impl GatewaySupervisor {
                 backoff
             }
             ConnectionEnd::InvalidSession(resumable) => {
-                session.invalid_session(resumable);
-                backoff.max(Duration::from_secs_f64(1.0 + 4.0 * jitter.clamp(0.0, 1.0)))
+                return Recovery::RetryAfter(
+                    self.invalid_session_delay(session, resumable, jitter),
+                );
             }
             ConnectionEnd::ReconnectNow if self.failures == 0 => Duration::ZERO,
             ConnectionEnd::ReconnectNow | ConnectionEnd::Reconnect => backoff,
@@ -494,6 +511,27 @@ mod tests {
             Recovery::RejectCredential
         );
         assert!(session.checkpoint().is_none());
+    }
+
+    #[test]
+    fn invalid_handshakes_share_backoff_across_sockets() {
+        let mut host = GatewaySupervisor::new(NonZeroU32::new(8).unwrap());
+        let mut session = GatewaySession::default();
+        for expected in [3, 3, 4, 8, 8] {
+            assert_eq!(
+                host.invalid_session_delay(&mut session, false, 0.5),
+                Duration::from_secs(expected)
+            );
+        }
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::ReconnectNow,
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RetryAfter(Duration::from_secs(8))
+        );
     }
 
     #[test]

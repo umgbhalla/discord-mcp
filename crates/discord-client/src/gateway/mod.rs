@@ -20,7 +20,7 @@ use std::{
 };
 
 use self::compression::{CompressionMode, Inflater};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 use tokio::{
@@ -38,7 +38,6 @@ use crate::{
     credentials::Credentials,
     gateway_protocol::{
         ConnectionEnd as End, GatewaySession, GatewaySupervisor, Heartbeats, Recovery, Sequence,
-        reconnect_delay,
     },
     inbox::Inbox,
     transport::{GatewayRateLimit, Transport},
@@ -283,7 +282,7 @@ impl Gateway {
                 &credentials,
                 (&self.live, &self.inbox),
                 &token,
-                &mut session,
+                (&mut session, &mut supervisor),
                 &mut writer,
                 &mut wants,
                 (generation, epoch),
@@ -373,7 +372,7 @@ async fn connect(
     credentials: &Credentials,
     (live, inbox): (&Live, &Inbox),
     token: &str,
-    session: &mut GatewaySession,
+    (session, supervisor): (&mut GatewaySession, &mut GatewaySupervisor),
     writer: &mut Option<writer::Writer>,
     wants: &mut Wants,
     key: (u64, u64),
@@ -425,8 +424,9 @@ async fn connect(
         timeout,
         threshold,
         sent: VecDeque::new(),
+        supervisor,
     };
-    let interval = tokio::select! {
+    let timing = tokio::select! {
         biased;
         () = wants.stopped(credentials, key) => return Ok(connection.stop(1000).await),
         result = tokio::time::timeout(timeout, connection.hello()) => result.context("Gateway HELLO timed out")??,
@@ -440,7 +440,7 @@ async fn connect(
         result = tokio::time::timeout(timeout, connection.identify_or_resume(session)) =>
             result.context("Gateway handshake timed out")??,
     }
-    connection.run(session, writer, wants, interval, key).await
+    connection.run(session, writer, wants, timing, key).await
 }
 
 trait GatewaySocket {
@@ -473,10 +473,11 @@ struct Connection<'a, S> {
     timeout: Duration,
     threshold: Option<u8>,
     sent: VecDeque<Instant>,
+    supervisor: &'a mut GatewaySupervisor,
 }
 
 impl<S: GatewaySocket> Connection<'_, S> {
-    async fn hello(&mut self) -> Result<Duration> {
+    async fn hello(&mut self) -> Result<(Instant, Duration)> {
         let hello = loop {
             if let Some(payload) = self.read().await? {
                 break payload;
@@ -487,13 +488,14 @@ impl<S: GatewaySocket> Connection<'_, S> {
             return Err(ReconnectRequested.into());
         }
         if hello["op"] != op::HELLO {
-            bail!("unexpected Gateway opcode before HELLO: {}", hello["op"]);
+            return Err(anyhow::anyhow!("expected Gateway HELLO").context(Malformed));
         }
         let interval = hello["d"]["heartbeat_interval"]
             .as_u64()
             .filter(|ms| *ms > 0)
-            .context("HELLO needs a positive heartbeat interval")?;
-        Ok(Duration::from_millis(interval))
+            .context("HELLO needs a positive heartbeat interval")
+            .context(Malformed)?;
+        Ok((Instant::now(), Duration::from_millis(interval)))
     }
 
     async fn identify_or_resume(&mut self, session: &mut GatewaySession) -> Result<()> {
@@ -521,17 +523,15 @@ impl<S: GatewaySocket> Connection<'_, S> {
         session: &mut GatewaySession,
         writer: &mut Option<writer::Writer>,
         wants: &mut Wants,
-        interval: Duration,
+        (start, interval): (Instant, Duration),
         key: (u64, u64),
     ) -> Result<End> {
-        let start = Instant::now();
         start
             .checked_add(interval)
             .context("unusable Gateway heartbeat interval")?;
         let mut beats =
             Heartbeats::new(interval, jitter()).context("invalid heartbeat interval")?;
         let mut identify_at = None;
-        let mut invalid = 0u32;
         let mut handshake_deadline = Instant::now() + self.timeout;
         loop {
             let (online, epoch) = *wants.online.borrow_and_update();
@@ -587,16 +587,20 @@ impl<S: GatewaySocket> Connection<'_, S> {
                         Some(op::INVALID_SESSION) => {
                             self.live.disconnected();
                             self.inbox.disconnected();
-                            let resumable = payload["d"].as_bool().context("INVALID_SESSION needs a boolean")?;
+                            let resumable = payload["d"].as_bool()
+                                .context("INVALID_SESSION needs a boolean").context(Malformed)?;
                             let was_resuming = session.resume_origin().is_some();
                             if was_resuming {
                                 self.close(4000).await;
                                 return Ok(End::InvalidSession(resumable));
                             }
-                            session.invalid_session(resumable);
-                            invalid = invalid.saturating_add(1);
-                            let wait = reconnect_delay(invalid, jitter()).max(Duration::from_secs(1));
-                            identify_at = Some(Instant::now() + wait);
+                            if identify_at.is_none() {
+                                let wait = self.supervisor.invalid_session_delay(session, resumable, jitter());
+                                identify_at = Some(Instant::now() + wait);
+                            }
+                        }
+                        Some(op::DISPATCH) if identify_at.is_some() => {
+                            return Err(anyhow::anyhow!("dispatch before re-identification").context(Malformed));
                         }
                         Some(op::DISPATCH) => {
                             let end = {
@@ -610,7 +614,6 @@ impl<S: GatewaySocket> Connection<'_, S> {
                                 self.close(code).await;
                                 return Ok(end);
                             }
-                            if self.live.is_ready() { invalid = 0; }
                             // Allow a long replay while contiguous dispatches keep arriving.
                             handshake_deadline = Instant::now() + self.timeout;
                         }
@@ -840,6 +843,7 @@ mod tests {
             timeout: Duration::from_secs(20),
             threshold: None,
             sent: VecDeque::new(),
+            supervisor: &mut GatewaySupervisor::default(),
         };
         let mut session = GatewaySession::default();
         let dir = std::env::temp_dir().join(format!("discord-mcp-socket-{}", std::process::id()));
@@ -849,13 +853,23 @@ mod tests {
             json!({"op":7,"d":null}),
         ]);
         let interval = Duration::from_secs(30);
+        // A handshake that took longer than the first jittered interval must
+        // send its overdue heartbeat before processing the queued dispatches.
+        let hello_at = Instant::now() - interval;
         assert_eq!(
             connection
-                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .run(
+                    &mut session,
+                    &mut writer,
+                    &mut wants,
+                    (hello_at, interval),
+                    (0, 0)
+                )
                 .await
                 .unwrap(),
             End::ReconnectNow
         );
+        assert_eq!(connection.ws.sent.first(), Some(&json!({"op":1,"d":null})));
         assert_eq!(connection.ws.closes, [4000]);
         live.disconnected();
         let path = dir.join("fixture-checkpoint.json");
@@ -893,7 +907,7 @@ mod tests {
                 &mut session,
                 &mut writer,
                 &mut wants,
-                Duration::from_millis(10),
+                (Instant::now(), Duration::from_millis(10)),
                 (0, 0),
             ),
         )
@@ -906,7 +920,13 @@ mod tests {
         connection.ws.events.push_back(json!({"op":9,"d":true}));
         assert_eq!(
             connection
-                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .run(
+                    &mut session,
+                    &mut writer,
+                    &mut wants,
+                    (Instant::now(), interval),
+                    (0, 0)
+                )
                 .await
                 .unwrap(),
             End::InvalidSession(true)
@@ -915,7 +935,13 @@ mod tests {
         connection.ws.events.push_back(json!({"op":9,"d":false}));
         assert_eq!(
             connection
-                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .run(
+                    &mut session,
+                    &mut writer,
+                    &mut wants,
+                    (Instant::now(), interval),
+                    (0, 0)
+                )
                 .await
                 .unwrap(),
             End::InvalidSession(false)
