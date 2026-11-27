@@ -83,17 +83,7 @@ async fn main() -> Result<()> {
             let login = prompt("Email or phone number", false)?;
             let password = prompt("Discord password", true)?;
             let username = Discord::from_saved_login()?
-                .login_with_password(
-                    &login,
-                    &password,
-                    |methods| {
-                        prompt(
-                            &format!("Choose a verification method ({})", methods.join(", ")),
-                            false,
-                        )
-                    },
-                    || prompt("Verification code", true),
-                )
+                .login_with_password(&login, &password, prompt)
                 .await?;
             println!("Logged in as {username}.");
         }
@@ -114,7 +104,9 @@ async fn main() -> Result<()> {
         }
         ["sessions"] => println!("{}", Discord::from_saved_login()?.auth_sessions().await?),
         ["sessions", "logout", hashes @ ..] => {
-            Discord::from_saved_login()?.revoke_sessions(hashes).await?;
+            Discord::from_saved_login()?
+                .revoke_sessions_with_mfa(hashes, prompt)
+                .await?;
             println!("Revoked {} sessions.", hashes.len());
         }
         ["-V" | "--version"] => println!("discord-mcp {}", env!("CARGO_PKG_VERSION")),

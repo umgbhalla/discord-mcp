@@ -317,13 +317,7 @@ impl LoginHttp {
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value> {
-        let response = self
-            .0
-            .post(format!("{API}{path}"))
-            .json(body)
-            .send()
-            .await?;
-        let raw = raw_response(response, path).await?;
+        let raw = self.post_once(path, body, None, None).await?;
         if !(200..300).contains(&raw.status) {
             bail!(
                 "{}",
@@ -332,6 +326,23 @@ impl LoginHttp {
             );
         }
         Ok(raw.body)
+    }
+
+    pub async fn post_once(
+        &self,
+        path: &str,
+        body: &Value,
+        credential: Option<&str>,
+        mfa: Option<&str>,
+    ) -> Result<Raw> {
+        let mut request = self.0.post(format!("{API}{path}")).json(body);
+        if let Some(token) = credential {
+            request = request.header(wreq::header::AUTHORIZATION, token);
+        }
+        if let Some(token) = mfa {
+            request = request.header("X-Discord-MFA-Authorization", token);
+        }
+        raw_response(request.send().await?, path).await
     }
 }
 
