@@ -2,28 +2,6 @@ use super::identity::{author, display_name};
 use crate::model::wire::{MessageData, MessageType};
 
 pub(super) fn notice(message: &MessageData) -> Option<String> {
-    use MessageType::{
-        AutoModerationAction, Call, Changelog, ChannelFollowAdd, ChannelIconChange,
-        ChannelLinkedToLobby, ChannelNameChange, ChannelPinnedMessage, ChatInputCommand,
-        ChatWallpaperRemove, ChatWallpaperSet, ContextMenuCommand, CustomGift, Default, EmojiAdded,
-        FriendRequestAccepted, GiftingPrompt, GuildApplicationPremiumSubscription,
-        GuildBoostUpsell, GuildDeadchatRevivePrompt, GuildDiscoveryDisqualified,
-        GuildDiscoveryGracePeriodFinalWarning, GuildDiscoveryGracePeriodInitialWarning,
-        GuildDiscoveryRequalified, GuildGamingStatsPrompt, GuildIncidentAlertModeDisabled,
-        GuildIncidentAlertModeEnabled, GuildIncidentReportFalseAlarm, GuildIncidentReportRaid,
-        GuildInviteReminder, GuildJoinRequestAcceptNotification,
-        GuildJoinRequestRejectNotification, GuildJoinRequestWithdrawnNotification, GuildStream,
-        HdStreamingUpgraded, InGameMessageNux, InteractionPremiumUpsell, MediaMentionMessage,
-        NitroNotification, Poll, PollResult, PremiumGroupInvite, PremiumGuildSubscription,
-        PremiumGuildSubscriptionTier1, PremiumGuildSubscriptionTier2,
-        PremiumGuildSubscriptionTier3, PremiumReferral, PrivateChannelIntegrationAdded,
-        PrivateChannelIntegrationRemoved, PurchaseNotification, RecipientAdd, RecipientRemove,
-        Reply, ReportToModBanUser, ReportToModClosedReport, ReportToModDeletedMessage,
-        ReportToModKickUser, ReportToModTimeoutUser, RoleSubscriptionPurchase, StageEnd,
-        StageRaiseHand, StageSpeaker, StageStart, StageTopic, ThreadCreated, ThreadStarterMessage,
-        Unknown, UserJoin, VoiceHangoutInvite, VoiceSession,
-    };
-
     let kind = *message.kind.value()?;
     let by = author(message);
     let content = message.content.value().map_or("", String::as_str);
@@ -47,9 +25,9 @@ pub(super) fn notice(message: &MessageData) -> Option<String> {
         .map_or("", String::as_str);
 
     Some(match kind {
-        Default | Reply | Unknown(_) => return None,
-        RecipientAdd => format!("{by} added {target} to the conversation"),
-        RecipientRemove
+        MessageType::Default | MessageType::Reply | MessageType::Unknown(_) => return None,
+        MessageType::RecipientAdd => format!("{by} added {target} to the conversation"),
+        MessageType::RecipientRemove
             if message
                 .author
                 .value()
@@ -65,58 +43,70 @@ pub(super) fn notice(message: &MessageData) -> Option<String> {
         {
             format!("{by} left the conversation")
         }
-        RecipientRemove => format!("{by} removed {target} from the conversation"),
-        Call => call_notice(message),
-        ChannelNameChange if content.is_empty() => "Channel name reset".to_owned(),
-        ChannelNameChange => named("Channel renamed", content),
-        ChannelIconChange => "Channel icon changed".to_owned(),
-        ChannelPinnedMessage => format!("{by} pinned a message"),
-        UserJoin => format!("{by} joined the server"),
-        PremiumGuildSubscription => named("Server boosted", content),
-        PremiumGuildSubscriptionTier1 => named("Server boosted to level 1", content),
-        PremiumGuildSubscriptionTier2 => named("Server boosted to level 2", content),
-        PremiumGuildSubscriptionTier3 => named("Server boosted to level 3", content),
-        ChannelFollowAdd => named("Announcement channel followed", content),
-        GuildStream => named("Stream started", content),
-        GuildDiscoveryDisqualified => "Server removed from Discovery".to_owned(),
-        GuildDiscoveryRequalified => "Server eligible for Discovery again".to_owned(),
-        GuildDiscoveryGracePeriodInitialWarning => {
+        MessageType::RecipientRemove => format!("{by} removed {target} from the conversation"),
+        MessageType::Call => call_notice(message),
+        MessageType::ChannelNameChange if content.is_empty() => "Channel name reset".to_owned(),
+        MessageType::ChannelNameChange => named("Channel renamed", content),
+        MessageType::ChannelIconChange => "Channel icon changed".to_owned(),
+        MessageType::ChannelPinnedMessage => format!("{by} pinned a message"),
+        MessageType::UserJoin => format!("{by} joined the server"),
+        MessageType::PremiumGuildSubscription => named("Server boosted", content),
+        MessageType::PremiumGuildSubscriptionTier1 => named("Server boosted to level 1", content),
+        MessageType::PremiumGuildSubscriptionTier2 => named("Server boosted to level 2", content),
+        MessageType::PremiumGuildSubscriptionTier3 => named("Server boosted to level 3", content),
+        MessageType::ChannelFollowAdd => named("Announcement channel followed", content),
+        MessageType::GuildStream => named("Stream started", content),
+        MessageType::GuildDiscoveryDisqualified => "Server removed from Discovery".to_owned(),
+        MessageType::GuildDiscoveryRequalified => "Server eligible for Discovery again".to_owned(),
+        MessageType::GuildDiscoveryGracePeriodInitialWarning => {
             "Server Discovery grace period started".to_owned()
         }
-        GuildDiscoveryGracePeriodFinalWarning => {
+        MessageType::GuildDiscoveryGracePeriodFinalWarning => {
             "Server Discovery grace period is ending".to_owned()
         }
-        ThreadCreated => named("Thread started", content),
-        ChatInputCommand | ContextMenuCommand => interaction_notice(message, kind),
-        ThreadStarterMessage => "Thread opening post".to_owned(),
-        GuildInviteReminder => "Server invite reminder".to_owned(),
-        AutoModerationAction => "AutoMod action".to_owned(),
-        RoleSubscriptionPurchase => {
+        MessageType::ThreadCreated => named("Thread started", content),
+        MessageType::ChatInputCommand | MessageType::ContextMenuCommand => {
+            interaction_notice(message, kind)
+        }
+        MessageType::ThreadStarterMessage => "Thread opening post".to_owned(),
+        MessageType::GuildInviteReminder => "Server invite reminder".to_owned(),
+        MessageType::AutoModerationAction => "AutoMod action".to_owned(),
+        MessageType::RoleSubscriptionPurchase => {
             let tier = message
                 .role_subscription_data
                 .value()
                 .and_then(|data| data.tier_name.value());
             named("Server role subscription", tier.map_or("", String::as_str))
         }
-        InteractionPremiumUpsell => "App premium offer".to_owned(),
-        StageStart => named("Stage started", content),
-        StageEnd => named("Stage ended", content),
-        StageSpeaker => format!("{by} is speaking on stage"),
-        StageRaiseHand => format!("{by} requested to speak"),
-        StageTopic => named("Stage topic changed", content),
-        GuildApplicationPremiumSubscription => named("App premium subscription", application),
-        PrivateChannelIntegrationAdded => named("App added to the conversation", application),
-        PrivateChannelIntegrationRemoved => named("App removed from the conversation", application),
-        PremiumReferral => "Nitro referral".to_owned(),
-        GuildIncidentAlertModeEnabled => named("Server security alerts enabled until", content),
-        GuildIncidentAlertModeDisabled => "Server security alerts disabled".to_owned(),
-        GuildIncidentReportRaid => "Server raid reported".to_owned(),
-        GuildIncidentReportFalseAlarm => "Server incident reported as a false alarm".to_owned(),
-        GuildDeadchatRevivePrompt => "Prompt to restart the conversation".to_owned(),
-        CustomGift => "Gift sent".to_owned(),
-        GuildGamingStatsPrompt => "Server gaming stats".to_owned(),
-        Poll => "Poll created".to_owned(),
-        PurchaseNotification => {
+        MessageType::InteractionPremiumUpsell => "App premium offer".to_owned(),
+        MessageType::StageStart => named("Stage started", content),
+        MessageType::StageEnd => named("Stage ended", content),
+        MessageType::StageSpeaker => format!("{by} is speaking on stage"),
+        MessageType::StageRaiseHand => format!("{by} requested to speak"),
+        MessageType::StageTopic => named("Stage topic changed", content),
+        MessageType::GuildApplicationPremiumSubscription => {
+            named("App premium subscription", application)
+        }
+        MessageType::PrivateChannelIntegrationAdded => {
+            named("App added to the conversation", application)
+        }
+        MessageType::PrivateChannelIntegrationRemoved => {
+            named("App removed from the conversation", application)
+        }
+        MessageType::PremiumReferral => "Nitro referral".to_owned(),
+        MessageType::GuildIncidentAlertModeEnabled => {
+            named("Server security alerts enabled until", content)
+        }
+        MessageType::GuildIncidentAlertModeDisabled => "Server security alerts disabled".to_owned(),
+        MessageType::GuildIncidentReportRaid => "Server raid reported".to_owned(),
+        MessageType::GuildIncidentReportFalseAlarm => {
+            "Server incident reported as a false alarm".to_owned()
+        }
+        MessageType::GuildDeadchatRevivePrompt => "Prompt to restart the conversation".to_owned(),
+        MessageType::CustomGift => "Gift sent".to_owned(),
+        MessageType::GuildGamingStatsPrompt => "Server gaming stats".to_owned(),
+        MessageType::Poll => "Poll created".to_owned(),
+        MessageType::PurchaseNotification => {
             let product = message
                 .purchase_notification
                 .value()
@@ -127,30 +117,36 @@ pub(super) fn notice(message: &MessageData) -> Option<String> {
                 product.map_or("", String::as_str),
             )
         }
-        VoiceHangoutInvite => "Voice hangout invite".to_owned(),
-        PollResult => "Poll results".to_owned(),
-        Changelog => "Discord changelog".to_owned(),
-        NitroNotification => "Nitro notification".to_owned(),
-        ChannelLinkedToLobby => "Channel linked to a lobby".to_owned(),
-        GiftingPrompt => "Gift suggestion".to_owned(),
-        InGameMessageNux => "In-game messaging introduction".to_owned(),
-        GuildJoinRequestAcceptNotification => named("Server join request accepted", content),
-        GuildJoinRequestRejectNotification => named("Server join request rejected", content),
-        GuildJoinRequestWithdrawnNotification => named("Server join request withdrawn", content),
-        HdStreamingUpgraded => "Stream upgraded to HD".to_owned(),
-        ChatWallpaperSet => named("Conversation wallpaper set", content),
-        ChatWallpaperRemove => "Conversation wallpaper removed".to_owned(),
-        ReportToModDeletedMessage => format!("{by} deleted the reported message"),
-        ReportToModTimeoutUser => format!("{by} timed out {target}"),
-        ReportToModKickUser => format!("{by} kicked {target}"),
-        ReportToModBanUser => format!("{by} banned {target}"),
-        ReportToModClosedReport => format!("{by} resolved the report"),
-        EmojiAdded => named("New server emoji", content),
-        PremiumGroupInvite => "Nitro group invite".to_owned(),
-        VoiceSession => format!("{by} started a voice hangout"),
-        GuildBoostUpsell => "Server boost offer".to_owned(),
-        FriendRequestAccepted => format!("{by} accepted your friend request"),
-        MediaMentionMessage => named("Media mention", content),
+        MessageType::VoiceHangoutInvite => "Voice hangout invite".to_owned(),
+        MessageType::PollResult => "Poll results".to_owned(),
+        MessageType::Changelog => "Discord changelog".to_owned(),
+        MessageType::NitroNotification => "Nitro notification".to_owned(),
+        MessageType::ChannelLinkedToLobby => "Channel linked to a lobby".to_owned(),
+        MessageType::GiftingPrompt => "Gift suggestion".to_owned(),
+        MessageType::InGameMessageNux => "In-game messaging introduction".to_owned(),
+        MessageType::GuildJoinRequestAcceptNotification => {
+            named("Server join request accepted", content)
+        }
+        MessageType::GuildJoinRequestRejectNotification => {
+            named("Server join request rejected", content)
+        }
+        MessageType::GuildJoinRequestWithdrawnNotification => {
+            named("Server join request withdrawn", content)
+        }
+        MessageType::HdStreamingUpgraded => "Stream upgraded to HD".to_owned(),
+        MessageType::ChatWallpaperSet => named("Conversation wallpaper set", content),
+        MessageType::ChatWallpaperRemove => "Conversation wallpaper removed".to_owned(),
+        MessageType::ReportToModDeletedMessage => format!("{by} deleted the reported message"),
+        MessageType::ReportToModTimeoutUser => format!("{by} timed out {target}"),
+        MessageType::ReportToModKickUser => format!("{by} kicked {target}"),
+        MessageType::ReportToModBanUser => format!("{by} banned {target}"),
+        MessageType::ReportToModClosedReport => format!("{by} resolved the report"),
+        MessageType::EmojiAdded => named("New server emoji", content),
+        MessageType::PremiumGroupInvite => "Nitro group invite".to_owned(),
+        MessageType::VoiceSession => format!("{by} started a voice hangout"),
+        MessageType::GuildBoostUpsell => "Server boost offer".to_owned(),
+        MessageType::FriendRequestAccepted => format!("{by} accepted your friend request"),
+        MessageType::MediaMentionMessage => named("Media mention", content),
     })
 }
 

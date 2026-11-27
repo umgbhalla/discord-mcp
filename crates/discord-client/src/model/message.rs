@@ -268,6 +268,15 @@ mod tests {
         assert!(matches!(reply.details.referenced_message, Field::Null));
         assert_eq!(reply.details.kind.value(), Some(&MessageType::Reply));
         assert_eq!(reply.reply_to.as_deref(), Some("7"));
+        let pin_notice = Message::from(&json!({
+            "type": 6, "author": {"username": "reader"},
+            "message_reference": {"message_id": "7"},
+        }));
+        assert_eq!(
+            pin_notice.system_notice.as_deref(),
+            Some("reader pinned a message")
+        );
+        assert!(pin_notice.reply_to.is_none());
 
         let forward = &messages[1];
         assert!(matches!(forward.details.referenced_message, Field::Missing));
