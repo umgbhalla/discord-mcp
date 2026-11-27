@@ -1,13 +1,21 @@
 //! Discord REST operations.
 
-mod channels;
-mod guilds;
-mod messages;
-mod search;
-mod users;
+pub mod applications;
+pub mod channels;
+pub mod guilds;
+pub mod messages;
+pub mod resources;
+pub mod search;
+pub mod threads;
+pub mod users;
 
-use crate::{Discord, inbox::read::Raw, transport::AuthError};
-use anyhow::Result;
+use crate::{
+    Credentials, Discord, Gateway, Transport,
+    inbox::read::Raw,
+    transport::{AuthError, rejected_credential},
+};
+use anyhow::{Context, Result, ensure};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use wreq::Method;
 
@@ -37,9 +45,146 @@ impl Query {
             None => self,
         }
     }
+
+    #[must_use]
+    pub fn set_each(
+        self,
+        key: &'static str,
+        values: impl IntoIterator<Item = impl ToString>,
+    ) -> Self {
+        values
+            .into_iter()
+            .fold(self, |query, value| query.set(key, value))
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// A structured Discord response alongside its original JSON. Older shared
+/// models expose a display projection. The JSON keeps additional and unknown
+/// fields, including explicit nulls.
+pub struct ReadObject<T> {
+    pub model: T,
+    pub raw: Value,
+}
+
+impl<T> ReadObject<T> {
+    fn new(raw: Value) -> Self
+    where
+        T: for<'a> From<&'a Value>,
+    {
+        let model = T::from(&raw);
+        Self { model, raw }
+    }
+}
+
+/// Discord refused the request. Delays are measured in seconds.
+#[derive(Debug, thiserror::Error)]
+pub enum RestError {
+    #[error("Discord rate limited {path} (HTTP 429, retry_after {retry_after:?} seconds)")]
+    RateLimited {
+        path: String,
+        retry_after: Option<f64>,
+        global: Option<bool>,
+    },
+    #[error("Discord is still indexing {path} (HTTP 202, retry_after {retry_after:?} seconds)")]
+    Indexing {
+        path: String,
+        retry_after: Option<f64>,
+        code: Option<u64>,
+        documents_indexed: Option<u64>,
+        message: Option<String>,
+    },
+    #[error("{message}")]
+    Http {
+        status: u16,
+        code: Option<u64>,
+        message: String,
+    },
+}
+
+fn read_response(path: &str, raw: Raw) -> Result<Value> {
+    match raw.status {
+        202 => Err(RestError::Indexing {
+            path: path.to_owned(),
+            retry_after: raw.retry_after,
+            code: raw.body["code"].as_u64(),
+            documents_indexed: raw.body["documents_indexed"].as_u64(),
+            message: raw.body["message"].as_str().map(str::to_owned),
+        }
+        .into()),
+        429 => Err(RestError::RateLimited {
+            path: path.to_owned(),
+            retry_after: raw.retry_after,
+            global: raw.body["global"].as_bool(),
+        }
+        .into()),
+        200..=299 => Ok(raw.body),
+        status => Err(RestError::Http {
+            status,
+            code: raw.body["code"].as_u64(),
+            message: raw
+                .message
+                .unwrap_or_else(|| format!("Discord API {status} on {path}")),
+        }
+        .into()),
+    }
+}
+
+fn decode<T: DeserializeOwned>(body: Value) -> Result<T> {
+    serde_json::from_value(body).context("unexpected Discord response shape")
+}
+
+fn objects<T: for<'a> From<&'a Value>>(body: Value) -> Result<Vec<ReadObject<T>>> {
+    let values = decode::<Vec<Value>>(body)?;
+    Ok(values.into_iter().map(ReadObject::new).collect())
+}
+
+fn limit<T: Copy + Ord + std::fmt::Display>(value: Option<T>, min: T, max: T) -> Result<Option<T>> {
+    if let Some(value) = value {
+        ensure!((min..=max).contains(&value), "limit must be {min}–{max}");
+    }
+    Ok(value)
+}
+
+fn bounded(field: &str, length: usize, max: usize) -> Result<()> {
+    ensure!(length <= max, "{field} accepts at most {max}");
+    Ok(())
+}
+
+fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|id| id > 0),
+        "expected a Discord ID"
+    );
+    Ok(())
+}
+
+fn ids(ids: &[u64]) -> Vec<String> {
+    ids.iter().map(u64::to_string).collect()
+}
+
+/// Read-only interface to Discord's REST API.
+pub struct Rest<'a> {
+    credentials: &'a Credentials,
+    gateway: &'a Gateway,
+    transport: &'a Transport,
 }
 
 impl Discord {
+    pub fn rest(&self) -> Rest<'_> {
+        Rest {
+            credentials: &self.credentials,
+            gateway: &self.gateway,
+            transport: &self.transport,
+        }
+    }
+
     /// An authenticated API call. Marks the session as in use, which keeps
     /// the gateway connected.
     async fn call(
@@ -64,8 +209,24 @@ impl Discord {
         result
     }
 
-    /// One unretried call. A 401 forgets the token as [`Self::call`] does.
+    /// One unretried call. A rejected credential is forgotten as in [`Self::call`].
     pub(crate) async fn call_once(
+        &self,
+        method: Method,
+        path: &str,
+        query: &Query,
+        body: Option<&Value>,
+    ) -> Result<Raw> {
+        self.rest().request(method, path, query, body).await
+    }
+
+    pub(crate) async fn get(&self, path: &str, query: &Query) -> Result<Value> {
+        self.rest().get(path, query).await
+    }
+}
+
+impl Rest<'_> {
+    async fn request(
         &self,
         method: Method,
         path: &str,
@@ -78,14 +239,64 @@ impl Discord {
             .transport
             .call_once(method, path, &query.0, body, &token)
             .await?;
-        if raw.status == 401 {
+        if rejected_credential(raw.status, &raw.body) {
             self.credentials.reject(&token);
             return Err(AuthError::Rejected.into());
         }
         Ok(raw)
     }
 
-    pub(crate) async fn get(&self, path: &str, query: &Query) -> Result<Value> {
-        self.call(Method::GET, path, query, None).await
+    async fn get(&self, path: &str, query: &Query) -> Result<Value> {
+        let raw = self.request(Method::GET, path, query, None).await?;
+        read_response(path, raw)
+    }
+
+    /// Read-only endpoints that accept their parameters as JSON.
+    async fn post_read(&self, path: &str, body: impl Serialize) -> Result<Value> {
+        let body = serde_json::to_value(body)?;
+        let raw = self
+            .request(Method::POST, path, &Query::new(), Some(&body))
+            .await?;
+        read_response(path, raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_responses_surface_the_delay_and_keep_zero_for_indexing() {
+        let response = |status, fixture: &str| {
+            let body: Value = serde_json::from_str(fixture).unwrap();
+            let retry_after = body["retry_after"].as_f64();
+            read_response(
+                "/fixture",
+                Raw {
+                    status,
+                    body,
+                    retry_after,
+                    message: None,
+                },
+            )
+            .unwrap_err()
+            .downcast::<RestError>()
+            .unwrap()
+        };
+        assert!(matches!(
+            response(
+                202,
+                include_str!("../../../tests/fixtures/discord/rest/search-indexing-202-zero.json")
+            ),
+            RestError::Indexing {
+                retry_after: Some(0.0),
+                code: Some(110_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            response(429, include_str!("../../../tests/fixtures/discord/rest/rate-limit-global-429.json")),
+            RestError::RateLimited { retry_after: Some(delay), global: Some(true), .. } if delay > 0.0
+        ));
     }
 }

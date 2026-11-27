@@ -1,0 +1,18 @@
+{
+  "threads": [
+    {
+      "id": "1985523115622400006",
+      "parent_id": "1985523115622400005",
+      "name": "fixture-archived-thread",
+      "type": 12,
+      "thread_metadata": {
+        "archived": true,
+        "locked": false,
+        "archive_timestamp": "2030-01-01T12:00:00.000000+00:00",
+        "auto_archive_duration": 1440
+      }
+    }
+  ],
+  "members": [],
+  "has_more": true
+}

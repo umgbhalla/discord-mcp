@@ -2,6 +2,6 @@
 //! Discord. Native only; the response models are in [`crate::model`].
 
 mod inbox;
-mod rest;
+pub mod rest;
 
 pub use self::rest::Query;
