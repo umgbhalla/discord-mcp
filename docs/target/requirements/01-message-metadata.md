@@ -136,8 +136,8 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | M106 | 30 STAGE_RAISE_HAND | dropped | An empty message. | as table header | — |
 | M107 | 31 STAGE_TOPIC | dropped | `content` is the bare new topic. | as table header | — |
 | M108 | 32 GUILD_APPLICATION_PREMIUM_SUBSCRIPTION | dropped | An empty message. | as table header. Rendered from `application`, which is dropped (M19). | — |
-| M109 | 33 PRIVATE_CHANNEL_INTEGRATION_ADDED | dropped | An empty message. Which app was added is lost. | as table header. Rendered from `application`. | — |
-| M110 | 34 PRIVATE_CHANNEL_INTEGRATION_REMOVED | dropped | An empty message. Which app was removed is lost. | as table header | — |
+| M109 | 33 PRIVATE_CHANNEL_INTEGRATION_ADDED | dropped | An empty message. Which app was added is lost. | as table header. Rendered from `application`. | Retired type 33 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M110 | 34 PRIVATE_CHANNEL_INTEGRATION_REMOVED | dropped | An empty message. Which app was removed is lost. | as table header | Retired type 34 in current Discord documentation. Use legacy fixtures to verify rendering. |
 | M111 | 35 PREMIUM_REFERRAL | dropped | Not identifiable. | as table header | — |
 | M112 | 36 GUILD_INCIDENT_ALERT_MODE_ENABLED | dropped | `content` is a bare timestamp. | as table header. `{content}` is the end time. | — |
 | M113 | 37 GUILD_INCIDENT_ALERT_MODE_DISABLED | dropped | An empty message. | as table header | — |
@@ -146,9 +146,9 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | M116 | 40 GUILD_DEADCHAT_REVIVE_PROMPT | dropped | Not identifiable. | as table header | — |
 | M117 | 41 CUSTOM_GIFT | dropped | The gift link and details are lost. | as table header. Rendered from `embeds[0].url` and `gift_info`, both dropped (M205, M64). | — |
 | M118 | 42 GUILD_GAMING_STATS_PROMPT | dropped | Not identifiable. | as table header | — |
-| M119 | 43 POLL | dropped | A poll post reads as empty. | as table header. `poll` is dropped (M68). | — |
+| M119 | 43 POLL | dropped | A poll post reads as empty. | as table header. `poll` is dropped (M68). | Retired type 43 in current Discord documentation. Test its legacy rendering and the current poll field on ordinary messages. |
 | M120 | 44 PURCHASE_NOTIFICATION | dropped | An empty message. | as table header. Rendered from `purchase_notification.guild_product_purchase.product_name`. | — |
-| M121 | 45 VOICE_HANGOUT_INVITE | dropped | Only the embed title and description, if any, remain. | as table header. Rendered from `embeds[0]`. | — |
+| M121 | 45 VOICE_HANGOUT_INVITE | dropped | Only the embed title and description, if any, remain. | as table header. Rendered from `embeds[0]`. | Retired type 45 in current Discord documentation. Use legacy fixtures to verify rendering. |
 | M122 | 46 POLL_RESULT | dropped | Shown as an empty reply to the poll message (`reply_to` set by `crates/discord-client/src/model.rs:224-226`). The winner and totals are lost. | as table header. Docs: the data is only in a `poll_result` embed's `fields` (`poll_question_text`, `total_votes`, `victor_answer_id`, `victor_answer_text`, `victor_answer_emoji_id`, `victor_answer_emoji_name`, `victor_answer_emoji_animated`, `victor_answer_votes`) and "the message has a reference pointing to the original poll message". `embed_summary` returns `None` with no title or description (`crates/discord-client/src/model.rs:267-273`). | — |
 | M123 | 47 CHANGELOG | dropped | Not identifiable. | as table header. `changelog_id` is dropped (M69). | — |
 | M124 | 48 NITRO_NOTIFICATION | dropped | Not identifiable. | as table header | — |
@@ -159,14 +159,14 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | M129 | 53 GUILD_JOIN_REQUEST_REJECT_NOTIFICATION | dropped | Same as M128, for a rejection. | as table header | — |
 | M130 | 54 GUILD_JOIN_REQUEST_WITHDRAWN_NOTIFICATION | dropped | Same as M128, for a withdrawal. | as table header | — |
 | M131 | 55 HD_STREAMING_UPGRADED | dropped | An empty message. | as table header | — |
-| M132 | 56 CHAT_WALLPAPER_SET | dropped | An empty message. The wallpaper name is lost. | as table header | — |
-| M133 | 57 CHAT_WALLPAPER_REMOVE | dropped | An empty message. | as table header | — |
+| M132 | 56 CHAT_WALLPAPER_SET | dropped | An empty message. The wallpaper name is lost. | as table header | Retired type 56 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M133 | 57 CHAT_WALLPAPER_REMOVE | dropped | An empty message. | as table header | Retired type 57 in current Discord documentation. Use legacy fixtures to verify rendering. |
 | M134 | 58 REPORT_TO_MOD_DELETED_MESSAGE | dropped | An empty message. The moderator action is lost. | as table header | — |
 | M135 | 59 REPORT_TO_MOD_TIMEOUT_USER | dropped | An empty message. Who was timed out is lost. | as table header. Target is `mentions[0]`, which is not output (M11). | — |
 | M136 | 60 REPORT_TO_MOD_KICK_USER | dropped | Same as M135, for a kick. | as table header | — |
 | M137 | 61 REPORT_TO_MOD_BAN_USER | dropped | Same as M135, for a ban. | as table header | — |
 | M138 | 62 REPORT_TO_MOD_CLOSED_REPORT | dropped | An empty message. | as table header | — |
-| M139 | 63 EMOJI_ADDED | dropped | `content` is shown with no "added a new emoji" context. | as table header | — |
+| M139 | 63 EMOJI_ADDED | dropped | `content` is shown with no "added a new emoji" context. | as table header | Retired type 63 in current Discord documentation. Use legacy fixtures to verify rendering. |
 | M140 | 64 PREMIUM_GROUP_INVITE | dropped | Not identifiable. | as table header | — |
 | M141 | 65 VOICE_SESSION | dropped | An empty message. | as table header | — |
 | M142 | 66 GUILD_BOOST_UPSELL | dropped | Not identifiable. | as table header | Local-only desktop type. Renderer fixture only. |
