@@ -62,7 +62,10 @@ pub fn accounts(dir: &Path) -> Result<Vec<u64>> {
 struct AccountFile {
     path: PathBuf,
     db: Connection,
-    _lease: File,
+    /// Held for writes. A read-only open proceeds without it while a running
+    /// instance (stdio or `serve`) holds it: WAL lets a reader see a consistent
+    /// snapshot beside the one writer (docs/target/HOSTS.md, Q2).
+    _lease: Option<File>,
 }
 
 impl AccountFile {
@@ -84,9 +87,16 @@ impl AccountFile {
             options.mode(0o600);
         }
         let lease = options.open(dir.join(format!("inbox-{account}.lock")))?;
-        lease
-            .try_lock()
-            .context("stop the process using this account inbox before maintenance")?;
+        let lease = match lease.try_lock() {
+            Ok(()) => Some(lease),
+            Err(std::fs::TryLockError::WouldBlock) if !writable => None,
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bail!("stop the process using this account inbox before deleting it")
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).context("could not lock the account inbox");
+            }
+        };
         let mode = if writable {
             OpenFlags::SQLITE_OPEN_READ_WRITE
         } else {
@@ -181,7 +191,11 @@ mod tests {
         let writer = Store::new(NativeDb::open(&dir, 42).unwrap(), 42).unwrap();
         drop(Store::new(NativeDb::open(&dir, 43).unwrap(), 43).unwrap());
         assert_eq!(accounts(&dir).unwrap(), [42, 43]);
+        // While the writer runs, reads and exports work and deletion is refused.
         assert!(delete(&dir, 42).is_err());
+        assert!(inspect(&dir, 42).unwrap().contains("0 cached messages"));
+        let live = dir.join("live-export.sqlite");
+        export(&dir, 42, &live).unwrap();
         drop(writer);
         assert!(inspect(&dir, 42).unwrap().contains("0 cached messages"));
         let backup = dir.join("export.sqlite");

@@ -169,23 +169,23 @@ store while that process is alive.
 - **Clients.** Headless `serve` exposes MCP on a loopback HTTP listener
   (Q4). Local clients connect there instead of spawning their own stdio
   process, so every client reads one snapshot from one writer.
-- **`inbox` CLI.** `inbox info`, `inbox list` and `inbox export` first try
-  the listener.
-  - A running instance answers `info` and `list` itself.
-  - `export` uses SQLite's online backup on the held connection, so it
-    stays consistent.
-  - `delete` is refused while an instance is running.
-  - With no listener, the CLI falls back to the offline path it uses today.
-- **No IPC read proxy.** The listener is the one transport. A Unix socket is
-  only a fallback where loopback TCP is unavailable.
+- **`inbox` CLI.** Read-only commands work beside a running instance without
+  going through it.
+  - `inbox list` scans the data directory.
+  - `inbox info` and `inbox export` open the database read-only, without the
+    lease, when a running stdio or `serve` process holds it. SQLite WAL gives
+    a reader a consistent snapshot beside the one writer, and `VACUUM INTO`
+    exports from a single read transaction.
+  - `inbox delete` still needs the lease, so it is refused while an instance
+    runs.
+- **No IPC read proxy.** MCP clients use the listener; maintenance reads use
+  WAL. A Unix socket is only a fallback where loopback TCP is unavailable.
 
 **Constrains.** X5 (new, headless serve) and the CLI rework.
 
-**Exit check.**
-- While `serve` holds the lease, `inbox info` returns its data through the
-  listener.
-- `inbox delete` is refused.
-- A second stdio process fails with the lease error.
+**Exit check.** The unit test `export_and_delete_only_the_selected_idle_account`:
+while a writer holds the store, `info` and `export` succeed and `delete` is
+refused. A second stdio process still fails with the lease error.
 
 ## Q4. One HTTP MCP implementation
 
