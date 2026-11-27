@@ -59,6 +59,14 @@ impl DurableObject for AccountReads {
         if key.len() > MAX_KEY_BYTES {
             return Response::from_json(&json!({"error": "request too large"}));
         }
+        // Only the account profile is independent of guild/channel access.
+        // Legacy rows predate the inbox ACL fence and cannot authorize a read.
+        if input.name != "discord_get_account" {
+            return match crate::discord::read(&input.name, &input.args, token).await {
+                Ok(value) => Response::from_json(&json!({"data":value})),
+                Err(error) => Response::from_json(&json!({"error":error})),
+            };
+        }
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
         let _guard = self.reads[hash.finish() as usize % self.reads.len()]

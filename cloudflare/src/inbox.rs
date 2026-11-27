@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
+use crate::discord::DiscordNetwork;
 use discord_client::{
+    gateway_protocol::{GatewaySession, Sequence},
     inbox::{
         State as Reducer,
         model::{HistoryQuery, InboxQuery, SearchQuery},
@@ -32,18 +34,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue, closure::ScopedClosure};
 use worker::{
-    Date, Delay, DurableObject, Env, Fetch, Headers, Method, Request, RequestInit,
-    RequestRedirect, Response, Result, SqlStorage, SqlStorageValue, State, Url, WebSocket,
-    WebsocketEvent, durable_object, wasm_bindgen_futures::spawn_local,
+    Date, Delay, DurableObject, Env, Request, Response, Result, SqlStorage, SqlStorageValue, State,
+    Storage, WebsocketEvent, durable_object, wasm_bindgen_futures::spawn_local,
 };
 
-const API: &str = "https://discord.com/api/v9";
-const GATEWAY: &str = "wss://gateway.discord.gg/?encoding=json&v=9";
-/// How long the gateway stays open after the last request.
-const ACTIVE_WINDOW_MS: f64 = 10.0 * 60.0 * 1_000.0;
+const ACTIVE_WINDOW_MS: i64 = 600_000;
 const PRELOAD_PAUSE: Duration = Duration::from_millis(300);
-/// How often the alarm checks that sync is still running while active.
-const RECOVERY: Duration = Duration::from_secs(60);
+const RECOVERY_MS: i64 = 60_000;
 /// Durable record of the last request, so a woken object knows whether
 /// the active window is still open after eviction.
 const LAST_REQUEST: &str = "inbox:last_request";
@@ -148,10 +145,11 @@ impl Db for DoTx<'_> {
 
 /// Everything the object shares between requests and its gateway task.
 struct Account {
-    /// Discord's REST base and gateway; overridable only to point local
-    /// emulation at a fixture server.
-    api: String,
-    gateway: String,
+    network: DiscordNetwork,
+    scheduler: Storage,
+    scheduling: futures::lock::Mutex<()>,
+    armed: Cell<Option<i64>>,
+    recorded: Cell<i64>,
     storage: JsValue,
     sql: SqlStorage,
     token: String,
@@ -162,7 +160,9 @@ struct Account {
     reducer: RefCell<Reducer>,
     connected: Cell<bool>,
     preloading: Cell<bool>,
-    last_request: Cell<f64>,
+    last_request: Cell<i64>,
+    gateway_session: RefCell<GatewaySession>,
+    terminal: Cell<bool>,
 }
 
 #[durable_object(alarm)]
@@ -190,14 +190,11 @@ impl DurableObject for AccountInbox {
             Ok(account) => account,
             Err(error) => return Response::from_json(&json!({"error": error})),
         };
-        let now = Date::now().as_millis() as f64;
-        account.last_request.set(now);
-        let storage = self.state.storage();
-        storage.put(LAST_REQUEST, now).await?;
-        // Arm the recovery wake before starting work, so a dropped session
-        // or an evicted object resumes syncing while the window is open.
-        storage.set_alarm(RECOVERY).await?;
-        account.keep_syncing();
+        account.last_request.set(account.now_ms());
+        account.ensure_wake(true).await?;
+        if !account.connected.get() && !account.terminal.get() {
+            account.start_gateway();
+        }
         let result = match account.read(&input.name, input.args).await {
             Ok(page) => json!({"data": page}),
             Err(error) => json!({"error": format!("{error:#}")}),
@@ -211,18 +208,25 @@ impl DurableObject for AccountInbox {
         let Ok(account) = self.account() else {
             return Response::ok("not configured");
         };
-        let storage = self.state.storage();
-        let persisted: Option<f64> = storage.get(LAST_REQUEST).await.unwrap_or_default();
-        if let Some(last) = persisted
-            && last > account.last_request.get()
-        {
+        account.armed.set(None);
+        if account.last_request.get() == 0 {
+            let last = account
+                .scheduler
+                .get::<i64>(LAST_REQUEST)
+                .await?
+                .unwrap_or_default();
             account.last_request.set(last);
+            account.recorded.set(last);
         }
-        if account.idle() {
+        if account.idle() || account.terminal.get() {
             return Response::ok("idle");
         }
-        account.keep_syncing();
-        storage.set_alarm(RECOVERY).await?;
+        account.ensure_wake(false).await?;
+        if !account.connected.get() {
+            account.start_gateway();
+        } else {
+            account.preload_if_due();
+        }
         Response::ok("syncing")
     }
 }
@@ -243,15 +247,13 @@ impl AccountInbox {
             .ok()
             .and_then(|v| v.to_string().parse().ok())
             .ok_or("DISCORD_ACCOUNT_ID is not configured")?;
-        let var = |name: &str, default: &str| {
-            self.env
-                .var(name)
-                .map_or_else(|_| default.to_owned(), |v| v.to_string())
-        };
         let storage = self.state.storage();
         let account = Rc::new(Account {
-            api: var("DISCORD_API_ORIGIN", API),
-            gateway: var("DISCORD_GATEWAY_URL", GATEWAY),
+            network: DiscordNetwork::from_env(&self.env)?,
+            scheduler: self.state.storage(),
+            scheduling: futures::lock::Mutex::new(()),
+            armed: Cell::new(None),
+            recorded: Cell::new(0),
             storage: AsRef::<JsValue>::as_ref(storage.as_raw()).clone(),
             sql: storage.sql(),
             token,
@@ -266,7 +268,9 @@ impl AccountInbox {
             reducer: RefCell::default(),
             connected: Cell::new(false),
             preloading: Cell::new(false),
-            last_request: Cell::new(0.0),
+            last_request: Cell::new(0),
+            gateway_session: RefCell::default(),
+            terminal: Cell::new(false),
         });
         *self.account.borrow_mut() = Some(account.clone());
         Ok(account)
@@ -276,9 +280,10 @@ impl AccountInbox {
 impl Account {
     async fn read(&self, name: &str, args: Value) -> anyhow::Result<Value> {
         let page = match name {
-            contract::INBOX => {
-                serde_json::to_value(read::inbox(self, &serde_json::from_value::<InboxQuery>(args)?)?)?
-            }
+            contract::INBOX => serde_json::to_value(read::inbox(
+                self,
+                &serde_json::from_value::<InboxQuery>(args)?,
+            )?)?,
             contract::HISTORY => serde_json::to_value(
                 read::history(self, &serde_json::from_value::<HistoryQuery>(args)?).await?,
             )?,
@@ -294,7 +299,9 @@ impl Account {
     /// other account than the configured one.
     fn open(&self, account_id: u64) -> anyhow::Result<Store<DoDb>> {
         if account_id != self.expected {
-            anyhow::bail!("the Discord credential belongs to another account than DISCORD_ACCOUNT_ID");
+            anyhow::bail!(
+                "the Discord credential belongs to another account than DISCORD_ACCOUNT_ID"
+            );
         }
         let backend = DoDb {
             sql: self.sql.clone(),
@@ -304,43 +311,136 @@ impl Account {
         Store::new(backend, account_id)
     }
 
-    /// Starts the gateway if it isn't running, or reruns the preload of a
-    /// healthy session that has none yet.
-    fn keep_syncing(self: &Rc<Self>) {
-        if !self.connected.replace(true) {
-            spawn_local(run_gateway(self.clone()));
-            return;
+    async fn ensure_wake(&self, request: bool) -> Result<()> {
+        let _guard = self.scheduling.lock().await;
+        let now = self.now_ms();
+        let last = self.last_request.get();
+        // Persistence is coalesced over a minute; reads in memory retain the
+        // exact idle deadline. The alarm checkpoints it before going to sleep.
+        if last > self.recorded.get() && (!request || last - self.recorded.get() >= RECOVERY_MS) {
+            self.scheduler.put(LAST_REQUEST, last).await?;
+            self.recorded.set(last);
+        }
+        if self.terminal.get() {
+            return Ok(());
+        }
+        if request && self.armed.get().is_some_and(|at| at > now) {
+            return Ok(());
         }
         let view = self.tracker.view();
-        if view.healthy && view.session != 0 && !view.preloaded && !self.preloading.replace(true) {
+        let idle = last.saturating_add(ACTIVE_WINDOW_MS);
+        let due = if !view.healthy || self.preloading.get() {
+            now + RECOVERY_MS
+        } else if let Some(store) = view.live_store() {
+            match store
+                .next_job_due(view.session)
+                .map_err(|e| worker::Error::RustError(e.to_string()))?
+            {
+                Some(at) if at <= now => now + RECOVERY_MS,
+                Some(at) => at,
+                None => idle,
+            }
+        } else {
+            now + RECOVERY_MS
+        };
+        let deadline = due.min(idle).max(now + 1);
+        let armed = match self.armed.get() {
+            Some(at) => Some(at),
+            None => self.scheduler.get_alarm().await?,
+        };
+        if let Some(at) = armed.filter(|at| *at > now && *at <= deadline) {
+            self.armed.set(Some(at));
+        } else {
+            self.scheduler.set_alarm(deadline - now).await?;
+            self.armed.set(Some(deadline));
+        }
+        Ok(())
+    }
+
+    fn start_gateway(self: &Rc<Self>) {
+        if !self.connected.replace(true) {
+            spawn_local(run_gateway(self.clone()));
+        }
+    }
+
+    fn preload_if_due(self: &Rc<Self>) {
+        let view = self.tracker.view();
+        if !view.healthy || self.preloading.get() {
+            return;
+        }
+        if let Some(store) = view.live_store()
+            && store
+                .next_job_due(view.session)
+                .ok()
+                .flatten()
+                .is_some_and(|at| at <= self.now_ms())
+        {
             self.spawn_preload();
         }
     }
 
     fn spawn_preload(self: &Rc<Self>) {
-        self.preloading.set(true);
+        if self.preloading.replace(true) {
+            return;
+        }
         let account = self.clone();
         spawn_local(async move {
             if let Err(e) = read::preload(&*account).await {
                 worker::console_warn!("inbox preload stopped: {e:#}");
             }
             account.preloading.set(false);
+            if !account.idle() {
+                let _ = account.ensure_wake(false).await;
+            }
         });
     }
 
     fn idle(&self) -> bool {
-        Date::now().as_millis() as f64 - self.last_request.get() > ACTIVE_WINDOW_MS
+        self.now_ms() - self.last_request.get() >= ACTIVE_WINDOW_MS
     }
 
-    fn dispatch(self: &Rc<Self>, seq: Option<u64>, event: &str, data: &Value) {
-        let now = snowflake_at(Date::now().as_millis() as i64);
-        let ops = self.reducer.borrow_mut().apply(event, data, now);
-        let outcome = self.tracker.dispatch(seq, &ops, |id| self.open(id));
-        if let Some(failure) = outcome.failure {
-            worker::console_warn!("inbox: {failure}");
+    fn dispatch(
+        self: &Rc<Self>,
+        seq: u64,
+        event: &str,
+        data: &Value,
+    ) -> std::result::Result<(), String> {
+        if event == "READY"
+            && data["user"]["id"].as_str().and_then(|id| id.parse().ok()) != Some(self.expected)
+        {
+            self.terminal.set(true);
+            return Err("Discord account does not match DISCORD_ACCOUNT_ID".into());
         }
-        if outcome.new_session {
-            self.spawn_preload();
+        let mut session = self.gateway_session.borrow_mut();
+        let outcome = session.dispatch(event, data, seq, 1, 1, |candidate| {
+            let ops = self
+                .reducer
+                .borrow_mut()
+                .apply(event, data, snowflake_at(self.now_ms()));
+            let out = self
+                .tracker
+                .dispatch_checkpoint(Some(seq), &ops, candidate, |id| self.open(id));
+            if let Some(reason) = out.failure.or_else(|| self.tracker.view().unavailable) {
+                return Err(reason);
+            }
+            if out.new_session {
+                self.spawn_preload();
+            }
+            if event == "RESUMED" {
+                self.tracker.resumed();
+            }
+            Ok(())
+        });
+        match outcome {
+            Ok(Sequence::Apply | Sequence::Duplicate) => Ok(()),
+            Err(reason) => {
+                session.invalid_session(false);
+                Err(reason)
+            }
+            Ok(Sequence::Gap | Sequence::Fenced) => {
+                session.invalid_session(false);
+                Err("Gateway sequence gap or stale writer".into())
+            }
         }
     }
 }
@@ -371,42 +471,10 @@ impl Host for Account {
     }
 
     async fn fetch(&self, path: &str, query: Vec<(&'static str, String)>) -> anyhow::Result<Raw> {
-        let mut url = Url::parse(&format!("{}{path}", self.api))?;
-        if !query.is_empty() {
-            url.query_pairs_mut()
-                .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
-        }
-        let headers = Headers::new();
-        headers.set("Authorization", &self.token)?;
-        headers.set("Accept", "application/json")?;
-        let mut init = RequestInit::new();
-        init.with_method(Method::Get)
-            .with_headers(headers)
-            .with_redirect(RequestRedirect::Manual);
-        let request = Request::new_with_init(url.as_str(), &init)?;
-        let mut response = Fetch::Request(request)
-            .send()
+        self.network
+            .get(&self.token, path, &query)
             .await
-            .map_err(|e| anyhow::anyhow!("could not reach Discord: {e}"))?;
-        let status = response.status_code();
-        let retry_after = response
-            .headers()
-            .get("Retry-After")
-            .ok()
-            .flatten()
-            .and_then(|v| v.parse().ok());
-        let text = response.text().await.unwrap_or_default();
-        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-        let message = (status >= 400).then(|| {
-            let detail = body["message"].as_str().unwrap_or("request failed");
-            format!("Discord API {status} on {path}: {detail}")
-        });
-        Ok(Raw {
-            status,
-            body,
-            retry_after,
-            message,
-        })
+            .map_err(anyhow::Error::msg)
     }
 
     async fn guild_of(&self, channel_id: u64) -> anyhow::Result<Option<u64>> {
@@ -429,16 +497,23 @@ async fn run_gateway(account: Rc<Account>) {
     }
     account.tracker.disconnected();
     account.connected.set(false);
+    if !account.idle() && !account.terminal.get() {
+        let _ = account.ensure_wake(false).await;
+    }
 }
 
 /// One gateway session: identify, heartbeat, apply every dispatch, and
 /// close once no request has arrived for the active window.
 async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
-    let url = account.gateway.parse().map_err(|_| "invalid gateway URL")?;
-    let ws = WebSocket::connect(url).await.map_err(|e| e.to_string())?;
+    let resume = account
+        .gateway_session
+        .borrow()
+        .resume_origin()
+        .map(str::to_owned);
+    let ws = account.network.connect_gateway(resume.as_deref()).await?;
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
-    let mut seq: Option<u64> = None;
+    let mut seq = account.gateway_session.borrow().sequence();
     let mut interval = Duration::from_millis(41_250);
     let mut acked = true;
     loop {
@@ -455,10 +530,24 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                     let _ = ws.close(Some(4000), Some("heartbeat not acknowledged"));
                     return Err("heartbeat not acknowledged".into());
                 }
-                ws.send(&json!({"op": 1, "d": seq})).map_err(|e| e.to_string())?;
+                ws.send(&json!({"op": 1, "d": seq}))
+                    .map_err(|e| e.to_string())?;
                 acked = false;
             }
-            Either::Left((None | Some(Ok(WebsocketEvent::Close(_))), _)) => {
+            Either::Left((Some(Ok(WebsocketEvent::Close(close))), _)) => {
+                use discord_client::gateway_protocol::{CloseAction, close_action};
+                match close_action(close.code()) {
+                    CloseAction::RejectCredential | CloseAction::Stop | CloseAction::Throttle => {
+                        account.terminal.set(true)
+                    }
+                    CloseAction::Identify => {
+                        account.gateway_session.borrow_mut().invalid_session(false)
+                    }
+                    CloseAction::Resume => {}
+                }
+                return Err(format!("Discord closed the gateway ({})", close.code()));
+            }
+            Either::Left((None, _)) => {
                 return Err("Discord closed the gateway".into());
             }
             Either::Left((Some(Err(e)), _)) => return Err(e.to_string()),
@@ -476,6 +565,15 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                         interval = Duration::from_millis(
                             packet["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250),
                         );
+                        if let Some(payload) = account
+                            .gateway_session
+                            .borrow()
+                            .resume_payload(&account.token)
+                        {
+                            ws.send(&json!({"op":6,"d":payload}))
+                                .map_err(|e| e.to_string())?;
+                            continue;
+                        }
                         // Identify honestly as this client; do not impersonate a browser.
                         ws.send(&json!({"op": 2, "d": {"token": account.token, "capabilities": 1_734_653,
                             "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
@@ -484,20 +582,28 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                             .map_err(|e| e.to_string())?;
                     }
                     Some(11) => acked = true,
-                    Some(1) => ws.send(&json!({"op": 1, "d": seq})).map_err(|e| e.to_string())?,
+                    Some(1) => ws
+                        .send(&json!({"op": 1, "d": seq}))
+                        .map_err(|e| e.to_string())?,
                     Some(0) => {
                         let event = packet["t"].as_str().unwrap_or_default();
-                        account.dispatch(packet["s"].as_u64(), event, &packet["d"]);
-                        if event == "READY" && account.tracker.view().store.is_none() {
-                            let _ = ws.close(Some(1000), Some("account mismatch"));
-                            return Err(account
-                                .tracker
-                                .view()
-                                .unavailable
-                                .unwrap_or_else(|| "inbox store unavailable".into()));
+                        if let Err(reason) = account.dispatch(
+                            packet["s"].as_u64().ok_or("missing dispatch sequence")?,
+                            event,
+                            &packet["d"],
+                        ) {
+                            let _ = ws.close(Some(1000), Some("dispatch rejected"));
+                            return Err(reason);
                         }
                     }
-                    Some(7 | 9) => return Err("Discord asked to reconnect".into()),
+                    Some(9) => {
+                        account
+                            .gateway_session
+                            .borrow_mut()
+                            .invalid_session(packet["d"] == true);
+                        return Err("Gateway session invalidated".into());
+                    }
+                    Some(7) => return Err("Discord asked to reconnect".into()),
                     _ => {}
                 }
             }
