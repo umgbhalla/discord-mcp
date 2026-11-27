@@ -1,6 +1,6 @@
 use super::Rest;
 use super::{Query, ReadObject, bounded, decode, objects, validate_id};
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 
 use crate::{
     Discord,
@@ -8,30 +8,31 @@ use crate::{
     model::{self, Channel, Dm, Message},
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub struct MessageRequest {
     pub channel_id: String,
     pub message_preview: ReadObject<Message>,
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
 struct WireMessageRequest {
     channel_id: String,
     message_preview: Value,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl Discord {
     /// See [`model::sidebar_order`].
     pub async fn channels(&self, guild_id: &str, query: Option<&str>) -> Result<Vec<Channel>> {
         validate_id(guild_id)?;
-        let channels = self
+        let body = self
             .get(&format!("/guilds/{guild_id}/channels"), &Query::new())
             .await?;
-        Ok(model::sidebar_order(
-            channels.as_array().map(Vec::as_slice).unwrap_or_default(),
-            query,
-        ))
+        let channels: Vec<Value> = decode(body)?;
+        Ok(model::sidebar_order(&channels, query))
     }
 
     /// DMs and group DMs, most recently active first.
@@ -50,7 +51,7 @@ impl Discord {
         let channel = self
             .get(&format!("/channels/{channel_id}"), &Query::new())
             .await?;
-        Ok(channel["guild_id"].opt_string())
+        channel_guild(&channel)
     }
 }
 
@@ -67,20 +68,11 @@ impl Rest<'_> {
     }
 
     pub async fn message_requests(&self, channel_ids: &[u64]) -> Result<Vec<MessageRequest>> {
-        ensure!(!channel_ids.is_empty(), "provide at least one channel ID");
-        bounded("channel_ids", channel_ids.len(), 25)?;
-        let query = Query::new().set_each("channel_ids", channel_ids);
-        let wire: Vec<WireMessageRequest> = decode(
-            self.get("/users/@me/message-requests/supplemental-data", &query)
-                .await?,
-        )?;
-        Ok(wire
-            .into_iter()
-            .map(|item| MessageRequest {
-                channel_id: item.channel_id,
-                message_preview: ReadObject::new(item.message_preview),
-            })
-            .collect())
+        let query = message_requests_query(channel_ids)?;
+        let body = self
+            .get("/users/@me/message-requests/supplemental-data", &query)
+            .await?;
+        decode_message_requests(body)
     }
 
     pub async fn channel(&self, channel_id: u64) -> Result<ReadObject<Channel>> {
@@ -122,5 +114,74 @@ impl Rest<'_> {
                 .await?,
         )?;
         Ok(eligibility.ringable)
+    }
+}
+
+fn channel_guild(channel: &Value) -> Result<Option<String>> {
+    match channel.get("guild_id") {
+        Some(Value::String(id)) => {
+            validate_id(id)?;
+            Ok(Some(id.clone()))
+        }
+        None | Some(Value::Null) if matches!(channel["type"].as_u64(), Some(1 | 3)) => Ok(None),
+        _ => bail!("Discord did not identify a guild or DM for this channel"),
+    }
+}
+
+fn message_requests_query(channel_ids: &[u64]) -> Result<Query> {
+    ensure!(!channel_ids.is_empty(), "provide at least one channel ID");
+    bounded("channel_ids", channel_ids.len(), 25)?;
+    ensure!(!channel_ids.contains(&0), "expected a Discord ID");
+    Ok(Query::new().set_each("channel_ids", channel_ids))
+}
+
+fn decode_message_requests(body: Value) -> Result<Vec<MessageRequest>> {
+    Ok(decode::<Vec<WireMessageRequest>>(body)?
+        .into_iter()
+        .map(|item| MessageRequest {
+            channel_id: item.channel_id,
+            message_preview: ReadObject::new(item.message_preview),
+            extra: item.extra,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn search_scope_requires_a_guild_id_or_an_explicit_dm_kind() {
+        assert_eq!(
+            channel_guild(&json!({"type": 11, "guild_id": "12"}))
+                .unwrap()
+                .as_deref(),
+            Some("12")
+        );
+        assert!(channel_guild(&json!({"type": 1})).unwrap().is_none());
+        assert!(channel_guild(&json!({"type": 0})).is_err());
+    }
+
+    #[test]
+    fn message_requests_preserve_the_trigger_message_and_enforce_the_batch_size() {
+        assert!(message_requests_query(&[]).is_err());
+        assert_eq!(
+            message_requests_query(&[42; 25])
+                .unwrap()
+                .values("channel_ids")
+                .count(),
+            25
+        );
+        assert!(message_requests_query(&[42; 26]).is_err());
+        let body = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/d3b-message-requests.json"
+        ))
+        .unwrap();
+        let requests = decode_message_requests(body).unwrap();
+        let request = &requests[0];
+        assert_eq!(request.channel_id, request.message_preview.model.channel_id);
+        assert_eq!(request.message_preview.model.content, "A message request");
+        assert_eq!(request.extra.get("future_field"), Some(&Value::Null));
     }
 }
