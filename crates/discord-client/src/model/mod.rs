@@ -2,7 +2,7 @@
 
 mod channel;
 mod guild;
-mod message;
+pub(crate) mod message;
 mod render;
 mod user;
 mod wire;
