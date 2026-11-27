@@ -610,3 +610,56 @@ fn first_inbox_page_reports_only_current_outage_metadata_even_without_rows() {
     );
     assert!(page().coverage.unavailable_guilds.is_empty());
 }
+
+#[test]
+fn a_large_inbox_pages_past_500_with_frozen_order_and_current_access() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    let channels: Vec<_> = (1..=520)
+        .map(|id| json!({"type":1,"id":id.to_string(),"last_message_id":(1000+id).to_string()}))
+        .collect();
+    host.dispatch(
+        Some(1),
+        &state.apply(
+            "READY",
+            &json!({"user":{"id":"1"},"private_channels":channels}),
+            NOW,
+        ),
+    );
+    let mut query = InboxQuery {
+        limit: Some(100),
+        ..InboxQuery::default()
+    };
+    let mut found = Vec::new();
+    loop {
+        let page = inbox(&host, &query).unwrap();
+        found.extend(
+            page.items
+                .iter()
+                .map(|r| r.channel_id.parse::<u64>().unwrap()),
+        );
+        if query.cursor.is_none() {
+            host.dispatch(
+                Some(2),
+                &state.apply("CHANNEL_DELETE", &json!({"id":"2"}), NOW),
+            );
+            host.dispatch(
+                Some(3),
+                &state.apply(
+                    "CHANNEL_CREATE",
+                    &json!({"id":"999","type":1,"last_message_id":"5000"}),
+                    NOW,
+                ),
+            );
+        }
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        (1..=520).rev().filter(|id| *id != 2).collect::<Vec<_>>()
+    );
+    assert!(host.requests.borrow().is_empty());
+}

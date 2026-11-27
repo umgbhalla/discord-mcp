@@ -123,3 +123,11 @@ pub(super) const V12: &[&str] = &[
 pub(super) const V13: &[&str] = &[
     "CREATE TABLE guild_outage(guild_id TEXT PRIMARY KEY, session INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID",
 ];
+
+pub(super) const V14: &[&str] = &[
+    "CREATE TABLE inbox_manifest(id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, total INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX inbox_manifest_expiry ON inbox_manifest(expires_at)",
+    "CREATE TABLE inbox_manifest_item(manifest TEXT NOT NULL,position INTEGER NOT NULL,channel_id TEXT NOT NULL,
+        message_id TEXT,activity TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(manifest,position)) WITHOUT ROWID",
+    "CREATE INDEX scope_mute_expiry ON scope(session,mute_until) WHERE muted=1",
+];

@@ -2,16 +2,13 @@ use crate::inbox::model::{
     Coverage, CoverageState, DomainError, ErrorCode, Freshness, InboxItem, InboxKind, InboxQuery,
     Page, Source, page_size,
 };
-use crate::inbox::store::InboxRow;
+use crate::inbox::store::{InboxRow, ManifestKey, StoredManifest};
 use crate::model::Message;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Host, as_of, expired, save_cursor};
-
-/// Rows an inbox manifest freezes.
-const MANIFEST_ROWS: usize = 500; // N130
 
 /// An inbox row's identity in a manifest.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -24,7 +21,9 @@ struct RowKey {
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
-    keys: Vec<RowKey>, // N97
+    keys: Vec<RowKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stored: Option<StoredManifest>,
     offset: usize,
     #[serde(default)]
     feature_after: (u64, u8),
@@ -75,44 +74,45 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             query.include_muted,
             now,
             query.include_requests,
-            MANIFEST_ROWS,
             limit,
+            host.now_ms().saturating_add(super::CURSOR_TTL_MS),
         )?;
         first_rows = Some(page.rows);
         outages = page.outages;
         let revision = page.revision;
-        let keys = page
-            .keys
-            .into_iter()
-            .map(|row| RowKey {
-                kind: match row.kind.as_str() {
-                    "mention" => InboxKind::Mention,
-                    "dm" => InboxKind::Dm,
-                    "group_dm" => InboxKind::GroupDm,
-                    "message_request" => InboxKind::MessageRequest,
-                    "spam_request" => InboxKind::SpamRequest,
-                    _ => InboxKind::Channel,
-                },
-                channel: row.channel,
-                message: row.message,
-                activity: row.activity,
-            })
-            .collect();
+        let keys = page.keys.into_iter().map(RowKey::from).collect();
         Manifest {
             keys,
+            stored: page.stored,
             offset: 0,
             feature_after: (0, 0),
             revision,
         }
     };
-    let end = manifest
-        .offset
-        .saturating_add(limit)
-        .min(manifest.keys.len());
-    let keys = &manifest.keys[manifest.offset..end];
-    let rows = if let Some(rows) = first_rows {
-        rows
+    let total = manifest
+        .stored
+        .as_ref()
+        .map_or(manifest.keys.len(), |saved| saved.total);
+    let end = manifest.offset.saturating_add(limit).min(total);
+    let items = if let Some(rows) = first_rows {
+        rows.into_iter()
+            .map(|row| item(&manifest.keys[row.position], row))
+            .collect()
+    } else if let Some(stored) = &manifest.stored {
+        store
+            .stored_inbox_page(
+                view.session,
+                (query.include_muted, query.include_requests),
+                now,
+                &stored.id,
+                manifest.offset,
+                limit,
+            )?
+            .into_iter()
+            .map(|(key, row)| item(&RowKey::from(key), row))
+            .collect()
     } else {
+        let keys = &manifest.keys[manifest.offset..end];
         let wanted: Vec<_> = keys
             .iter()
             .map(|k| {
@@ -122,18 +122,18 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
                 )
             })
             .collect();
-        store.inbox_page(
-            view.session,
-            &wanted,
-            query.include_requests,
-            query.include_muted,
-            now,
-        )?
+        store
+            .inbox_page(
+                view.session,
+                &wanted,
+                query.include_requests,
+                query.include_muted,
+                now,
+            )?
+            .into_iter()
+            .map(|row| item(&keys[row.position], row))
+            .collect()
     };
-    let items = rows
-        .into_iter()
-        .map(|row| item(&keys[row.position], row))
-        .collect();
     let mut feature_read_states = if query.include_feature_states {
         store.feature_page(view.session, manifest.feature_after, limit + 1, now)?
     } else {
@@ -146,11 +146,16 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         .map_or(manifest.feature_after, |r| {
             (r.resource_id.parse().unwrap_or(0), r.read_state_type)
         });
-    let next_cursor = if end < manifest.keys.len() || more_features {
+    let next_cursor = if end < total || more_features {
         let next = Manifest {
             offset: end,
             feature_after,
-            keys: manifest.keys.clone(),
+            keys: if manifest.stored.is_some() {
+                Vec::new()
+            } else {
+                manifest.keys
+            },
+            stored: manifest.stored,
             revision: manifest.revision,
         };
         Some(save_cursor(
@@ -179,6 +184,24 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         upstream: None,
         error: None,
     })
+}
+
+impl From<ManifestKey> for RowKey {
+    fn from(row: ManifestKey) -> Self {
+        Self {
+            kind: match row.kind.as_str() {
+                "mention" => InboxKind::Mention,
+                "dm" => InboxKind::Dm,
+                "group_dm" => InboxKind::GroupDm,
+                "message_request" => InboxKind::MessageRequest,
+                "spam_request" => InboxKind::SpamRequest,
+                _ => InboxKind::Channel,
+            },
+            channel: row.channel,
+            message: row.message,
+            activity: row.activity,
+        }
+    }
 }
 
 fn item(key: &RowKey, row: InboxRow) -> InboxItem {

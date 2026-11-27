@@ -45,7 +45,14 @@ pub(crate) struct ManifestKey {
     pub kind: String,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct StoredManifest {
+    pub id: String,
+    pub total: usize,
+}
+
 pub(crate) struct FirstPage {
+    pub stored: Option<StoredManifest>,
     pub outages: Vec<crate::inbox::model::UnavailableGuild>,
     pub keys: Vec<ManifestKey>,
     pub rows: Vec<InboxRow>,
@@ -112,9 +119,12 @@ impl<B: Backend> Store<B> {
         muted: bool,
         now: u64,
         include_requests: bool,
-        manifest_limit: usize,
         page_limit: usize,
+        expires_at: i64,
     ) -> Result<FirstPage> {
+        // Small manifests fit in the cursor. Larger snapshots keep their sorted
+        // identities in SQLite and hydrate only the current page on demand.
+        const INLINE_ROWS: usize = 500;
         self.tx(|db| {
             let sql=format!("WITH {CANDIDATES},
                 ordered AS MATERIALIZED (SELECT *, row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1 AS position FROM candidates),
@@ -124,8 +134,9 @@ impl<B: Backend> Store<B> {
                     (SELECT json_group_array(json(body) ORDER BY guild_id) FROM guild_outage WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session')) END
                 FROM meta LEFT JOIN ordered o ON 1 LEFT JOIN hydrated h ON h.position=o.position
                 WHERE meta.key='revision' ORDER BY o.position");
-            let records=db.query(&sql,&[session.into(),muted.into(),key(now),count(manifest_limit),key(0),count(page_limit),include_requests.into()])?;
-            let mut page=FirstPage{outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
+            let mut args = [session.into(),muted.into(),key(now),count(INLINE_ROWS + 1),key(0),count(page_limit),include_requests.into()];
+            let records=db.query(&sql,&args)?;
+            let mut page=FirstPage{stored:None,outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
             for row in records {
                 page.revision=row[25].int();
                 if let Some(outages) = row[26].text() {
@@ -136,7 +147,81 @@ impl<B: Backend> Store<B> {
                     if row[14]!=Arg::Null {page.rows.push(inbox_row(&row)?);}
                 }
             }
+            if page.keys.len() > INLINE_ROWS {
+                // A mute expiring changes the candidate set without a dispatch.
+                // All reads between two expirations can share this snapshot.
+                let boundary = db.query("SELECT max(mute_until) FROM scope WHERE session=?1 AND muted=1 AND mute_until<=?2",
+                    &[session.into(),key(now)])?.first().and_then(|r|r[0].opt_id()).unwrap_or(0);
+                let id = format!("{session}/{}/{muted}/{include_requests}/{boundary}",page.revision);
+                let prior = db.query("SELECT total FROM inbox_manifest WHERE id=?1", &[id.as_str().into()])?;
+                let total = if let Some(row) = prior.first() {
+                    usize::try_from(row[0].int())?
+                } else {
+                    let now_ms = i64::try_from(now >> 22)? + 1_420_070_400_000;
+                    db.query("DELETE FROM inbox_manifest_item WHERE manifest IN (SELECT id FROM inbox_manifest WHERE expires_at<?1)", &[now_ms.into()])?;
+                    db.query("DELETE FROM inbox_manifest WHERE expires_at<?1", &[now_ms.into()])?;
+                    args[3] = (-1_i64).into();
+                    let mut params = args.to_vec();
+                    params.push(id.as_str().into());
+                    db.query(&format!("WITH {CANDIDATES}
+                        INSERT INTO inbox_manifest_item(manifest,position,channel_id,message_id,activity,kind)
+                        SELECT ?8,row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1,
+                            channel_id,message_id,activity,kind FROM candidates"), &params)?;
+                    let counts = db.query("SELECT count(*) FROM inbox_manifest_item WHERE manifest=?1", &[id.as_str().into()])?;
+                    let total = counts[0][0].int();
+                    db.query("INSERT INTO inbox_manifest VALUES(?1,?2,?3)", &[id.as_str().into(),expires_at.into(),total.into()])?;
+                    usize::try_from(total)?
+                };
+                page.keys.truncate(page_limit);
+                page.stored=Some(StoredManifest{id,total});
+            }
             Ok(page)
+        })
+    }
+
+    pub(crate) fn stored_inbox_page(
+        &self,
+        session: i64,
+        filter: (bool, bool),
+        now: u64,
+        id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<(ManifestKey, InboxRow)>> {
+        self.tx(|db| {
+            let sql = format!(
+                "WITH wanted AS MATERIALIZED (
+                    SELECT position,channel_id,message_id,activity,kind FROM inbox_manifest_item
+                    WHERE manifest=?4 AND position>=?5 ORDER BY position LIMIT ?6
+                ), hydrated AS ({HYDRATE})
+                SELECT h.*,w.channel_id,w.message_id,w.activity,w.kind FROM hydrated h
+                JOIN wanted w ON h.position=w.position ORDER BY w.position"
+            );
+            let rows = db.query(
+                &sql,
+                &[
+                    session.into(),
+                    filter.0.into(),
+                    key(now),
+                    id.into(),
+                    count(offset),
+                    count(limit),
+                    filter.1.into(),
+                ],
+            )?;
+            rows.iter()
+                .map(|row| {
+                    Ok((
+                        ManifestKey {
+                            channel: row[21].id(),
+                            message: row[22].opt_id(),
+                            activity: row[23].id(),
+                            kind: row[24].string().unwrap_or_default(),
+                        },
+                        inbox_row(row)?,
+                    ))
+                })
+                .collect()
         })
     }
 
