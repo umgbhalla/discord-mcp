@@ -10,6 +10,8 @@ mod api;
 mod credentials;
 #[cfg(feature = "native")]
 mod gateway;
+#[path = "gateway/protocol.rs"]
+pub mod gateway_protocol;
 pub mod inbox;
 mod json;
 mod model;

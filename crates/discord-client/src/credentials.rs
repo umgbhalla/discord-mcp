@@ -96,6 +96,17 @@ impl Credentials {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    pub fn snapshot(&self) -> (u64, Option<String>) {
+        let generation = self.generation();
+        (*generation, self.current())
+    }
+
+    /// Serialize a dispatch with credential replacement and rejection.
+    pub fn with_generation<T>(&self, expected: u64, apply: impl FnOnce() -> T) -> Option<T> {
+        let generation = self.generation();
+        (*generation == expected).then(apply)
+    }
+
     pub fn allow_login(&self) -> Result<()> {
         if self.from_env {
             bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
@@ -113,9 +124,9 @@ impl Credentials {
     }
 
     /// Only the socket using the current credential can rotate its token.
-    pub fn refresh(&self, previous: &str, token: &str) -> bool {
-        let _guard = self.generation();
-        if self.token.borrow().as_deref() != Some(previous) {
+    pub fn refresh(&self, expected: u64, previous: &str, token: &str) -> bool {
+        let generation = self.generation();
+        if *generation != expected || self.token.borrow().as_deref() != Some(previous) {
             return false;
         }
         if !self.from_env
@@ -131,13 +142,26 @@ impl Credentials {
     pub fn reject(&self, rejected: &str) {
         let mut generation = self.generation();
         if self.token.borrow().as_deref() == Some(rejected) {
-            *generation += 1;
-            self.token.send_replace(None);
-            if !self.from_env
-                && let Err(e) = remove_if_saved(rejected)
-            {
-                tracing::warn!(target: "discord_mcp::discord", "{e:#}");
-            }
+            self.forget(&mut generation, rejected);
+        }
+    }
+
+    pub fn reject_generation(&self, rejected: u64) {
+        let mut generation = self.generation();
+        if *generation == rejected
+            && let Some(token) = self.current()
+        {
+            self.forget(&mut generation, &token);
+        }
+    }
+
+    fn forget(&self, generation: &mut u64, token: &str) {
+        *generation += 1;
+        self.token.send_replace(None);
+        if !self.from_env
+            && let Err(e) = remove_if_saved(token)
+        {
+            tracing::warn!(target: "discord_mcp::discord", "{e:#}");
         }
     }
 }

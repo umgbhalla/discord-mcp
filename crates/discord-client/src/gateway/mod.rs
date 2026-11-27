@@ -6,8 +6,10 @@
 //! <https://docs.discord.food/gateway/using-gateway>
 
 mod live;
+mod writer;
 
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -27,53 +29,39 @@ use wreq::ws::{
 
 use self::live::Live;
 pub use self::live::{FoundUser, Unread};
-use crate::{credentials::Credentials, inbox::Inbox, transport::Transport};
+use crate::{
+    credentials::Credentials,
+    gateway_protocol::{
+        CloseAction, GatewaySession, Heartbeats, Sequence, close_action, reconnect_delay,
+    },
+    inbox::Inbox,
+    transport::{GatewayRateLimit, Transport},
+};
 
-const GATEWAY: &str = "wss://gateway.discord.gg";
 const QUERY: &str = "/?encoding=json&v=9&compress=zlib-stream";
 /// Capability flags the web client identifies with (as yapfast and
 /// mautrix-discord use them).
 const CAPABILITIES: u64 = 1_734_653;
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-/// The web client's quality-of-service heartbeat version.
-const QOS_VERSION: u64 = 31;
-const TIME_SPENT_INTERVAL: Duration = Duration::from_mins(30);
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
 mod op {
     pub const DISPATCH: u64 = 0;
     pub const HEARTBEAT: u64 = 1;
     pub const IDENTIFY: u64 = 2;
+    pub const REQUEST_GUILD_MEMBERS: u64 = 8;
     pub const RESUME: u64 = 6;
     pub const RECONNECT: u64 = 7;
     pub const INVALID_SESSION: u64 = 9;
     pub const HELLO: u64 = 10;
     pub const HEARTBEAT_ACK: u64 = 11;
-    pub const QOS_HEARTBEAT: u64 = 40;
-    pub const UPDATE_TIME_SPENT_SESSION_ID: u64 = 41;
-}
-
-mod close {
-    pub const NOT_AUTHENTICATED: u16 = 4003;
-    pub const AUTHENTICATION_FAILED: u16 = 4004;
-    pub const INVALID_SEQ: u16 = 4007;
-    pub const SESSION_TIMED_OUT: u16 = 4009;
-    pub const TOO_MANY_SESSIONS: u16 = 4015;
-}
-
-/// What lets a closed connection be resumed.
-#[derive(Default)]
-struct Session {
-    id: Option<String>,
-    resume_url: Option<String>,
-    seq: Option<u64>,
 }
 
 /// Inputs watched by the connection task.
 struct Wants {
     token: watch::Receiver<Option<String>>,
-    online: watch::Receiver<bool>,
-    commands: mpsc::UnboundedReceiver<Value>,
+    online: watch::Receiver<(bool, u64)>,
+    commands: mpsc::Receiver<Value>,
 }
 
 enum End {
@@ -86,7 +74,8 @@ enum End {
     /// The token changed or the user went offline: close without backoff.
     Stopped,
     /// Discord rejected the token.
-    AuthFailed,
+    Closed(u16),
+    Halt(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,8 +85,8 @@ struct Closed(u16);
 pub(crate) struct Gateway {
     live: Live,
     inbox: Arc<Inbox>,
-    online: watch::Sender<bool>,
-    commands: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
+    online: watch::Sender<(bool, u64)>,
+    commands: Mutex<Option<mpsc::Receiver<Value>>>,
 }
 
 impl Gateway {
@@ -106,7 +95,7 @@ impl Gateway {
         Self {
             live,
             inbox,
-            online: watch::Sender::new(false),
+            online: watch::Sender::new((false, 0)),
             commands: Mutex::new(Some(commands)),
         }
     }
@@ -128,12 +117,25 @@ impl Gateway {
     }
 
     pub fn set_online(&self, online: bool) {
-        self.online
-            .send_if_modified(|current| std::mem::replace(current, online) != online);
+        self.online.send_if_modified(|(current, epoch)| {
+            if *current == online {
+                return false;
+            }
+            *current = online;
+            if !online {
+                *epoch += 1;
+                self.live.disconnected();
+                self.inbox.disconnected();
+            }
+            true
+        });
     }
 
     pub fn guild_of(&self, channel_id: &str) -> Option<String> {
-        self.live.guild_of(channel_id)
+        self.live
+            .is_ready()
+            .then(|| self.live.guild_of(channel_id))
+            .flatten()
     }
 
     pub async fn unread(&self, include_muted: bool) -> Result<Vec<Unread>> {
@@ -160,7 +162,9 @@ impl Gateway {
             return;
         }
         if !self.live.is_ready() {
-            let _ = self.live.wait_ready(Duration::from_secs(5)).await;
+            if self.live.wait_ready(Duration::from_secs(5)).await.is_err() {
+                return;
+            }
         }
         for text in texts {
             *text = self.live.resolve_mentions(text);
@@ -173,93 +177,161 @@ impl Gateway {
         credentials: Arc<Credentials>,
         mut wants: Wants,
     ) {
-        let mut session = Session::default();
-        let mut backoff = Duration::from_secs(1);
+        let mut session = GatewaySession::default();
+        let mut previous = None;
+        let mut failures = 0u32;
+        let mut blocked = false;
+        let mut writer = None;
         loop {
-            let token = wants.token.borrow_and_update().clone();
-            let Some(token) = token.filter(|_| *wants.online.borrow_and_update()) else {
-                session = Session::default();
-                let changed = tokio::select! {
-                    changed = wants.token.changed() => changed,
-                    changed = wants.online.changed() => changed,
-                };
-                if changed.is_err() {
-                    return;
+            wants.token.borrow_and_update();
+            let (online, epoch) = *wants.online.borrow_and_update();
+            let (generation, token) = credentials.snapshot();
+            if previous != Some((generation, epoch)) {
+                previous = Some((generation, epoch));
+                session = GatewaySession::default();
+                writer = None;
+                failures = 0;
+                blocked = false;
+                self.live.reset();
+                if token.is_none() {
+                    self.live.reject();
+                }
+                self.inbox.disconnected();
+            }
+            let Some(token) = token.filter(|_| online && !blocked) else {
+                tokio::select! {
+                    _ = wants.token.changed() => (),
+                    _ = wants.online.changed() => (),
                 }
                 continue;
             };
-
             let started = Instant::now();
-            let ended = connect(
+            let result = connect(
                 &transport,
                 &credentials,
-                (&self.live, &self.inbox),
-                token.clone(),
+                self.as_ref(),
+                &token,
                 &mut session,
+                &mut writer,
                 &mut wants,
+                (generation, epoch),
             )
             .await;
             self.inbox.disconnected();
-            match ended {
-                Ok(End::Reconnect) => {
-                    tracing::debug!(target: "discord_mcp::gateway", "gateway reconnecting");
-                }
-                Ok(End::ReconnectNow) => continue,
-                Ok(End::Throttled) => {
-                    tracing::warn!(target: "discord_mcp::gateway",
-                        "too many Discord sessions open; close some clients. Retrying in a minute"
-                    );
-                    backoff = MAX_BACKOFF;
-                }
-                Ok(End::Stopped) => {
-                    session = Session::default();
-                    self.live.reset();
-                    continue;
-                }
-                Ok(End::AuthFailed) => {
-                    tracing::warn!(target: "discord_mcp::gateway", "gateway rejected the token; log in again");
-                    session = Session::default();
-                    self.live.reset();
-                    credentials.reject(&token);
-                    continue;
-                }
+            self.live.disconnected();
+            let end = match result {
+                Ok(end) => end,
+                Err(e) if e.is::<Closed>() => End::Closed(e.downcast_ref::<Closed>().unwrap().0),
+                Err(e) if e.is::<GatewayRateLimit>() => End::Halt(e.to_string()),
                 Err(e) => {
                     tracing::warn!(target: "discord_mcp::gateway", "gateway connection failed: {e:#}");
+                    End::Reconnect
                 }
+            };
+            let end = match end {
+                End::Closed(code) => match close_action(code) {
+                    CloseAction::Resume => End::Reconnect,
+                    CloseAction::Throttle => End::Throttled,
+                    CloseAction::Identify => {
+                        session = GatewaySession::default();
+                        End::Reconnect
+                    }
+                    CloseAction::RejectCredential => {
+                        credentials.reject_generation(generation);
+                        continue;
+                    }
+                    CloseAction::Stop => {
+                        End::Halt(format!("Discord closed the Gateway with code {code}"))
+                    }
+                },
+                other => other,
+            };
+            if started.elapsed() >= MAX_BACKOFF {
+                failures = 0;
             }
-            if started.elapsed() > MAX_BACKOFF {
-                backoff = Duration::from_secs(1);
+            let delay = match end {
+                End::Halt(reason) => {
+                    tracing::warn!(target: "discord_mcp::gateway", "{reason}");
+                    self.live.fail(reason);
+                    writer = None;
+                    blocked = true;
+                    continue;
+                }
+                End::Stopped => continue,
+                End::ReconnectNow if failures == 0 => Duration::ZERO,
+                End::Reconnect | End::ReconnectNow => reconnect_delay(failures, jitter()),
+                End::Throttled => MAX_BACKOFF,
+                End::Closed(_) => unreachable!(),
+            };
+            failures = failures.saturating_add(1);
+            tokio::select! {
+                () = tokio::time::sleep(delay) => (),
+                _ = wants.token.changed() => (),
+                _ = wants.online.changed() => (),
             }
-            tokio::time::sleep(backoff.mul_f64(0.5 + jitter())).await;
-            backoff = (backoff * 2).min(MAX_BACKOFF);
         }
     }
 }
 
+impl Wants {
+    async fn stopped(&mut self, credentials: &Credentials, key: (u64, u64)) {
+        loop {
+            let (online, epoch) = *self.online.borrow_and_update();
+            self.token.borrow_and_update();
+            if !online || epoch != key.1 || credentials.with_generation(key.0, || ()).is_none() {
+                return;
+            }
+            tokio::select! {
+                _ = self.token.changed() => (),
+                _ = self.online.changed() => (),
+            }
+        }
+    }
+}
+
+#[expect(clippy::too_many_arguments)]
 async fn connect(
     transport: &Transport,
     credentials: &Credentials,
-    (live, inbox): (&Live, &Inbox),
-    token: String,
-    session: &mut Session,
+    gateway: &Gateway,
+    token: &str,
+    session: &mut GatewaySession,
+    writer: &mut Option<writer::Writer>,
     wants: &mut Wants,
+    key: (u64, u64),
 ) -> Result<End> {
-    let base = match (&session.id, &session.resume_url) {
-        (Some(_), Some(url)) => url.as_str(),
-        _ => GATEWAY,
+    let open = async {
+        let origin = match session.resume_origin() {
+            Some(origin) => origin,
+            None => transport.gateway_origin().await?,
+        };
+        transport.websocket(&format!("{origin}{QUERY}")).await
+    };
+    let ws = tokio::select! {
+        biased;
+        () = wants.stopped(credentials, key) => return Ok(End::Stopped),
+        result = tokio::time::timeout(READY_TIMEOUT, open) => result.context("Gateway connection timed out")??,
     };
     let mut connection = Connection {
-        ws: transport.websocket(&format!("{base}{QUERY}")).await?,
+        ws,
         inflater: Inflater::new(),
         transport,
         credentials,
-        live,
-        inbox,
-        token,
+        gateway,
+        token: token.to_owned(),
+        generation: key.0,
+        sent: VecDeque::new(),
     };
-    let interval = connection.hello().await?;
+    let interval = tokio::select! {
+        biased;
+        () = wants.stopped(credentials, key) => return Ok(connection.stop(1000).await),
+        result = tokio::time::timeout(READY_TIMEOUT, connection.hello()) => result.context("Gateway HELLO timed out")??,
+    };
+    if session.resume_origin().is_none() {
+        gateway.live.reset();
+    }
     connection.identify_or_resume(session).await?;
-    connection.run(session, wants, interval).await
+    connection.run(session, writer, wants, interval, key).await
 }
 
 struct Connection<'a> {
@@ -267,13 +339,13 @@ struct Connection<'a> {
     inflater: Inflater,
     transport: &'a Transport,
     credentials: &'a Credentials,
-    live: &'a Live,
-    inbox: &'a Inbox,
+    gateway: &'a Gateway,
     token: String,
+    generation: u64,
+    sent: VecDeque<Instant>,
 }
 
 impl Connection<'_> {
-    /// Waits for HELLO and returns the heartbeat interval.
     async fn hello(&mut self) -> Result<Duration> {
         let hello = loop {
             if let Some(payload) = self.read().await? {
@@ -281,18 +353,20 @@ impl Connection<'_> {
             }
         };
         if hello["op"] != op::HELLO {
-            bail!("gateway sent op {} before HELLO", hello["op"]);
+            bail!("unexpected Gateway opcode before HELLO: {}", hello["op"]);
         }
-        let interval_ms = hello["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250);
-        Ok(Duration::from_millis(interval_ms))
+        let interval = hello["d"]["heartbeat_interval"]
+            .as_u64()
+            .filter(|ms| *ms > 0)
+            .context("HELLO needs a positive heartbeat interval")?;
+        Ok(Duration::from_millis(interval))
     }
 
-    async fn identify_or_resume(&mut self, session: &mut Session) -> Result<()> {
-        if let (Some(id), Some(seq)) = (&session.id, session.seq) {
-            let resume = json!({ "token": self.token, "session_id": id, "seq": seq });
-            return self.send(op::RESUME, resume).await;
+    async fn identify_or_resume(&mut self, session: &mut GatewaySession) -> Result<()> {
+        if let Some(data) = session.resume_payload(&self.token) {
+            return self.send(op::RESUME, data).await;
         }
-        *session = Session::default();
+        *session = GatewaySession::default();
         let identify = json!({
             "token": self.token,
             "capabilities": CAPABILITIES,
@@ -307,128 +381,188 @@ impl Connection<'_> {
 
     async fn run(
         &mut self,
-        session: &mut Session,
+        session: &mut GatewaySession,
+        writer: &mut Option<writer::Writer>,
         wants: &mut Wants,
         interval: Duration,
+        key: (u64, u64),
     ) -> Result<End> {
-        let mut next_heartbeat = Instant::now() + interval.mul_f64(jitter());
-        let mut time_spent =
-            tokio::time::interval_at(Instant::now() + TIME_SPENT_INTERVAL, TIME_SPENT_INTERVAL);
-        let mut acked = true;
+        let start = Instant::now();
+        let mut beats =
+            Heartbeats::new(interval, jitter()).context("invalid heartbeat interval")?;
+        let mut identify_at = None;
+        let mut invalid = 0u32;
+        let mut handshake_deadline = Instant::now() + READY_TIMEOUT;
         loop {
+            let (online, epoch) = *wants.online.borrow_and_update();
+            wants.token.borrow_and_update();
+            if !online || epoch != key.1 || self.credentials.with_generation(key.0, || ()).is_none()
+            {
+                return Ok(self.stop(1000).await);
+            }
+            self.expire_sent();
+            let can_send = self.gateway.live.is_ready() && self.sent.len() < 118;
             tokio::select! {
-                () = tokio::time::sleep_until(next_heartbeat) => {
-                    if !acked {
-                        return Ok(End::Reconnect); // zombie connection
+                biased;
+                _ = wants.token.changed() => (),
+                _ = wants.online.changed() => (),
+                () = tokio::time::sleep_until(start + beats.deadline()) => {
+                    if beats.expired(start.elapsed()) {
+                        self.close(4000).await;
+                        return Ok(End::Reconnect);
                     }
-                    self.heartbeat(session).await?;
-                    acked = false;
-                    next_heartbeat = Instant::now() + interval;
+                    self.send(op::HEARTBEAT, json!(session.sequence())).await?;
+                    beats.sent(start.elapsed(), true);
                 }
-                _ = time_spent.tick(), if session.id.is_some() => {
-                    self.update_time_spent(session).await?;
+                () = tokio::time::sleep_until(identify_at.unwrap_or(handshake_deadline)), if identify_at.is_some() => {
+                    self.identify_or_resume(session).await?;
+                    identify_at = None;
+                    handshake_deadline = Instant::now() + READY_TIMEOUT;
                 }
-                changed = wants.token.changed() => {
-                    if changed.is_err() || wants.token.borrow().as_deref() != Some(self.token.as_str()) {
-                        return Ok(self.stop().await);
+                () = tokio::time::sleep_until(handshake_deadline), if identify_at.is_none() && !self.gateway.live.is_ready() => {
+                    self.close(4000).await;
+                    return Ok(End::Reconnect);
+                }
+                Some(command) = wants.commands.recv(), if can_send => {
+                    if self.gateway.live.pending(&command) {
+                        self.send(op::REQUEST_GUILD_MEMBERS, command["d"].clone()).await?;
                     }
-                }
-                changed = wants.online.changed() => {
-                    if changed.is_err() || !*wants.online.borrow() {
-                        return Ok(self.stop().await);
-                    }
-                }
-                Some(command) = wants.commands.recv(), if self.live.is_ready() => {
-                    tracing::debug!(target: "discord_mcp::gateway", "send op {}", command["op"]);
-                    self.ws.send(Message::text(command.to_string())).await?;
                 }
                 payload = self.read() => {
-                    let payload = match payload {
-                        Ok(Some(payload)) => payload,
-                        Ok(None) => continue,
-                        Err(e) => return closed(&e, session).ok_or(e),
-                    };
-                    if payload["op"] == op::HEARTBEAT_ACK {
-                        acked = true;
-                    } else if let Some(end) = self.on_payload(&payload, session).await? {
-                        return Ok(end);
+                    let Some(payload) = payload? else { continue };
+                    match payload["op"].as_u64() {
+                        Some(op::HEARTBEAT_ACK) => {
+                            if let Some(rtt) = beats.acknowledge(start.elapsed()) {
+                                tracing::debug!(target: "discord_mcp::gateway", latency_ms = %rtt.as_millis(), "Gateway heartbeat acknowledged");
+                            }
+                        }
+                        Some(op::HEARTBEAT) => {
+                            self.send(op::HEARTBEAT, json!(session.sequence())).await?;
+                            beats.sent(start.elapsed(), false);
+                        }
+                        Some(op::RECONNECT) => {
+                            self.close(4000).await;
+                            return Ok(End::ReconnectNow);
+                        }
+                        Some(op::INVALID_SESSION) => {
+                            self.gateway.live.disconnected();
+                            self.gateway.inbox.disconnected();
+                            let resumable = payload["d"].as_bool().context("INVALID_SESSION needs a boolean")?;
+                            let was_resuming = session.resume_origin().is_some();
+                            session.invalid_session(resumable);
+                            if was_resuming {
+                                self.close(4000).await;
+                                return Ok(End::Reconnect);
+                            }
+                            invalid = invalid.saturating_add(1);
+                            let wait = reconnect_delay(invalid, jitter()).max(Duration::from_secs(1));
+                            identify_at = Some(Instant::now() + wait);
+                        }
+                        Some(op::DISPATCH) => {
+                            if let Some(end) = self.dispatch(&payload, session, writer)? {
+                                self.close(4000).await;
+                                return Ok(end);
+                            }
+                            if self.gateway.live.is_ready() { invalid = 0; }
+                            // Allow a long replay while contiguous dispatches keep arriving.
+                            handshake_deadline = Instant::now() + READY_TIMEOUT;
+                        }
+                        _ => (),
                     }
                 }
             }
         }
     }
 
-    async fn on_payload(&mut self, payload: &Value, session: &mut Session) -> Result<Option<End>> {
-        if let Some(seq) = payload["s"].as_u64() {
-            session.seq = Some(seq);
-        }
-        match payload["op"].as_u64() {
-            Some(op::DISPATCH) => {
-                let (event, data) = (payload["t"].as_str().unwrap_or_default(), &payload["d"]);
-                if event == "READY" {
-                    self.on_ready(data, session);
-                    self.update_time_spent(session).await?;
+    fn dispatch(
+        &mut self,
+        payload: &Value,
+        session: &mut GatewaySession,
+        writer: &mut Option<writer::Writer>,
+    ) -> Result<Option<End>> {
+        let event = payload["t"]
+            .as_str()
+            .context("dispatch needs an event name")?;
+        let seq = payload["s"].as_u64().context("dispatch needs a sequence")?;
+        let data = &payload["d"];
+        if event == "READY" {
+            let account = data["user"]["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+                .context("READY needs an account ID")?;
+            if !writer.as_ref().is_some_and(|w| w.account() == account) {
+                *writer = match writer::Writer::claim(account) {
+                    Ok(lease) => Some(lease),
+                    Err(e) => return Ok(Some(End::Halt(e.to_string()))),
+                };
+            }
+            if let Some(refreshed) = data["auth_token"]
+                .as_str()
+                .filter(|s| !s.is_empty() && *s != self.token)
+                && self
+                    .credentials
+                    .refresh(self.generation, &self.token, refreshed)
+            {
+                refreshed.clone_into(&mut self.token);
+            }
+        } else {
+            match session.classify(seq) {
+                Sequence::Duplicate => return Ok(None),
+                Sequence::Gap => {
+                    *session = GatewaySession::default();
+                    return Ok(Some(End::Reconnect));
                 }
-                let ops = self.live.handle(event, data);
-                self.inbox.dispatch(payload["s"].as_u64(), &ops);
+                Sequence::Apply => (),
+            }
+        }
+        let applied = self.credentials.with_generation(self.generation, || {
+            let ops = self.gateway.live.handle(event, data);
+            self.gateway.inbox.dispatch(Some(seq), &ops);
+            if event == "READY" {
+                session.ready(data, seq, self.generation);
+                self.gateway.live.mark_ready();
+            } else {
+                session.commit(seq);
                 if event == "RESUMED" {
-                    self.inbox.resumed();
+                    self.gateway.inbox.resumed();
+                    self.gateway.live.mark_ready();
                 }
             }
-            Some(op::HEARTBEAT) => self.heartbeat(session).await?,
-            Some(op::RECONNECT) => return Ok(Some(End::ReconnectNow)),
-            Some(op::INVALID_SESSION) => {
-                if payload["d"] != true {
-                    *session = Session::default();
-                }
-                tokio::time::sleep(Duration::from_secs_f64(1.0 + 4.0 * jitter())).await;
-                return Ok(Some(End::ReconnectNow));
-            }
-            _ => {}
-        }
-        Ok(None)
+        });
+        Ok(applied.is_none().then_some(End::Stopped))
     }
 
-    fn on_ready(&mut self, ready: &Value, session: &mut Session) {
-        session.id = ready["session_id"].as_str().map(str::to_owned);
-        session.resume_url = ready["resume_gateway_url"].as_str().map(str::to_owned);
-        tracing::info!(target: "discord_mcp::gateway", "gateway ready");
-        // Discord may hand out a new token (AUTH_TOKEN_REFRESH capability).
-        if let Some(refreshed) = ready["auth_token"].as_str()
-            && self.credentials.refresh(&self.token, refreshed)
-        {
-            refreshed.clone_into(&mut self.token);
-        }
-    }
-
-    /// A heartbeat as the web client sends it, with its quality-of-service report: an open,
-    /// focused window.
-    async fn heartbeat(&mut self, session: &Session) -> Result<()> {
-        let qos = json!({ "active": true, "ver": QOS_VERSION, "reasons": ["foregrounded"] });
-        self.send(op::QOS_HEARTBEAT, json!({ "seq": session.seq, "qos": qos }))
-            .await
-    }
-
-    /// Reports the analytics session, on connect and every 30 minutes, each
-    /// time followed by a heartbeat as the web client does.
-    async fn update_time_spent(&mut self, session: &Session) -> Result<()> {
-        let payload = self.transport.time_spent_session().await;
-        self.send(op::UPDATE_TIME_SPENT_SESSION_ID, payload).await?;
-        self.heartbeat(session).await
-    }
-
-    /// Closes with 1000, which ends the session so Discord shows the user
-    /// offline right away.
-    async fn stop(&mut self) -> End {
-        let normal = CloseFrame {
-            code: CloseCode::from(1000),
+    async fn close(&mut self, code: u16) {
+        let frame = CloseFrame {
+            code: CloseCode::from(code),
             reason: "".into(),
         };
-        let _ = self.ws.send(Message::close(normal)).await;
+        let _ =
+            tokio::time::timeout(Duration::from_secs(1), self.ws.send(Message::close(frame))).await;
+    }
+
+    async fn stop(&mut self, code: u16) -> End {
+        self.close(code).await;
         End::Stopped
     }
 
+    fn expire_sent(&mut self) {
+        while self
+            .sent
+            .front()
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            self.sent.pop_front();
+        }
+    }
+
     async fn send(&mut self, op: u64, data: Value) -> Result<()> {
+        self.expire_sent();
+        if self.sent.len() >= 120 {
+            return Err(Closed(4008).into());
+        }
+        self.sent.push_back(Instant::now());
         tracing::debug!(target: "discord_mcp::gateway", "send op {op}");
         let payload = json!({ "op": op, "d": data });
         self.ws.send(Message::text(payload.to_string())).await?;
@@ -451,20 +585,6 @@ impl Connection<'_> {
             None => Err(Closed(1006).into()),
         }
     }
-}
-
-/// How a close by Discord ends the connection; `None` if `error` isn't one.
-fn closed(error: &anyhow::Error, session: &mut Session) -> Option<End> {
-    let Closed(code) = error.downcast_ref::<Closed>()?;
-    Some(match *code {
-        close::AUTHENTICATION_FAILED => End::AuthFailed,
-        close::NOT_AUTHENTICATED | close::INVALID_SEQ | close::SESSION_TIMED_OUT => {
-            *session = Session::default();
-            End::Reconnect
-        }
-        close::TOO_MANY_SESSIONS => End::Throttled,
-        _ => End::Reconnect,
-    })
 }
 
 /// zlib-stream transport compression: one zlib context for the whole

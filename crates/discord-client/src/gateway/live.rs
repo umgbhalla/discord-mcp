@@ -6,7 +6,7 @@
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, bail};
@@ -24,20 +24,33 @@ use crate::{
 /// Gateway opcode for Request Guild Members.
 const REQUEST_GUILD_MEMBERS: u8 = 8;
 
+struct PendingMemberSearch {
+    until: Instant,
+    reply: oneshot::Sender<Value>,
+}
+
+#[derive(Clone)]
+enum Availability {
+    Waiting,
+    Ready,
+    Rejected,
+    Failed(String),
+}
+
 pub struct Live {
     state: Mutex<State>,
-    ready: watch::Sender<bool>,
-    commands: mpsc::UnboundedSender<Value>,
-    member_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    ready: watch::Sender<Availability>,
+    commands: mpsc::Sender<Value>,
+    member_requests: Mutex<HashMap<String, PendingMemberSearch>>,
 }
 
 impl Live {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<Value>) {
-        let (commands, command_rx) = mpsc::unbounded_channel();
+    pub fn new() -> (Self, mpsc::Receiver<Value>) {
+        let (commands, command_rx) = mpsc::channel(120);
         (
             Self {
                 state: Mutex::default(),
-                ready: watch::Sender::new(false),
+                ready: watch::Sender::new(Availability::Waiting),
                 commands,
                 member_requests: Mutex::default(),
             },
@@ -51,19 +64,57 @@ impl Live {
 
     /// The session ended (logout, other account, disconnect): forget it all.
     pub fn reset(&self) {
-        self.ready.send_replace(false);
+        self.disconnected();
         *self.state() = State::default();
     }
 
+    pub fn disconnected(&self) {
+        self.ready.send_replace(Availability::Waiting);
+        self.member_requests().clear();
+    }
+
+    pub fn reject(&self) {
+        self.ready.send_replace(Availability::Rejected);
+    }
+
+    pub fn fail(&self, reason: String) {
+        self.ready.send_replace(Availability::Failed(reason));
+    }
+
+    pub fn mark_ready(&self) {
+        self.ready.send_replace(Availability::Ready);
+    }
+
+    pub fn pending(&self, command: &Value) -> bool {
+        command["d"]["nonce"]
+            .as_str()
+            .and_then(|nonce| {
+                self.member_requests()
+                    .get(nonce)
+                    .map(|r| Instant::now() < r.until && !r.reply.is_closed())
+            })
+            .unwrap_or(false)
+    }
+
     pub fn is_ready(&self) -> bool {
-        *self.ready.borrow()
+        matches!(*self.ready.borrow(), Availability::Ready)
     }
 
     /// Waits until the gateway's READY has been processed.
     pub async fn wait_ready(&self, timeout: Duration) -> Result<()> {
         let mut ready = self.ready.subscribe();
-        match tokio::time::timeout(timeout, ready.wait_for(|r| *r)).await {
-            Ok(Ok(_)) => Ok(()),
+        let result = tokio::time::timeout(
+            timeout,
+            ready.wait_for(|state| !matches!(state, Availability::Waiting)),
+        )
+        .await;
+        match result {
+            Ok(Ok(state)) => match &*state {
+                Availability::Ready => Ok(()),
+                Availability::Rejected => Err(crate::AuthError::Rejected.into()),
+                Availability::Failed(reason) => bail!("{reason}"),
+                Availability::Waiting => unreachable!(),
+            },
             _ => bail!("the Discord gateway didn't become ready in time; try again"),
         }
     }
@@ -76,15 +127,11 @@ impl Live {
                 .as_str()
                 .and_then(|nonce| self.member_requests().remove(nonce));
             if let Some(waiter) = waiter {
-                let _ = waiter.send(data.clone());
+                let _ = waiter.reply.send(data.clone());
             }
             return Vec::new();
         }
-        let ops = self.state().apply(event, data, snowflake::now());
-        if event == "READY" {
-            self.ready.send_replace(true);
-        }
-        ops
+        self.state().apply(event, data, snowflake::now())
     }
 
     /// See [`State::unread`].
@@ -109,17 +156,35 @@ impl Live {
     /// asked over the gateway as the client's member search does (the REST
     /// equivalent is closed to user accounts).
     pub async fn query_members(&self, guild_id: &str, query: &str) -> Result<Vec<FoundUser>> {
+        if query.trim().is_empty() {
+            bail!("member search needs a non-empty prefix");
+        }
+        let timeout = Duration::from_secs(10);
         let nonce = format!("{:x}", OsRng.next_u64());
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.member_requests().insert(nonce.clone(), reply_tx);
+        {
+            let mut pending = self.member_requests();
+            if !self.is_ready() {
+                bail!("Discord gateway is reconnecting");
+            }
+            pending
+                .retain(|_, request| Instant::now() < request.until && !request.reply.is_closed());
+            pending.insert(
+                nonce.clone(),
+                PendingMemberSearch {
+                    until: Instant::now() + timeout,
+                    reply: reply_tx,
+                },
+            );
+        }
         let command = json!({ "op": REQUEST_GUILD_MEMBERS, "d": {
             "guild_id": [guild_id], "query": query, "limit": 10, "presences": false, "nonce": nonce,
         }});
-        if self.commands.send(command).is_err() {
+        if self.commands.try_send(command).is_err() {
             self.member_requests().remove(&nonce);
-            bail!("Discord didn't answer the member search in time");
+            bail!("Discord gateway command queue is unavailable");
         }
-        let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_secs(10), reply_rx).await else {
+        let Ok(Ok(chunk)) = tokio::time::timeout(timeout, reply_rx).await else {
             self.member_requests().remove(&nonce);
             bail!("Discord didn't answer the member search in time");
         };
@@ -134,7 +199,7 @@ impl Live {
             .collect())
     }
 
-    fn member_requests(&self) -> MutexGuard<'_, HashMap<String, oneshot::Sender<Value>>> {
+    fn member_requests(&self) -> MutexGuard<'_, HashMap<String, PendingMemberSearch>> {
         self.member_requests
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

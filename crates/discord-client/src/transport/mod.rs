@@ -38,9 +38,14 @@ pub fn is_auth_error(error: &anyhow::Error) -> bool {
     error.is::<AuthError>()
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct GatewayRateLimit(String);
+
 pub(crate) struct Transport {
     http: wreq::Client,
     identity: OnceCell<Identity>,
+    gateway_origin: OnceCell<String>,
 }
 
 impl Transport {
@@ -48,6 +53,7 @@ impl Transport {
         Ok(Self {
             http: browser::client()?,
             identity: OnceCell::new(),
+            gateway_origin: OnceCell::new(),
         })
     }
 
@@ -140,8 +146,41 @@ impl Transport {
         self.identity().await.gateway_properties()
     }
 
+    #[allow(
+        dead_code,
+        reason = "legacy identity fields are owned by the browser transport"
+    )]
     pub async fn time_spent_session(&self) -> Value {
         self.identity().await.time_spent_session()
+    }
+
+    pub async fn gateway_origin(&self) -> Result<&str> {
+        let origin = self
+            .gateway_origin
+            .get_or_try_init(|| async {
+                let response = self.http.get(format!("{API}/gateway")).send().await?;
+                let status = response.status();
+                let retry = response
+                    .headers()
+                    .get(RETRY_AFTER)
+                    .and_then(|h| h.to_str().ok()?.parse().ok());
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    let body = response.json::<Value>().await.unwrap_or(Value::Null);
+                    return Err(GatewayRateLimit(rate_limit_error(
+                        "/gateway",
+                        body["retry_after"].as_f64().or(retry),
+                    ))
+                    .into());
+                }
+                let body = response.error_for_status()?.json::<Value>().await?;
+                body["url"]
+                    .as_str()
+                    .and_then(crate::gateway_protocol::gateway_origin)
+                    .map(str::to_owned)
+                    .context("Discord returned an invalid Gateway origin")
+            })
+            .await?;
+        Ok(origin)
     }
 
     /// Opens a websocket the way Chrome does from the web app.
@@ -156,6 +195,13 @@ impl Transport {
             .orig_headers(order)
             .send()
             .await?;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            let retry = response
+                .headers()
+                .get(RETRY_AFTER)
+                .and_then(|h| h.to_str().ok()?.parse().ok());
+            return Err(GatewayRateLimit(rate_limit_error("WebSocket upgrade", retry)).into());
+        }
         // We offer permessage-deflate like Chrome does, but can't decode it.
         if response.headers().contains_key("sec-websocket-extensions") {
             bail!("{url} accepted permessage-deflate, which this client can't decode");
