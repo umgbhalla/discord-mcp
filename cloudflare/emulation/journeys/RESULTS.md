@@ -1,0 +1,43 @@
+# Worker fixture journeys
+
+Run from the repository root with Bun, Node/npm, and `worker-build` installed.
+
+```sh
+cloudflare/emulation/journeys/run.sh
+cloudflare/emulation/journeys/run.sh restart eviction
+```
+
+The runner builds once with `worker-build --release --locked`, starts
+`npx --yes wrangler@4.168.0 dev --local` on loopback, and prints a result for
+each selected journey. A failed journey gives the run exit code 1. Each journey
+gets a fresh temporary state directory, reused across that journey's restarts.
+The proxy counts REST requests and Gateway upgrades from the Worker. Fixture
+control and MCP client requests are outside that count.
+
+## 2026-11-27 Asia/Kolkata
+
+Harness commit `1374eb7eed9f9e60748ac71e90ebe4d8d86451cf`. Worker and shared
+fixture baseline `20c22c7b47d6c3efc40bc9f1c13f2731b520de62`. Bun 1.4.3,
+Node 26.13.1, and Wrangler 4.168.0. The release Worker build passed.
+Journey durations include local process startup and cleanup.
+
+| Journey | Result | Duration | Observation |
+| --- | --- | ---: | --- |
+| Cold start | PASS | 5,563 ms | First response at 39 ms withheld rows while READY was held. First usable response at 52 ms included two cached rows. |
+| Restart | FAIL | 5,430 ms | Killed Wrangler with a history fetch held open after dispatch sequence 2 became visible. On restart the Worker sent Identify. Resume, replay deduplication, and queued history recovery could not be exercised. |
+| Rollback | PASS | 4,664 ms | The older reader withheld all rows and reported a schema error. The synthetic schema 2 marker, added table, and existing message survived. |
+| Eviction | FAIL | 8,471 ms | After recycling the runtime with the verified cache on disk, the first read took 17 ms and returned `syncing` with zero rows. The proxy saw two calls through 250 ms after the reply, a Gateway upgrade and a mentions fetch. |
+| Protocol | FAIL | 1,293 ms | Initializing with 2026-07-28 negotiated 2025-11-25. Modern discovery, both supported legacy versions, the older headerless fallback, parity of all 15 tool definitions across request modes, and invalid-parameter checks passed. |
+| Revoked access | PASS | 1,269 ms | A Gateway permission update hid the channel, cached history, old cursor, and cached search hit. The unaffected DM stayed readable. |
+
+`JOURNEYS 3/6 PASS` in 26,699 ms after the Worker build.
+
+Eviction uses a clean Wrangler recycle to discard in-memory Durable Object
+state while preserving SQLite. Rollback applies a synthetic additive migration
+offline to the populated local database. These results cover local fixtures
+with synthetic account credentials. Hosted behavior and live Discord were
+outside this run.
+
+The TypeScript strict check and ShellCheck passed. Native `blaze-build check`
+and `blaze-build` both stopped while opening the generated workspace's patched
+`btls/Cargo.toml`, which was present through the cache symlink.
