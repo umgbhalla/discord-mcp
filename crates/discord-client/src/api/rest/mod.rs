@@ -1,8 +1,10 @@
 //! Discord REST operations.
 
+pub mod applications;
 pub mod channels;
 pub mod guilds;
 pub mod messages;
+pub mod resources;
 pub mod search;
 pub mod threads;
 pub mod users;
