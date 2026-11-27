@@ -43,7 +43,9 @@ pub use local_inbox::data_dir;
 pub use model::{Channel, Dm, Guild, Message, SearchResult, Thread, User, sidebar_order};
 #[cfg(feature = "native")]
 pub use session::{LoginSession, LoginStatus};
-pub use snowflake::{from_unix_ms as snowflake_at, parse as parse_snowflake, rfc3339};
+pub use snowflake::{
+    from_unix_ms as snowflake_at, parse as parse_snowflake, rfc3339, search_bound,
+};
 #[cfg(feature = "native")]
 pub use transport::is_auth_error;
 

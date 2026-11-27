@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::date::search_bound;
+use discord_client::search_bound;
 
 use discord_client::{self as discord, FoundUser, Unread};
 

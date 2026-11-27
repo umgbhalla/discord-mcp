@@ -120,7 +120,6 @@ name = "discord-mcp-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "chrono",
  "discord-client",
  "discord-mcp-server",
  "futures",

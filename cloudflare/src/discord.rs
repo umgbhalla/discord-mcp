@@ -1,6 +1,5 @@
 use std::{cmp::Reverse, collections::HashSet, future::Future, time::Duration};
 
-use chrono::{DateTime, NaiveDate};
 use futures::{
     StreamExt,
     future::{Either, select},
@@ -700,24 +699,6 @@ fn add_bool<'a>(query: &mut Vec<(&'a str, String)>, args: &Value, key: &'a str) 
 }
 
 fn date_or_id(value: &str, key: &str) -> Result<String> {
-    if let Ok(id) = checked_id(value, key) {
-        return Ok(id.into());
-    }
-    let timestamp = DateTime::parse_from_rfc3339(value)
-        .map(|datetime| datetime.timestamp_millis())
-        .or_else(|_| {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").map(|date| {
-                date.and_time(chrono::NaiveTime::MIN)
-                    .and_utc()
-                    .timestamp_millis()
-            })
-        })
-        .map_err(|_| {
-            format!("{key} must be a message ID, YYYY-MM-DD date, or RFC 3339 timestamp")
-        })?;
-    let millis = u64::try_from(timestamp - 1_420_070_400_000).unwrap_or_default();
-    if millis > (u64::MAX >> 22) {
-        return Err(format!("{key} is outside the range of Discord message IDs"));
-    }
-    Ok((millis << 22).to_string())
+    discord_client::search_bound(value)
+        .map_err(|_| format!("{key} must be a message ID, YYYY-MM-DD date, or RFC 3339 timestamp"))
 }

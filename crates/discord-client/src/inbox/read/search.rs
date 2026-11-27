@@ -98,13 +98,13 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
     if let Some(before) = &query.before {
         params.push((
             "max_id",
-            snowflake::parse(before).map_err(anyhow::Error::msg)?,
+            snowflake::search_bound(before).map_err(anyhow::Error::msg)?,
         ));
     }
     if let Some(after) = &query.after {
         params.push((
             "min_id",
-            snowflake::parse(after).map_err(anyhow::Error::msg)?,
+            snowflake::search_bound(after).map_err(anyhow::Error::msg)?,
         ));
     }
     let raw = host.fetch(&path, params).await?;

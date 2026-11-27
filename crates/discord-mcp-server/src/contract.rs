@@ -1,10 +1,10 @@
 //! Names, schemas, annotations and input validation shared by stdio and HTTP.
 
-use crate::date::search_bound;
 use discord_client::inbox::model::{
     HistoryItem, HistoryQuery, InboxItem, InboxQuery, Page, ReplyOutcome, ReplyRequest, SearchHit,
     SearchQuery,
 };
+use discord_client::search_bound;
 use schemars::{JsonSchema, schema_for};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
