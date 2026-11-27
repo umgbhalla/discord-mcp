@@ -210,7 +210,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[channel.clone(), message.clone(), rev.clone()],
             )?;
             // A replayed CREATE may fill absent fields but never replaces a subsequent edit.
-            upsert_fetched(db, *channel_id, *message_id, body, 0, revision)?;
+            upsert_fetched(db, *channel_id, *message_id, body, revision)?;
             if *mentions_me {
                 db.query(
                     "INSERT OR IGNORE INTO mention (channel_id, message_id, revision)
