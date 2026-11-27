@@ -176,6 +176,8 @@ pub struct State {
     /// The user's own roles by guild ID.
     my_roles: HashMap<String, HashSet<String>>,
     relationships: HashMap<String, u64>,
+    #[serde(default)]
+    relationship_details: HashMap<String, Value>,
     nicknames: HashMap<String, String>,
     blocked: HashSet<String>,
     ignored: HashSet<String>,
@@ -360,6 +362,18 @@ impl State {
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" | "RELATIONSHIP_REMOVE"
         ) && let Some(id) = data["id"].as_str()
         {
+            ops.extend(
+                self.scopes(
+                    self.channels
+                        .iter()
+                        .filter(|(_, c)| {
+                            c.guild_id.is_none()
+                                && c.recipients.iter().any(|recipient| recipient == id)
+                        })
+                        .map(|(key, _)| key.as_str()),
+                    now,
+                ),
+            );
             ops.push(Op::FilterAuthor {
                 user_id: data["id"].snowflake(),
                 excluded: self.blocked.contains(id) || self.ignored.contains(id),

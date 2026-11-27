@@ -18,6 +18,37 @@ pub(super) struct Settings {
 struct Mute(u64); // N71-N78: mute state.
 
 impl Settings {
+    /// Gateway snapshots carry an array. Keyed updates change only the
+    /// supplied channels, and an explicit null removes that override.
+    pub(super) fn patched(&self, patch: &Value) -> Self {
+        let mut raw = self
+            .raw
+            .as_object()
+            .cloned()
+            .map_or_else(|| serde_json::json!({}), Value::Object);
+        if let (Some(dst), Some(src)) = (raw.as_object_mut(), patch.as_object()) {
+            dst.extend(src.clone());
+        }
+        if let Some(delta) = patch["channel_overrides"].as_object() {
+            let mut overrides = self.overrides.clone();
+            for (id, fields) in delta {
+                if fields.is_null() {
+                    overrides.remove(id);
+                } else if let Some(fields) = fields.as_object() {
+                    let entry = overrides
+                        .entry(id.clone())
+                        .or_insert_with(|| serde_json::json!({}));
+                    for (name, value) in fields {
+                        entry[name] = value.clone();
+                    }
+                    entry["channel_id"] = id.clone().into();
+                }
+            }
+            raw["channel_overrides"] = Value::Array(overrides.into_values().collect());
+        }
+        Self::from_json(&raw)
+    }
+
     /// Only include overrides for this verified channel and its parent.
     pub(super) fn annotate(&self, id: &str, parent: Option<&str>, metadata: &mut Value) {
         let mut fields = serde_json::Map::new();

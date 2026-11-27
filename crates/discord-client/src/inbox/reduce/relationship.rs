@@ -7,6 +7,22 @@ impl State {
         self.add_user(&data["user"]);
         let id = data["id"].string();
         let old = self.relationships.get(&id).copied();
+        if data["type"].as_u64().is_some_and(|kind| Some(kind) != old) {
+            self.relationship_details.remove(&id);
+        }
+        for field in [
+            "type",
+            "since",
+            "nickname",
+            "should_notify",
+            "user_ignored",
+            "stranger_request",
+            "is_spam_request",
+        ] {
+            if let Some(value) = data.get(field) {
+                self.relationship_details.entry(id.clone()).or_default()[field] = value.clone();
+            }
+        }
         if let Some(nick) = data.get("nickname") {
             if let Some(name) = nick.as_str() {
                 self.nicknames.insert(id.clone(), name.to_owned());
@@ -33,7 +49,7 @@ impl State {
             if data["type"] == 3 {
                 return self.user_badge(true, None);
             }
-            if data["type"] == 1 && old == Some(3) {
+            if old == Some(3) {
                 return self.user_badge(false, None);
             }
         }
@@ -48,6 +64,7 @@ impl State {
             return Vec::new();
         }
         let old = self.relationships.remove(&id);
+        self.relationship_details.remove(&id);
         self.nicknames.remove(&id);
         self.blocked.remove(&id);
         self.ignored.remove(&id);

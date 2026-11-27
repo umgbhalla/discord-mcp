@@ -64,6 +64,12 @@ impl State {
         }
         let (mentions_only, subscribed) = self.unread_policy(id, channel);
         let mut metadata = channel.metadata.clone();
+        if channel.guild_id.is_none()
+            && let [recipient] = channel.recipients.as_slice()
+            && let Some(relationship) = self.relationship_details.get(recipient)
+        {
+            metadata["relationship"] = relationship.clone();
+        }
         if let Some(settings) = self.settings.get(channel.guild_id.as_deref().unwrap_or("")) {
             settings.annotate(id, channel.parent_id.as_deref(), &mut metadata);
         }

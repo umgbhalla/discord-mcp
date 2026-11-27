@@ -35,21 +35,18 @@ impl State {
 
     pub(super) fn on_settings_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild_id = data["guild_id"].string();
-        let mut merged = data.clone();
-        if let Some(old) = self.settings.get(&guild_id) {
+        let settings = if let Some(old) = self.settings.get(&guild_id) {
             if let (Some(version), Some(previous)) =
                 (data["version"].as_u64(), old.raw["version"].as_u64())
                 && version < previous
             {
                 return Vec::new();
             }
-            merged = old.raw.clone();
-            if let (Some(dst), Some(src)) = (merged.as_object_mut(), data.as_object()) {
-                dst.extend(src.clone());
-            }
-        }
-        self.settings
-            .insert(guild_id.clone(), Settings::from_json(&merged));
+            old.patched(data)
+        } else {
+            Settings::default().patched(data)
+        };
+        self.settings.insert(guild_id.clone(), settings);
         self.guild_scopes(&guild_id, now)
     }
 

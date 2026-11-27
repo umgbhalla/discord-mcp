@@ -356,3 +356,54 @@ fn forum_overrides_and_partial_thread_members_update_only_supplied_fields() {
     );
     assert_eq!(scope_of(&ops, 102).unwrap().metadata["member_count"], 3);
 }
+
+#[test]
+fn relationship_and_keyed_settings_updates_preserve_unmentioned_data() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "RELATIONSHIP_ADD",
+        &json!({"id":"2","type":3,"since":"yesterday","stranger_request":true}),
+        NOW,
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["stranger_request"],
+        true
+    );
+    let ops = state.apply(
+        "RELATIONSHIP_UPDATE",
+        &json!({"id":"2","is_spam_request":true}),
+        NOW,
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["since"],
+        "yesterday"
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["is_spam_request"],
+        true
+    );
+    let ops = state.apply("RELATIONSHIP_ADD", &json!({"id":"2","type":1}), NOW);
+    assert!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]
+            .get("stranger_request")
+            .is_none()
+    );
+    state.apply("USER_GUILD_SETTINGS_UPDATE",&json!({"guild_id":"10","mobile_push":false,"channel_overrides":[{"channel_id":"100","muted":true},{"channel_id":"101","muted":true}]}),NOW);
+    state.apply(
+        "USER_GUILD_SETTINGS_UPDATE",
+        &json!({"guild_id":"10","channel_overrides":{"100":{"collapsed":true},"101":null}}),
+        NOW,
+    );
+    let scope = state.scope("100", NOW).unwrap();
+    assert!(scope.muted);
+    assert_eq!(
+        scope.metadata["notification_settings"]["channel_override"]["collapsed"],
+        true
+    );
+    assert_eq!(
+        scope.metadata["notification_settings"]["mobile_push"],
+        false
+    );
+    assert!(!state.scope("101", NOW).unwrap().muted);
+}
