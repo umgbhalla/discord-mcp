@@ -47,7 +47,7 @@ impl<B: Backend> Store<B> {
     pub fn new(backend: B, account_id: u64) -> Result<Self> {
         let store = Self {
             backend,
-            requests: Default::default(),
+            requests: super::requests::Requests::default(),
             writer: None,
             #[cfg(test)]
             fail_after_ops: std::sync::atomic::AtomicUsize::new(usize::MAX),

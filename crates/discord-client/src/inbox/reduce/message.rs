@@ -13,13 +13,22 @@ impl State {
         let Some(channel) = self.channels.get_mut(id) else {
             return Vec::new();
         };
-        channel.last_message_id = channel
-            .last_message_id
-            .max(data["last_message_id"].snowflake());
+        let reported = data["last_message_id"].snowflake();
+        let unseen = reported > channel.last_message_id;
+        channel.last_message_id = channel.last_message_id.max(reported);
         if let Some(value) = data.get("last_pin_timestamp") {
             channel.pin = value.as_str().and_then(crate::inbox::timestamp::micros);
         }
-        self.scope(id, now).map(Op::Scope).into_iter().collect()
+        let mut ops: Vec<_> = self.scope(id, now).map(Op::Scope).into_iter().collect();
+        if unseen
+            && let Some(read) = self.read_states.get_mut(id)
+            && read.last_acked_id.is_none_or(|ack| reported > ack)
+            && read.mention_count.take().is_some()
+        {
+            // The head alone does not tell whether any new message pinged us.
+            ops.push(read.op(id));
+        }
+        ops
     }
 
     pub(super) fn on_passive_update(&mut self, data: &Value, now: u64) -> Vec<Op> {

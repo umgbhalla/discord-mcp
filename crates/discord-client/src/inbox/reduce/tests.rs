@@ -291,3 +291,23 @@ fn notification_overrides_and_low_importance_mentions() {
     let row = &state.unread(false, NOW)[0];
     assert_eq!((row.mentions, row.flags), (Some(1), Some(4)));
 }
+
+#[test]
+fn a_passive_head_without_bodies_invalidates_the_known_count() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "PASSIVE_UPDATE_V2",
+        &json!({"guild_id":"10","updated_channels":[{"id":"100","last_message_id":"600"}]}),
+        NOW,
+    );
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        Op::ReadState {
+            channel_id: 100,
+            mention_count: None,
+            ..
+        }
+    )));
+    assert_eq!(state.unread(true, NOW)[0].mentions, None);
+}
