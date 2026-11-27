@@ -229,6 +229,15 @@ struct ChannelInfo {
     member: Value,
 }
 
+impl ChannelInfo {
+    fn is_spam(&self) -> bool {
+        self.spam
+            || self.metadata["flags"]
+                .as_u64()
+                .is_some_and(|flags| flags & (1 << 5) != 0)
+    }
+}
+
 #[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct ReadState {
     last_acked_id: Option<u64>, // N1-N20

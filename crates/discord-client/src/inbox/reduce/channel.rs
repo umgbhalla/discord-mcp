@@ -99,10 +99,12 @@ impl State {
                 .and_then(|g| self.guild_names.get(g).cloned()),
             parent_id: channel.parent_id.as_deref().and_then(|p| p.parse().ok()),
             kind: if channel.guild_id.is_none() {
-                if channel.spam {
+                if channel.is_spam() {
                     "spam_request"
                 } else if channel.message_request {
                     "message_request"
+                } else if channel.kind == 18 {
+                    "ephemeral_dm"
                 } else if channel.kind == 3 {
                     "group_dm"
                 } else {
@@ -125,7 +127,7 @@ impl State {
             mentions_only,
             inbox_visible: subscribed
                 && !channel.message_request
-                && !channel.spam
+                && !channel.is_spam()
                 && (!is_thread(channel.kind) || (channel.joined && !channel.archived)),
         })
     }

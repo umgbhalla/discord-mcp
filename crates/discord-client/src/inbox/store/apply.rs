@@ -55,6 +55,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             purge(db, *channel_id)?;
             db.query(
                 "UPDATE scope SET visible = 0, history = 0, can_send = 0, session = ?2,
+                   name='', guild_name=NULL, metadata=NULL, pin=NULL, last_message_id='00000000000000000000',
                    acl_generation = acl_generation + 1, acl_revision=?3, revision = ?3 WHERE channel_id = ?1",
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
@@ -196,10 +197,13 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                  WHERE channel_id = ?1",
                 &[channel.clone(), message.clone(), rev.clone()],
             )?;
-            upsert_fetched(db, *channel_id, *message_id, body, revision, revision)?;
+            // A replayed CREATE may fill absent fields but never replaces a subsequent edit.
+            upsert_fetched(db, *channel_id, *message_id, body, 0, revision)?;
             if *mentions_me {
                 db.query(
-                    "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
+                    "INSERT OR IGNORE INTO mention (channel_id, message_id, revision)
+                     SELECT ?1,?2,?3 WHERE NOT EXISTS(SELECT 1 FROM dismissed_mention WHERE message_id=?2)
+                     AND EXISTS(SELECT 1 FROM message WHERE channel_id=?1 AND message_id=?2 AND NOT deleted)",
                     &[channel.clone(), message.clone(), rev],
                 )?;
             }

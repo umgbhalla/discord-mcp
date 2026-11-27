@@ -154,7 +154,9 @@ impl State {
         let name = if is_role {
             format!("@{}", self.role_names.get(id)?)
         } else {
-            self.channels.get(id)?.name.clone()
+            let channel = self.channels.get(id)?;
+            self.access(channel).filter(|grants| grants.view)?;
+            channel.name.clone()
         };
         let tag_len = text.len() - rest.len() + id.len() + 1;
         Some((name, tag_len))

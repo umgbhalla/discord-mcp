@@ -376,7 +376,8 @@ pub(super) fn upsert_scope(
     };
     let changed =
         scope.access.is_some() && before.is_some_and(|b| b != (access.view, access.history));
-    if scope.access.is_some_and(|g| !g.view || !g.history) {
+    let denied = scope.access.is_some_and(|g| !g.view || !g.history);
+    if denied {
         purge(db, channel_id)?;
     }
     db.query(
@@ -385,25 +386,26 @@ pub(super) fn upsert_scope(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13,?16,?17,?18,?19)
          ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id,
            guild_name = excluded.guild_name, parent_id = excluded.parent_id, kind = excluded.kind,
-           name = excluded.name, last_message_id = max(scope.last_message_id, excluded.last_message_id),
+           name = excluded.name, last_message_id = CASE WHEN excluded.visible AND excluded.history AND scope.session = excluded.session
+               THEN max(scope.last_message_id, excluded.last_message_id) ELSE excluded.last_message_id END,
            visible = excluded.visible, history = excluded.history, can_send = excluded.can_send,
            metadata=excluded.metadata, mentions_only=excluded.mentions_only,pin=excluded.pin, mute_until=excluded.mute_until, inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
            acl_revision=CASE WHEN ?14 OR scope.session!=excluded.session THEN excluded.revision ELSE scope.acl_revision END, acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
         &[
             key(channel_id),
             opt_key(scope.guild_id),
-            scope.guild_name.clone().into(),
+            scope.guild_name.as_deref().filter(|_| !denied).into(),
             opt_key(scope.parent_id),
             scope.kind.into(),
-            scope.name.clone().into(),
-            key(scope.last_message_id),
+            if denied { "" } else { scope.name.as_str() }.into(),
+            key(if denied { 0 } else { scope.last_message_id }),
             access.view.into(),
             access.history.into(),
             access.send.into(),
             scope.muted.into(),
             Arg::Int(stated_in),
             Arg::Int(revision),
-            changed.into(), scope.inbox_visible.into(),opt_key(scope.mute_until),scope.pin.into(),scope.mentions_only.into(),(!scope.metadata.is_null()).then(||scope.metadata.to_string()).into(),
+            changed.into(), scope.inbox_visible.into(),opt_key(scope.mute_until),scope.pin.filter(|_|!denied).into(),scope.mentions_only.into(),(!denied && !scope.metadata.is_null()).then(||scope.metadata.to_string()).into(),
         ],
     )?;
     Ok(())

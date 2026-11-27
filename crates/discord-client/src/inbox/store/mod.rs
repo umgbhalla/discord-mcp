@@ -82,7 +82,7 @@ impl<B: Backend> Store<B> {
     fn owns_writer(&self, db: &mut dyn Db) -> Result<bool> {
         match self.writer {
             Some(writer) => Ok(writer == checkpoint::meta(db, "writer")?),
-            None => Ok(true),
+            None => Ok(checkpoint::meta(db, "writer")? == 0),
         }
     }
 
@@ -108,12 +108,29 @@ impl<B: Backend> Store<B> {
             VALUES(1,?1,?2,?3,CAST(unixepoch('subsec')*1000 AS INTEGER))";
         self.tx(|db| {
             anyhow::ensure!(self.owns_writer(db)?, "inbox writer was replaced");
-            let baseline = matches!(ops.first(), Some(Op::Baseline { .. }));
+            let baseline = if let Some(Op::Baseline { account_id }) = ops.first() {
+                let owner = db.query("SELECT account_id FROM owner", &[])?;
+                anyhow::ensure!(
+                    account_id.parse::<u64>().ok() == owner.first().and_then(|r| r[0].opt_id()),
+                    "READY belongs to another account"
+                );
+                true
+            } else {
+                false
+            };
             if !baseline && session != checkpoint::meta(db, "session")? {
                 bail!("inbox session was replaced");
             }
             if let Some(seq) = seq {
                 if let Some(candidate) = gateway {
+                    if let Some(writer) = self.writer {
+                        anyhow::ensure!(
+                            u64::try_from(writer)? == candidate.writer_generation()
+                                && u64::try_from(checkpoint::meta(db, "credential")?)?
+                                    == candidate.credential_generation(),
+                            "gateway checkpoint generation mismatch"
+                        );
+                    }
                     anyhow::ensure!(
                         candidate.sequence() == seq,
                         "gateway checkpoint sequence mismatch"

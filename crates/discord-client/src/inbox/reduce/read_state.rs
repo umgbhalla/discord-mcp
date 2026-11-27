@@ -52,7 +52,10 @@ impl State {
 
     pub(super) fn on_ack(&mut self, data: &Value) -> Vec<Op> {
         let channel_id = data["channel_id"].string();
-        if data["ack_type"].as_u64().unwrap_or(0) != 0 || self.channel_denied(&channel_id) {
+        if data["ack_type"].as_u64().unwrap_or(0) != 0
+            || !self.channels.contains_key(&channel_id)
+            || self.channel_denied(&channel_id)
+        {
             return Vec::new();
         }
         let Some(id) = data["message_id"].as_str().and_then(|s| s.parse().ok()) else {
@@ -85,7 +88,10 @@ impl State {
         else {
             return Vec::new();
         };
-        if self.channel_denied(id) || !self.accept_read_version(data) {
+        if !self.channels.contains_key(id)
+            || self.channel_denied(id)
+            || !self.accept_read_version(data)
+        {
             return Vec::new();
         }
         let read = self.read_states.entry(id.to_owned()).or_default();
@@ -110,8 +116,7 @@ impl State {
     }
 
     /// Channels with messages after the last acknowledged one, those with
-    /// mentions first, then most recent. Muted ones only if `include_muted`
-    /// or they mention the user.
+    /// newest activity first. Include muted channels on request or for a mention.
     pub fn unread(&self, include_muted: bool, now: u64) -> Vec<Unread> {
         let mut unread: Vec<(u64, Unread)> = self // N110-N121: unread projection.
             .channels

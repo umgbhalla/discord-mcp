@@ -52,7 +52,7 @@ impl State {
         seen.importance = if seen.author == self.my_id
             || self.blocked.contains(&seen.author)
             || self.ignored.contains(&seen.author)
-            || c.spam
+            || c.is_spam()
             || c.message_request
         {
             Importance::None
