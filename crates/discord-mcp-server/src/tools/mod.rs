@@ -49,14 +49,17 @@ impl DiscordServer {
             route.attr =
                 serde_json::from_value::<Tool>(tool.definition()).expect("valid tool contract");
             let call = route.call.clone();
-            route.call = Arc::new(move |context| {
-                let args = serde_json::Value::Object(context.arguments.clone().unwrap_or_default());
-                if let Err(error) = tool.validate(&args) {
-                    return Box::pin(std::future::ready(Ok(CallToolResult::error(vec![
-                        ContentBlock::text(error),
-                    ])
-                    .into())));
-                }
+            route.call = Arc::new(move |mut context| {
+                let args = serde_json::Value::Object(context.arguments.take().unwrap_or_default());
+                context.arguments = match tool.prepare(args) {
+                    Ok(arguments) => Some(arguments),
+                    Err(error) => {
+                        return Box::pin(std::future::ready(Ok(CallToolResult::error(vec![
+                            ContentBlock::text(contract::error_text(&error)),
+                        ])
+                        .into())));
+                    }
+                };
                 call(context)
             });
             if !tool.native(inbox.reads, inbox.reply) {

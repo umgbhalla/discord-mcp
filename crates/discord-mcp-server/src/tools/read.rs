@@ -192,7 +192,7 @@ impl DiscordServer {
         let mut page = PinPage::from_items(
             pins.items
                 .into_iter()
-                .map(|pin| (pin.message.model, pin.pinned_at))
+                .map(|pin| (pin.message.raw, pin.pinned_at))
                 .collect(),
             pins.has_more,
             p.before.as_deref(),

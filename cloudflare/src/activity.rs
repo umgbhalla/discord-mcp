@@ -37,7 +37,7 @@ pub struct Event {
 
 impl Event {
     /// Derive observations from an accepted dispatch. The caller supplies
-    /// the mention decision from the account reducer, including role/mute rules.
+    /// whether this dispatch newly added a mention under the account's rules.
     pub fn from_dispatch(
         stream: &str,
         sequence: u64,
@@ -46,15 +46,34 @@ impl Event {
         data: &Value,
         mention: bool,
     ) -> Vec<Self> {
+        let Some(channel) = snowflake(&data["channel_id"]) else {
+            return Vec::new();
+        };
+        if name == "MESSAGE_DELETE_BULK" {
+            return data["ids"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(snowflake)
+                .map(|message| {
+                    Self::new(
+                        stream,
+                        sequence,
+                        received_at_ms,
+                        Kind::MessageDeleted,
+                        Some((channel, message)),
+                        true,
+                    )
+                })
+                .collect();
+        }
         let kind = match name {
             "MESSAGE_CREATE" => Kind::MessageCreated,
             "MESSAGE_UPDATE" => Kind::MessageUpdated,
             "MESSAGE_DELETE" => Kind::MessageDeleted,
             _ => return Vec::new(),
         };
-        let channel = snowflake(&data["channel_id"]);
-        let message = snowflake(&data["id"]);
-        let (Some(channel), Some(message)) = (channel, message) else {
+        let Some(message) = snowflake(&data["id"]) else {
             return Vec::new();
         };
         let mut events = vec![Self::new(
@@ -62,17 +81,17 @@ impl Event {
             sequence,
             received_at_ms,
             kind,
-            Some(channel),
-            Some(message),
+            Some((channel, message)),
+            false,
         )];
-        if mention && kind == Kind::MessageCreated {
+        if mention && matches!(kind, Kind::MessageCreated | Kind::MessageUpdated) {
             events.push(Self::new(
                 stream,
                 sequence,
                 received_at_ms,
                 Kind::MentionObserved,
-                Some(channel),
-                Some(message),
+                Some((channel, message)),
+                false,
             ));
         }
         events
@@ -87,7 +106,7 @@ impl Event {
             observed_at_ms,
             Kind::ObservationGap,
             None,
-            None,
+            false,
         )
     }
 
@@ -96,8 +115,8 @@ impl Event {
         sequence: u64,
         observed_at_ms: i64,
         kind: Kind,
-        channel_id: Option<u64>,
-        message_id: Option<u64>,
+        scope: Option<(u64, u64)>,
+        bulk: bool,
     ) -> Self {
         let mut digest = Sha256::new();
         digest.update(b"discord-mcp/activity/v1\0");
@@ -110,12 +129,17 @@ impl Event {
             Kind::ObservationGap => 4,
         }]);
         digest.update(stream.as_bytes());
+        if let Some((channel, message)) = scope.filter(|_| bulk) {
+            digest.update(b"\0bulk\0");
+            digest.update(channel.to_be_bytes());
+            digest.update(message.to_be_bytes());
+        }
         Self {
             event_id: format!("{:x}", digest.finalize()),
             kind,
             observed_at_ms,
-            channel_id: channel_id.map(|id| id.to_string()),
-            message_id: message_id.map(|id| id.to_string()),
+            channel_id: scope.map(|(channel, _)| channel.to_string()),
+            message_id: scope.map(|(_, message)| message.to_string()),
         }
     }
 }
@@ -294,5 +318,26 @@ mod tests {
             Event::gap("account-session", 12, 25).event_id
         );
         assert!(!serde_json::to_string(&first).unwrap().contains("content"));
+    }
+
+    #[test]
+    fn bulk_activity_keeps_a_stable_id_for_each_message() {
+        let dispatch = |ids| {
+            Event::from_dispatch(
+                "session",
+                13,
+                30,
+                "MESSAGE_DELETE_BULK",
+                &json!({"channel_id":"40","ids":ids}),
+                false,
+            )
+        };
+        let original = dispatch(["50", "51"]);
+        let replayed = dispatch(["51", "50"]);
+        assert_ne!(original[0].event_id, original[1].event_id);
+        assert_eq!(original[0].event_id, replayed[1].event_id);
+        assert_eq!(original[1].event_id, replayed[0].event_id);
+        assert_eq!(original[0].kind, Kind::MessageDeleted);
+        assert_eq!(original[0].channel_id.as_deref(), Some("40"));
     }
 }

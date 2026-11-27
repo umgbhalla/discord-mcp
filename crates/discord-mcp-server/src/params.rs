@@ -788,9 +788,9 @@ pub struct PinPage {
 
 impl PinPage {
     /// # Errors
-    /// Returns an error if Discord claims another page but omits or repeats the cursor.
+    /// Returns an error if a pin item is invalid or Discord omits or repeats the cursor.
     pub fn from_items(
-        pins: Vec<(discord::Message, String)>,
+        pins: Vec<(Value, String)>,
         has_more: bool,
         before: Option<&str>,
     ) -> Result<Self, String> {
@@ -806,12 +806,14 @@ impl PinPage {
         let mut pinned_at = std::collections::BTreeMap::new();
         let messages = pins
             .into_iter()
-            .map(|(mut message, timestamp)| {
-                message.pinned_at = Some(timestamp.clone());
+            .map(|(raw, timestamp)| {
+                let pin = json!({"message":raw,"pinned_at":timestamp});
+                let message =
+                    discord::Message::from_pin(&pin).ok_or("Discord omitted a pinned message")?;
                 pinned_at.insert(message.id.clone(), timestamp);
-                message
+                Ok(message)
             })
-            .collect();
+            .collect::<Result<Vec<_>, &str>>()?;
         Ok(Self {
             messages,
             pinned_at,
@@ -1004,18 +1006,16 @@ mod tests {
         let pins = || {
             [("8", first), ("7", last)]
                 .into_iter()
-                .map(|(id, time)| {
-                    (
-                        discord::Message::from(&json!({"channel_id":"42","id":id})),
-                        time.to_owned(),
-                    )
-                })
+                .map(|(id, time)| (json!({"channel_id":"42","id":id}), time.to_owned()))
                 .collect()
         };
         let page = PinPage::from_items(pins(), true, None).unwrap();
         assert_eq!(page.next_cursor.as_deref(), Some(last));
         assert_eq!(page.pinned_at["8"], first);
-        assert_eq!(page.messages[1].pinned_at.as_deref(), Some(last));
+        assert_eq!(
+            serde_json::to_value(&page.messages[1]).unwrap()["pinned_at"],
+            last
+        );
         assert!(PinPage::from_items(pins(), true, Some(last)).is_err());
         assert!(PinPage::from_items(Vec::new(), true, None).is_err());
         assert!(

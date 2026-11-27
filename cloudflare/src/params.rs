@@ -211,18 +211,18 @@ impl ReadClient<'_> {
 
     async fn pins(&self, args: &PinsParams) -> Result<Value> {
         let path = format!("/channels/{}/messages/pins", args.channel_id);
-        let result = self.get(&path, &args.query()).await?;
+        let mut result = self.get(&path, &args.query()).await?;
         let has_more = result["has_more"]
             .as_bool()
             .ok_or("Discord returned an invalid pins page")?;
-        let pins = array(&result["items"])?
-            .iter()
-            .map(|pin| {
+        let pins = into_array(result["items"].take())?
+            .into_iter()
+            .map(|mut pin| {
                 let time = pin["pinned_at"]
                     .as_str()
-                    .ok_or("Discord omitted a pin timestamp")?;
-                let message = Message::from_pin(pin).ok_or("Discord omitted a pinned message")?;
-                Ok((message, time.to_owned()))
+                    .ok_or("Discord omitted a pin timestamp")?
+                    .to_owned();
+                Ok((pin["message"].take(), time))
             })
             .collect::<std::result::Result<Vec<_>, &str>>()?;
         serialize(PinPage::from_items(pins, has_more, args.before.as_deref())?)

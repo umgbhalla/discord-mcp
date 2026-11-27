@@ -18,24 +18,22 @@ where
         Some(object) => object,
         None => return Some(error_response(Value::Null, -32600, "Invalid Request")),
     };
-    let id = object.get("id").cloned();
-    let is_notification = id.is_none();
-    let response_id = id.clone().unwrap_or(Value::Null);
+    let id = object.get("id");
+    let response_id = id.filter(|id| valid_id(id)).cloned().unwrap_or(Value::Null);
 
-    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return (!is_notification).then(|| error_response(response_id, -32600, "Invalid Request"));
+    if object.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
+        || id.is_some_and(|id| !valid_id(id))
+    {
+        return Some(error_response(response_id, -32600, "Invalid Request"));
     }
 
     let method = match object.get("method").and_then(Value::as_str) {
         Some(method) => method,
         None => {
-            return (!is_notification)
-                .then(|| error_response(response_id, -32600, "Invalid Request"));
+            return Some(error_response(response_id, -32600, "Invalid Request"));
         }
     };
-    if is_notification {
-        return None;
-    }
+    id?;
     let params = object.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
@@ -73,7 +71,11 @@ fn legacy_version(params: &Value) -> &'static str {
     contract::LEGACY_VERSIONS
         .into_iter()
         .find(|version| params["protocolVersion"] == *version)
-        .unwrap_or(contract::LEGACY_VERSIONS[1])
+        .unwrap_or(contract::LATEST_LEGACY_VERSION)
+}
+
+pub(super) fn valid_id(id: &Value) -> bool {
+    id.is_string() || id.is_i64() || id.is_u64()
 }
 
 /// Every tool this deployment lists, for either protocol era.
@@ -91,8 +93,8 @@ where
     let tool = contract::tool(name)
         .filter(|tool| tool.hosted(inbox))
         .ok_or_else(|| format!("Unknown read tool: {name}"))?;
-    tool.validate(&args)?;
-    read(tool.name.to_owned(), args).await
+    let args = tool.prepare(args)?;
+    read(tool.name.to_owned(), Value::Object(args)).await
 }
 
 fn tool_call_response(id: Value, result: Result<Value, String>) -> Value {
@@ -108,7 +110,7 @@ pub fn tool_result(result: Result<Value, String>) -> Value {
             "isError":false
         }),
         Err(error) => json!({
-            "content":[{"type":"text","text":json!({"error":error}).to_string()}],
+            "content":[{"type":"text","text":contract::error_text(&error)}],
             "isError":true
         }),
     }
