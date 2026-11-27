@@ -135,6 +135,10 @@ replies and forwards are made readable (`@name`, `#channel`, a preview of the re
 
 ## Development
 
+The [build plan](docs/target/BUILD.md) maps the recorded Discord feature gaps
+to implementation and release checks. The [runtime design](docs/target/RUNTIME.md)
+defines hosted storage, sync, latency, and networking.
+
 The root package builds and installs the `discord-mcp` executable. The
 `discord-client` library owns Discord requests, credentials, and gateway state.
 `discord-mcp-server` owns the tool router, parameters, and response schemas.

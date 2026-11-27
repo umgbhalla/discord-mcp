@@ -6,6 +6,9 @@ mentions, threads, unread state and user lookup results for one configured
 Discord account. Use the tool parameters from `tools/list` for pagination and
 filters. For an individual message, use `discord_get_message` with its channel and message IDs to retrieve the full Discord message object. Results reflect the access Discord grants the configured credential.
 
+This README describes the current Worker. The [target runtime design](../docs/target/RUNTIME.md)
+covers the next storage, sync, latency, and networking changes.
+
 ## Build locally
 
 From this directory:

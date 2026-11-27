@@ -10,6 +10,10 @@ acceptance surface: the endpoints and gateway ops the official client used in a
 driven session. If every requirement in these registers were met, the server
 would expose the same surface with the same semantics as that client.
 
+The [build plan](../BUILD.md) assigns all requirement IDs to work packages and
+defines the evidence needed to close them. The [runtime design](../RUNTIME.md)
+defines the hosted and native storage and execution model.
+
 ## Registers
 
 | Register | Requirements | No recorded gap | Open | Status |
@@ -71,3 +75,4 @@ specification a change would be measured against.
 | Date | Event |
 |---|---|
 | 2026-11-27 | Registers generated from the audit; 1,350 rows, 0 verified closed, 11 already aligned. |
+| 2026-11-27 | Build plan, runtime design and Pantheon end-to-end target committed. Package 7 adds live verification. Orchestrated implementation lanes started for the module split, gateway lifecycle, capability verification, Cloudflare networking, Worker journeys, message data, REST reads, inbox and MCP runtime. |

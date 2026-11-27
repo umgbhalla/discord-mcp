@@ -5,6 +5,12 @@ endpoint, parameter, field, dispatch event and tool the official client uses is
 recorded here with its status in this repository, so the distance to full client
 parity is countable instead of argued about.
 
+Use the [build plan](BUILD.md) to decide what to implement and how to verify
+each batch. Use the [end-to-end target](E2E.md) for live verification on the Pantheon
+server. Use the [runtime design](RUNTIME.md) for the target Cloudflare,
+SQLite, and network architecture. The [requirements register](requirements/README.md)
+holds the row-level acceptance criteria and the open count.
+
 ## Target: 100% parity with the official client
 
 The requirement for this server is to expose everything the official Discord
@@ -154,7 +160,8 @@ These are listed so they are read as recorded absences, not gaps:
 
 ## Not verified live
 
-These features exist but have only been tested against fakes:
+These features exist but have only been tested against fakes. The
+[Pantheon end-to-end target](E2E.md) defines the live scenario that closes each one:
 
 | # | Item |
 |---|------|
