@@ -2,7 +2,7 @@
 //! Persist a checkpoint with the projection changes for the same dispatch.
 //! Restore it only after loading those projections and verifying their owner.
 
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -232,10 +232,16 @@ pub enum Recovery {
 
 /// Holds one credential's resume cursor and reconnect history across sockets.
 /// Start a new supervisor when the credential or the requested session changes.
-#[derive(Default)]
 pub struct GatewaySupervisor {
     session: GatewaySession,
     failures: u32,
+    max_backoff: NonZeroU32,
+}
+
+impl Default for GatewaySupervisor {
+    fn default() -> Self {
+        Self::from_session(GatewaySession::default())
+    }
 }
 
 impl GatewaySupervisor {
@@ -243,7 +249,14 @@ impl GatewaySupervisor {
         Self {
             session,
             failures: 0,
+            max_backoff: NonZeroU32::new(60).unwrap(),
         }
+    }
+
+    /// Upper bound for reconnect backoff. A server rate limit still gets
+    /// its full cooldown.
+    pub fn set_max_backoff_seconds(&mut self, seconds: NonZeroU32) {
+        self.max_backoff = seconds;
     }
 
     pub fn session(&mut self) -> &mut GatewaySession {
@@ -251,11 +264,11 @@ impl GatewaySupervisor {
     }
 
     pub fn disconnected(&mut self, end: ConnectionEnd, uptime: Duration, jitter: f64) -> Recovery {
-        let maximum = Duration::from_secs(60);
+        let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
         if uptime >= maximum {
             self.failures = 0;
         }
-        let backoff = reconnect_delay(self.failures, jitter);
+        let backoff = capped_delay(self.failures, jitter, maximum);
         let delay = match end {
             ConnectionEnd::Closed(code) => match close_action(code) {
                 CloseAction::Resume => backoff,
@@ -263,7 +276,7 @@ impl GatewaySupervisor {
                     self.session = GatewaySession::default();
                     backoff
                 }
-                CloseAction::Throttle => maximum,
+                CloseAction::Throttle => maximum.max(Duration::from_secs(60)),
                 CloseAction::RejectCredential => {
                     self.session = GatewaySession::default();
                     return Recovery::RejectCredential;
@@ -338,9 +351,12 @@ impl Heartbeats {
 }
 
 pub fn reconnect_delay(failures: u32, jitter: f64) -> Duration {
-    let base = Duration::from_secs(1 << failures.min(6));
-    base.mul_f64(0.5 + jitter.clamp(0.0, 1.0))
-        .min(Duration::from_secs(60))
+    capped_delay(failures, jitter, Duration::from_secs(60))
+}
+
+fn capped_delay(failures: u32, jitter: f64, maximum: Duration) -> Duration {
+    let base = Duration::from_secs(1 << failures.min(33));
+    base.mul_f64(0.5 + jitter.clamp(0.0, 1.0)).min(maximum)
 }
 
 #[cfg(test)]

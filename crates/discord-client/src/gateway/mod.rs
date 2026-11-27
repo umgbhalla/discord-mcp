@@ -46,7 +46,21 @@ use crate::{
 /// Capability flags the web client identifies with (as yapfast and
 /// mautrix-discord use them).
 const CAPABILITIES: u64 = 1_734_653;
-const READY_TIMEOUT: Duration = Duration::from_secs(20);
+fn configured_seconds(name: &str, default: u32) -> Result<std::num::NonZeroU32> {
+    match std::env::var(name) {
+        Ok(value) => value
+            .parse()
+            .with_context(|| format!("{name} must be a positive number of seconds")),
+        Err(std::env::VarError::NotPresent) => Ok(std::num::NonZeroU32::new(default).unwrap()),
+        Err(error) => Err(error).with_context(|| format!("invalid {name}")),
+    }
+}
+
+fn ready_timeout() -> Result<Duration> {
+    Ok(Duration::from_secs(u64::from(
+        configured_seconds("DISCORD_MCP_GATEWAY_TIMEOUT_SECS", 20)?.get(),
+    )))
+}
 
 mod op {
     pub const DISPATCH: u64 = 0;
@@ -151,12 +165,12 @@ impl Gateway {
     }
 
     pub async fn unread(&self, include_muted: bool) -> Result<Vec<Unread>> {
-        self.live.wait_ready(READY_TIMEOUT).await?;
+        self.live.wait_ready(ready_timeout()?).await?;
         Ok(self.live.unread(include_muted))
     }
 
     pub async fn find_users(&self, query: &str, guild_id: Option<&str>) -> Result<Vec<FoundUser>> {
-        self.live.wait_ready(READY_TIMEOUT).await?;
+        self.live.wait_ready(ready_timeout()?).await?;
         let mut users = self.live.find_known_users(query);
         if let Some(guild_id) = guild_id {
             for member in self.live.query_members(guild_id, query).await? {
@@ -173,7 +187,16 @@ impl Gateway {
         if !texts.iter().any(|t| t.contains("<@&") || t.contains("<#")) {
             return;
         }
-        if !self.live.is_ready() && self.live.wait_ready(Duration::from_secs(5)).await.is_err() {
+        let Ok(seconds) = configured_seconds("DISCORD_MCP_MENTION_WAIT_SECS", 5) else {
+            return;
+        };
+        if !self.live.is_ready()
+            && self
+                .live
+                .wait_ready(Duration::from_secs(u64::from(seconds.get())))
+                .await
+                .is_err()
+        {
             return;
         }
         for text in texts {
@@ -187,6 +210,13 @@ impl Gateway {
         credentials: Arc<Credentials>,
         mut wants: Wants,
     ) {
+        let maximum = match configured_seconds("DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS", 60) {
+            Ok(value) => value,
+            Err(e) => {
+                self.live.fail(e.to_string());
+                return;
+            }
+        };
         let mut supervisor = GatewaySupervisor::default();
         let mut previous = None;
         let mut blocked = false;
@@ -202,6 +232,7 @@ impl Gateway {
             if previous != Some((generation, epoch)) {
                 previous = Some((generation, epoch));
                 supervisor = GatewaySupervisor::default();
+                supervisor.set_max_backoff_seconds(maximum);
                 writer = None;
                 blocked = false;
                 self.live.reset();
@@ -280,7 +311,7 @@ impl crate::Discord {
     ) -> Result<Vec<Value>> {
         let (generation, _) = self.credentials.snapshot();
         self.connect_gateway()?;
-        self.gateway.live.wait_ready(READY_TIMEOUT).await?;
+        self.gateway.live.wait_ready(ready_timeout()?).await?;
         let chunks = self
             .gateway
             .live
@@ -319,6 +350,10 @@ async fn connect(
     wants: &mut Wants,
     key: (u64, u64),
 ) -> Result<End> {
+    let timeout = match ready_timeout() {
+        Ok(value) => value,
+        Err(e) => return Ok(End::Halt(e.to_string())),
+    };
     let compression = match CompressionMode::configured() {
         Ok(mode) => mode,
         Err(e) => return Ok(End::Halt(e.to_string())),
@@ -335,7 +370,7 @@ async fn connect(
     let ws = tokio::select! {
         biased;
         () = wants.stopped(credentials, key) => return Ok(End::Stopped),
-        result = tokio::time::timeout(READY_TIMEOUT, open) => result.context("Gateway connection timed out")??,
+        result = tokio::time::timeout(timeout, open) => result.context("Gateway connection timed out")??,
     };
     let mut connection = Connection {
         ws,
@@ -347,12 +382,13 @@ async fn connect(
         inbox,
         token: token.to_owned(),
         generation: key.0,
+        timeout,
         sent: VecDeque::new(),
     };
     let interval = tokio::select! {
         biased;
         () = wants.stopped(credentials, key) => return Ok(connection.stop(1000).await),
-        result = tokio::time::timeout(READY_TIMEOUT, connection.hello()) => result.context("Gateway HELLO timed out")??,
+        result = tokio::time::timeout(timeout, connection.hello()) => result.context("Gateway HELLO timed out")??,
     };
     if session.resume_origin().is_none() {
         live.reset();
@@ -360,7 +396,7 @@ async fn connect(
     tokio::select! {
         biased;
         () = wants.stopped(credentials, key) => return Ok(connection.stop(1000).await),
-        result = tokio::time::timeout(READY_TIMEOUT, connection.identify_or_resume(session)) =>
+        result = tokio::time::timeout(timeout, connection.identify_or_resume(session)) =>
             result.context("Gateway handshake timed out")??,
     }
     connection.run(session, writer, wants, interval, key).await
@@ -393,6 +429,7 @@ struct Connection<'a, S> {
     inbox: &'a Inbox,
     token: String,
     generation: u64,
+    timeout: Duration,
     sent: VecDeque<Instant>,
 }
 
@@ -450,7 +487,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
             Heartbeats::new(interval, jitter()).context("invalid heartbeat interval")?;
         let mut identify_at = None;
         let mut invalid = 0u32;
-        let mut handshake_deadline = Instant::now() + READY_TIMEOUT;
+        let mut handshake_deadline = Instant::now() + self.timeout;
         loop {
             let (online, epoch) = *wants.online.borrow_and_update();
             wants.token.borrow_and_update();
@@ -475,7 +512,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 () = tokio::time::sleep_until(identify_at.unwrap_or(handshake_deadline)), if identify_at.is_some() => {
                     self.identify_or_resume(session).await?;
                     identify_at = None;
-                    handshake_deadline = Instant::now() + READY_TIMEOUT;
+                    handshake_deadline = Instant::now() + self.timeout;
                 }
                 () = tokio::time::sleep_until(handshake_deadline), if identify_at.is_none() && !self.live.is_ready() => {
                     self.close(4000).await;
@@ -528,7 +565,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             }
                             if self.live.is_ready() { invalid = 0; }
                             // Allow a long replay while contiguous dispatches keep arriving.
-                            handshake_deadline = Instant::now() + READY_TIMEOUT;
+                            handshake_deadline = Instant::now() + self.timeout;
                         }
                         _ => (),
                     }
@@ -651,7 +688,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
         tracing::debug!(target: "discord_mcp::gateway", "send op {op}");
         let payload = json!({ "op": op, "d": data });
         tokio::time::timeout(
-            READY_TIMEOUT,
+            self.timeout,
             self.ws.send(Message::text(payload.to_string())),
         )
         .await
@@ -737,6 +774,7 @@ mod tests {
             inbox: &inbox,
             token: "fixture".to_owned(),
             generation: 0,
+            timeout: Duration::from_secs(20),
             sent: VecDeque::new(),
         };
         let mut session = GatewaySession::default();
