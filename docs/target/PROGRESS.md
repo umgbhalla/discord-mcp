@@ -41,21 +41,103 @@ activity and webhooks, and is proven against Discord on Pantheon.
 | 04 Unread and notification state | 118 / 153 |
 | 05 Tools (T) and auth/platform (A) | 82 / 188 |
 
+## Working rules
+
+- **Order is fixed:** Phase A (crate infrastructure) completes before Phase B
+  (runtime design for a hosted instance and a local headless instance), and
+  Phase B completes before Phase C (the hosted service, activation and proof).
+- **Single agent, end to end.** One builder works the phases in order. No
+  parallel lanes and no concurrent compiles: one `cargo` invocation at a time,
+  at low priority, reusing the warm workspace `target/`. Read-only research may
+  fan out; builds and edits do not.
+- This file is edited in place as work lands: tasks are added, merged,
+  condensed or dropped with a reason; finished detail is condensed into the log.
+
 ## Critical path
 
 ```text
-P1 first vertical slice (native)                           mostly done
- └─ P2 slice fast + resumable on native SQLite AND AccountInbox   ◀ ENTRY POINT (H0)
-     ├─ P3 breadth needed by the service (access, READY, store, reading)
-     ├─ P4 activity + webhook delivery (needs P2 checkpoint, jobs, alarm)
-     └─ P5 activate one isolated hosted account, measure, migrate + roll back
-         └─ P6 Pantheon live: V1–V4, then per family, native + hosted
-side tracks (not on the core path): writes (W), private networking (NET), breadth tail
+Phase A  crate infrastructure: discord-client as a host-agnostic engine        ◀ CURRENT
+          platform adapters (REST, Gateway socket, clock, SQLite, scheduling, secrets),
+          portable sync engine, one MCP contract, Worker duplication removed
+Phase B  runtime design: hosted instance (Worker + AccountInbox) and
+          local headless instance (native long-lived process), same engine
+Phase C  end goal: hosted service
+          C1 core (H0–H11) ─┬─ C2 service breadth (B1–B9)
+                            ├─ C3 activity + webhooks (X1–X4)
+                            └─ C4 activation + measurement (D1–D4)
+                                 └─ C5 Pantheon proof (E1–E5)
+side tracks: writes (W), private networking (NET), breadth tail
 ```
 
-## Entry point
+## Phase A: crate infrastructure
 
-**H0, the hosted slice baseline.** Run delivery order 2's exit checks against
+Goal: `discord-client` is a host-agnostic engine. A native headless process and
+the `AccountInbox` Durable Object both drive it through platform adapters, and
+the Worker no longer reimplements Discord logic.
+
+State at start (read-only recon, `main` 0c78932):
+
+| Concern | Portable seam | Native | Worker | Status |
+|---|---|---|---|---|
+| SQLite | `inbox/sql.rs` `Db`, `Backend` | `NativeDb` (WAL, exclusive lock) | `DoDb`/`DoTx` | present |
+| Sync engine (reducer, store, tracker, reads) | generic over `Backend` + `read::Host` | `Discord` implements `Host` | `Account` implements `Host` | present; lifecycle around it duplicated |
+| REST | only `read::Host::fetch` (one GET) | `transport/` + `api/rest/*`, native-gated | `cloudflare/src/discord.rs` reimplements 10 ops, query builders, search bound, 429 | partial, duplicated |
+| Gateway socket | private `GatewaySocket` (`gateway/mod.rs:475`); shared `protocol.rs` pieces | `Connection<S>` + supervisor | two loops (`inbox.rs:666-804`, `unread.rs:44-150`); Identify written 3 times | partial, duplicated |
+| Clock | `Host::now_ms` only | `SystemTime` | `Date::now` | partial |
+| Scheduling / wake | job deadlines only | `hub.rs` notify + sleep | DO alarm policy (window, recovery, re-arm) | absent as a seam |
+| Secrets | none | keyring, `DISCORD_TOKEN`, change observer | `env.secret`; rotation unseen on a live isolate | absent as a seam |
+| MCP contract | `contract.rs` (names, schemas, annotations, `prepare`) | rmcp handlers | hand-rolled `protocol.rs`/`modern.rs`; 12 read handlers written twice; outputs diverge | partial |
+
+Unwired: `activity.rs`, `webhook.rs` (no callers), `AccountReads` (bound, never
+addressed). Worker journeys 3/6 PASS on 2026-11-27 (restart, eviction, protocol fail).
+
+| ID | Task | Depends | Status | Exit check |
+|---|---|---|---|---|
+| A1 | Wasm compile gate for the portable half, plus `scripts/gate` (wasm, native, worker, boundaries; one step at a time; installs pinned boundary tools if missing) | — | done | `scripts/gate` PASS and `scripts/gate test` 152/152 on 2026-11-28 |
+| A2 | Move pure Discord helpers out of the `native` gate: search bound to `snowflake.rs`; message/mention/pin/search query builders and cursor validation to a portable `rest_query`; `identify_payload` + `CAPABILITIES` to `gateway/protocol.rs`; `retry_after` and REST error kinds portable | A1 | todo | `cargo test -p discord-client` + clippy + A1 |
+| A3 | Platform port traits in `discord-client/src/platform/`: `Http`, `GatewayConnector` + public `GatewaySocket`, `Clock`, `Scheduler`, `CredentialSource`; `read::Host` derived from them | A2 | todo | A1 + `cargo check -p discord-client` |
+| A4 | Native adapters: `Transport` → `Http`, wreq WebSocket → `GatewayConnector`, `Credentials` → `CredentialSource`, tokio → `Clock`/`Scheduler` | A3 | todo | `cargo test -p discord-client` |
+| A5 | REST surface generic over `Http` (reads first, leaving the native gate; writes through the same port, native-only) | A4 | todo | tests + REST fixtures (48) + A1 |
+| A6 | Portable Gateway session driver over `GatewaySocket + Clock` (HELLO, heartbeat, resume, close codes; one supervisor policy; runtime-neutral select) | A4 | todo | tests incl. FixtureSocket and replay; gateway fixtures (102) + A1 |
+| A7 | Portable wake policy: `next_wake(now)` from job deadline, recovery and active window; idempotent `on_wake`; tests for duplicate wake, missing alarm after eviction, idle stop | A3 | todo | new wake tests |
+| A8 | Credential lifecycle in the crate: digest checked per request or wake; change calls `claim_writer`, drops sessions; native observer on the same path | A3 | todo | new store test: rotation bumps generations, wipes checkpoint, rejects late page |
+| A9 | `Engine<P: Platform>` facade owning store, tracker, gateway driver, job runner, wake policy, credentials; `Discord` = `Engine<NativePlatform>` + native writes and login; `read::Host` implemented once | A5–A8 | todo | discord-client tests + `cargo check -p discord-mcp-server` + root check + A1 |
+| A10 | Worker adapters (`cloudflare/src/platform.rs`); `AccountInbox` drives `Engine`; delete the Worker gateway loops, REST tool layer, query builders and 429 string match; keep egress and resume-URL allowlists and `DoDb` | A9 | todo | `worker-build --release --locked`; journeys cold-start, restart, eviction PASS |
+| A11 | One tool dispatch for both surfaces: `ReadTools` generic over an engine-read trait used by rmcp routes and the Worker; native errors via `ToolFailure`; Worker `params.rs` removed; output-schema parity test | A9, A10 | todo | `cargo test -p discord-mcp-server` + parity test; journey `protocol` PASS |
+| A12 | Layering cleanup: activity and outbox store into `discord-client` (portable SQL) for both hosts; remove or schedule `AccountReads`; remove the `DISCORD_ACCOUNT_ID`-implies-inbox ambiguity (`cloudflare/src/lib.rs:46`) | A9 | todo | `deslop-please` clean + A1 + tests |
+
+Phase A is done when A1–A12 are `done` and one engine serves both hosts.
+
+## Phase B: runtime design (hosted and local headless)
+
+Deliverable: `docs/target/HOSTS.md`, the host design for (1) the hosted
+instance, Worker + `AccountInbox`, and (2) a local headless instance, a native
+long-lived process serving MCP to many local clients, both over the Phase A
+engine. RUNTIME.md stays the storage and sync design and links to it. Each
+question below gets a decision, with its evidence and its exit check.
+
+| ID | Question | Evidence |
+|---|---|---|
+| Q1 | Single writer across hosts: exclusive, or independent stores and Gateway sessions per host | `gateway/writer.rs:62-123`, `store/checkpoint.rs:18-52` |
+| Q2 | Local store sharing: HTTP MCP listener on the headless process vs IPC read proxy; how `inbox` CLI reaches a running instance | `native_db.rs:26-35`, `local_inbox.rs:81-90` |
+| Q3 | Headless lifecycle: `serve` mode, SIGTERM drain (Gateway shutdown, lease release), restart after halt, status surface, unit file | `src/main.rs:14-87`, `gateway/mod.rs:302-345` |
+| Q4 | One HTTP MCP implementation for both HTTP hosts (rmcp streamable HTTP vs Worker dispatchers); `serverInfo` | `cloudflare/src/protocol.rs`, `modern.rs`; journey protocol FAIL |
+| Q5 | MCP authentication: per-installation for hosted; loopback plus token for headless | `cloudflare/src/lib.rs:125-134` |
+| Q6 | Installation and verified account resolution before addressing an object; multi-account | `cloudflare/src/lib.rs:69-78`, `inbox.rs:542-547` |
+| Q7 | Secrets per host, rotation signal, alert on a rejected token | `credentials.rs:48-152`, `inbox.rs:259-263` |
+| Q8 | Halt semantics: which failures persist durably on each host | `gateway/mod.rs:302-310`, `inbox.rs:304-316` |
+| Q9 | Rate-limit budget: per-route buckets, foreground-first, always-on vs on-demand cost | `store/jobs.rs:67-81,186-199` |
+| Q10 | Activity and webhooks as a crate concern; single wake; inbound application events on hosted | `webhook.rs:27-141`, `activity.rs:159-269` |
+| Q11 | Write surface per host; reply journal across many clients | `contract.rs:613-630`, `store/replies.rs:30-60` |
+| Q12 | Sync policy per host (always-on vs on-demand), idle window, p50/p95 instrumentation | `inbox.rs:41,420-425`; journey eviction FAIL |
+| Q13 | Evidence paths per host (`docs/target/evidence/` does not exist yet) | BUILD.md delivery order 5–6 |
+
+Phase B is done when HOSTS.md answers Q1–Q13 and Phase C's tasks are updated to match.
+
+## Phase C entry point
+
+**H0, the hosted slice baseline** (first task once Phases A and B are done).
+Run delivery order 2's exit checks against
 `AccountInbox` as it stands and record a fact table. Nobody has done this yet,
 so every hosted task below is `partial` or `todo` until H0 says otherwise.
 H0 creates no new features. It turns "code exists" into "check passes" or a
@@ -68,7 +150,7 @@ named gap, and each gap becomes the next H task. Start here:
    FAIL or MISSING, with the journey name, in the H0 row.
 3. Split each FAIL or MISSING into its own H task, then start the first one.
 
-## P2: hosted account service core (BUILD package 6, delivery order 2)
+## C1: hosted account service core (BUILD package 6, delivery order 2)
 
 | ID | Task | Depends | Status | Exit check | Pointers |
 |---|---|---|---|---|---|
@@ -85,7 +167,7 @@ named gap, and each gap becomes the next H task. Start here:
 | H10 | Scope denial on legacy `AccountReads` cache before the hosted inbox is exposed; keep `ACCOUNT_READS` during transition | H2 | partial | Revoked scope never served from legacy cache; journey | `cloudflare/src/cache.rs` |
 | H11 | Restore path: after point-in-time restore, reverify access and reconcile external sends before delivery resumes | H6, X2 | todo | Restore journey (emulated) passes | RUNTIME.md "Database and recovery" |
 
-## P3: breadth the service depends on (BUILD packages 1–4)
+## C2: breadth the service depends on (BUILD packages 1–4)
 
 Critical subsets only; the rest is in the breadth tail below.
 
@@ -101,7 +183,7 @@ Critical subsets only; the rest is in the breadth tail below.
 | B8 | Account and session lifecycle defects | — | partial | Rows met | A (38 open) |
 | B9 | Gateway connection, close codes, heartbeat | — | partial | Rows met | G 4.1, 4.3 (18 open) |
 
-## P4: activity and webhooks (BUILD package 6, delivery order 4)
+## C3: activity and webhooks (BUILD package 6, delivery order 4)
 
 | ID | Task | Depends | Status | Exit check | Pointers |
 |---|---|---|---|---|---|
@@ -110,7 +192,7 @@ Critical subsets only; the rest is in the breadth tail below.
 | X3 | Inbound Discord application webhooks: dedicated route, signature verification, durable accept before ack, retry dedup; separate from Gateway coverage | — | todo | Signature and replay journeys | RUNTIME.md "Activity and webhooks" |
 | X4 | Separate queue consumer when fan-out or retry load needs it | X2 | todo (only if measured need) | Load measurement recorded | Cloudflare Queues |
 
-## P5: hosted activation (delivery order 5)
+## C4: hosted activation (delivery order 5)
 
 | ID | Task | Depends | Status | Exit check |
 |---|---|---|---|---|
@@ -119,7 +201,7 @@ Critical subsets only; the rest is in the breadth tail below.
 | D3 | Demonstrate migration and rollback on the deployed object | D1, H6 | todo | Recorded run |
 | D4 | Placement: first-request placement measured before any location hint | D2 | todo | Recorded decision |
 
-## P6: proof on Pantheon (BUILD package 7, delivery order 6)
+## C5: proof on Pantheon (BUILD package 7, delivery order 6)
 
 | ID | Task | Depends | Status | Exit check |
 |---|---|---|---|---|
@@ -143,4 +225,5 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | Phases A (crate infrastructure) and B (hosted and local headless design) inserted before the hosted service, per owner direction; single-agent, one-build-at-a-time rule. Phase A tasks A1–A12 and design questions Q1–Q13 from a read-only recon (7 subsystem readers + synthesis, evidence at path:line). |
 | 2026-11-28 | Tracker created. Snapshot recorded. Entry point set to H0 after finding that the hosted core (fencing, checkpoint, jobs, migrations) exists in part but has never been run against delivery order 2's exit checks. |

@@ -1,0 +1,40 @@
+#!/bin/sh
+# Workspace gate: the checks a change must pass, run one at a time at low priority.
+#
+#   scripts/gate            all steps, stop at the first failure
+#   scripts/gate wasm       portable crates for wasm32 (the hosted half)
+#   scripts/gate native     clippy over the native workspace, all targets
+#   scripts/gate test       unit tests for one package (default discord-client): scripts/gate test [pkg]
+#   scripts/gate worker     clippy for the Cloudflare Worker (wasm32)
+#   scripts/gate boundaries deslop-please module-boundary check
+#
+# Never runs two compiles at once. CARGO_BUILD_JOBS defaults to 4 so the machine
+# stays usable; override it in the environment.
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+run() { echo "gate: $*" >&2; nice -n 10 "$@"; }
+
+wasm() {
+    run cargo clippy -p discord-client -p discord-mcp-server --no-default-features \
+        --target wasm32-unknown-unknown --locked -- -D warnings
+}
+native() { run cargo clippy --workspace --all-targets --locked -- -D warnings; }
+test_pkg() { run cargo test -p "${1:-discord-client}" --locked; }
+worker() { (cd cloudflare && run cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings); }
+boundaries() {
+    tools="$ROOT/target/architecture-bin"
+    [ -x "$tools/deslop-please" ] || "$ROOT/scripts/install-architecture-tools" "$tools"
+    PATH="$tools:$PATH" run deslop-please --allow .deslop-please.allow
+}
+
+case "${1:-all}" in
+    wasm) wasm ;;
+    native) native ;;
+    test) test_pkg "${2:-discord-client}" ;;
+    worker) worker ;;
+    boundaries) boundaries ;;
+    all) wasm && native && worker && boundaries && echo "gate: PASS" >&2 ;;
+    *) echo "usage: scripts/gate [all|wasm|native|test [pkg]|worker|boundaries]" >&2; exit 2 ;;
+esac
