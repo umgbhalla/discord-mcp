@@ -8,16 +8,19 @@ use std::time::Duration;
 use worker::{Date, Delay, WebSocket, WebsocketEvent};
 
 pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
-    let work = snapshot(token).fuse();
-    let timeout = Delay::from(Duration::from_secs(20)).fuse();
-    futures::pin_mut!(work, timeout);
-    let ready = match select(work, timeout).await {
-        Either::Left((result, _)) => result?,
-        Either::Right(_) => return Err("Discord gateway did not become ready in time".into()),
-    };
-    let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
     let mut reducer = discord_client::inbox::State::default();
-    reducer.apply("READY", &ready, now);
+    {
+        let work = snapshot(token, &mut reducer).fuse();
+        let timeout = Delay::from(Duration::from_secs(20)).fuse();
+        futures::pin_mut!(work, timeout);
+        if let Either::Left((result, _)) = select(work, timeout).await {
+            result?;
+        }
+    }
+    if reducer.my_id().is_empty() {
+        return Err("Discord gateway did not become ready in time".into());
+    }
+    let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
     Ok(render(&reducer, args, now))
 }
 
@@ -28,7 +31,7 @@ pub(super) fn render(reducer: &discord_client::inbox::State, args: &Value, now: 
     json!({"unread": result})
 }
 
-async fn snapshot(token: &str) -> Result<Value, String> {
+async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Result<(), String> {
     let ws = WebSocket::connect(
         "wss://gateway.discord.gg/?encoding=json&v=9"
             .parse()
@@ -45,10 +48,11 @@ async fn snapshot(token: &str) -> Result<Value, String> {
     let _close = CloseSocket(&ws);
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
+    let mut last_seq: Option<u64> = None;
     while let Some(event) = events.next().await {
         let event = event.map_err(|e| e.to_string())?;
         let WebsocketEvent::Message(message) = event else {
-            return Err("Discord gateway closed before READY".into());
+            break;
         };
         let Some(text) = message.text() else {
             return Err("Discord gateway returned an unexpected binary message".into());
@@ -64,14 +68,34 @@ async fn snapshot(token: &str) -> Result<Value, String> {
                     "compress": false, "client_state": {"guild_versions": {}}}})).map_err(|e| e.to_string())?;
             }
             Some(1) => ws
-                .send(&json!({"op": 1, "d": packet["s"]}))
+                .send(&json!({"op": 1, "d": last_seq}))
                 .map_err(|e| e.to_string())?,
-            Some(0) if packet["t"] == "READY" => {
-                return Ok(packet["d"].clone());
+            Some(0) => {
+                let seq = packet["s"].as_u64().ok_or("missing dispatch sequence")?;
+                if last_seq.is_some_and(|last| seq <= last) {
+                    continue;
+                }
+                if last_seq.is_some_and(|last| last.checked_add(1) != Some(seq)) {
+                    return Err("Discord gateway snapshot has a sequence gap".into());
+                }
+                last_seq = Some(seq);
+                let event = packet["t"].as_str().unwrap_or_default();
+                reducer.apply(
+                    event,
+                    &packet["d"],
+                    discord_client::snowflake_at(Date::now().as_millis() as i64),
+                );
+                if event == "READY_SUPPLEMENTAL" {
+                    return Ok(());
+                }
             }
             Some(7 | 9) => return Err("Discord gateway rejected or interrupted the session".into()),
             _ => {}
         }
     }
-    Err("Discord gateway closed before READY".into())
+    if reducer.my_id().is_empty() {
+        Err("Discord gateway closed before READY".into())
+    } else {
+        Ok(())
+    }
 }
