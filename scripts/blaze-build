@@ -11,10 +11,11 @@ set -eu
 #   $CACHE_BASE/vendor/<fingerprint>    cargo vendor output, patched btls/wreq,
 #                                       CMake.app and cargo home, one per
 #                                       Cargo.toml/Cargo.lock/patch fingerprint
-#   $CACHE_BASE/wt/<checkout key>       thin per-checkout workspace and Blaze home
+#   $CACHE_BASE/wt/<checkout key>       thin per-checkout workspace
+#   $CACHE_BASE/blaze-home              the one Blaze home and daemon state
 #
-# A new worktree therefore downloads and vendors nothing. Its Blaze home is
-# seeded from the most recently used one with an APFS clone when available.
+# A new worktree therefore downloads and vendors nothing, and all checkouts
+# share one Blaze home (one daemon).
 #
 # usage: blaze-build [check] [--profile dev-fast]
 
@@ -75,10 +76,11 @@ SHARED_LOCK="$SHARED_ROOT/shared.lock"
 REPO_KEY=$(printf '%s' "$REPO_ROOT" | shasum -a 256 | awk '{print substr($1, 1, 16)}')
 WT_ROOT="$CACHE_BASE/wt/$REPO_KEY"
 WORKSPACE="$WT_ROOT/workspace"
-BLAZE_HOME="$WT_ROOT/blaze-home"
+# One Blaze home for every checkout: one daemon holds all workspaces, instead
+# of one multi-gigabyte daemon per worktree.
+BLAZE_HOME=${DISCORD_MCP_BLAZE_HOME:-$CACHE_BASE/blaze-home}
 WT_LOCK="$WT_ROOT/build.lock"
 SLOT_DIR="$CACHE_BASE/slots"
-SEED_POINTER="$CACHE_BASE/last-blaze-home"
 
 PARTIAL_FILE=
 CMAKE_TMP=
@@ -106,7 +108,7 @@ check_host
 # keep them open.
 if [ "${DISCORD_MCP_BLAZE_LOCK_HELD-}" != 1 ]; then
     mkdir -p "$WT_ROOT" "$SLOT_DIR"
-    exec python3 - "$WT_LOCK" "$SLOT_DIR" "${DISCORD_MCP_BLAZE_SLOTS:-3}" "$SCRIPT_DIR/blaze-build" "$@" <<'PY'
+    exec python3 - "$WT_LOCK" "$SLOT_DIR" "${DISCORD_MCP_BLAZE_SLOTS:-2}" "$SCRIPT_DIR/blaze-build" "$@" <<'PY'
 import fcntl
 import os
 import subprocess
@@ -140,6 +142,21 @@ PY
 fi
 
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+
+# Optional memory admission: wait while free memory is below
+# DISCORD_MCP_BLAZE_MIN_FREE percent (default 20) so parallel builds cannot push
+# the machine into swap. Set it to 0 to disable.
+MIN_FREE=${DISCORD_MCP_BLAZE_MIN_FREE:-20}
+if [ "$MIN_FREE" -gt 0 ] && command -v memory_pressure >/dev/null 2>&1; then
+    waited=0
+    while :; do
+        free_pct=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ {gsub("%", "", $2); print $2}')
+        [ -n "$free_pct" ] && [ "$free_pct" -lt "$MIN_FREE" ] || break
+        [ "$waited" = 1 ] || printf 'blaze-build: free memory %s%% < %s%%, waiting\n' "$free_pct" "$MIN_FREE" >&2
+        waited=1
+        sleep 5
+    done
+fi
 
 fetch_pinned() {
     url=$1
@@ -230,7 +247,7 @@ awk '
     END { exit !found }
 ' "$REPO_ROOT/Cargo.toml" || fail "Cargo.toml must pin Blaze ${BLAZE_VERSION}"
 
-DISCORD_MCP_BLAZE_SHARED_HELD=1 with_lock "$SHARED_LOCK" /bin/sh "$SCRIPT_DIR/blaze-build" \
+with_lock "$SHARED_LOCK" env DISCORD_MCP_BLAZE_SHARED_HELD=1 /bin/sh "$SCRIPT_DIR/blaze-build" \
     || fail "shared tool setup failed"
 
 version_output=$("$BLAZE_BIN" --version 2>&1)
@@ -281,6 +298,15 @@ if [ "${DISCORD_MCP_BLAZE_VENDOR_HELD-}" = 1 ]; then
     mkdir -p "$VENDOR_ROOT/.native-tools/patched" "$VENDOR_ROOT/.cargo" "$VENDOR_ROOT/cargo-home"
     PATCHED_ROOT="$VENDOR_ROOT/.native-tools/patched"
     CARGO_HOME="$VENDOR_ROOT/cargo-home"
+    # Seed the private Cargo home's download caches (never its config) from the
+    # user's, as APFS clones, so vendoring does not refetch every crate.
+    USER_CARGO_HOME=${CARGO_HOME_SEED:-$HOME/.cargo}
+    for cache in registry git; do
+        if [ -d "$USER_CARGO_HOME/$cache" ]; then
+            cp -c -R "$USER_CARGO_HOME/$cache" "$CARGO_HOME/$cache" 2>/dev/null \
+                || cp -R "$USER_CARGO_HOME/$cache" "$CARGO_HOME/$cache" 2>/dev/null || true
+        fi
+    done
     BASE_METADATA="$VENDOR_ROOT/.native-tools/metadata.before-path-patches.json"
     PATCHED_METADATA="$VENDOR_ROOT/.native-tools/metadata.after-path-patches.json"
 
@@ -368,7 +394,7 @@ PY
     exit 0
 fi
 
-DISCORD_MCP_BLAZE_VENDOR_HELD=1 with_lock "$VENDOR_LOCK" /bin/sh "$SCRIPT_DIR/blaze-build" \
+with_lock "$VENDOR_LOCK" env DISCORD_MCP_BLAZE_VENDOR_HELD=1 /bin/sh "$SCRIPT_DIR/blaze-build" \
     || fail "vendor setup failed"
 
 # Thin per-checkout workspace: sources are copied, everything else links to the
@@ -379,13 +405,18 @@ rsync -ac --delete "$REPO_ROOT/crates/" "$WORKSPACE/crates/"
 if [ -f "$REPO_ROOT/README.md" ]; then
     rsync -a "$REPO_ROOT/README.md" "$WORKSPACE/README.md"
 fi
-for entry in vendor .native-tools; do
-    current=$(readlink "$WORKSPACE/$entry" 2>/dev/null || true)
-    if [ "$current" != "$VENDOR_ROOT/$entry" ]; then
+[ -f "$REPO_ROOT/blaze.lock" ] || fail "blaze.lock is missing: run blaze lock and commit it"
+cmp -s "$REPO_ROOT/blaze.lock" "$WORKSPACE/blaze.lock" || cp "$REPO_ROOT/blaze.lock" "$WORKSPACE/blaze.lock"
+# Blaze does not follow links out of the workspace, so the vendor tree is an
+# APFS clone (no extra disk until written), refreshed when the fingerprint moves.
+if [ "$(cat "$WORKSPACE/.vendor.stamp" 2>/dev/null || true)" != "$FINGERPRINT" ]; then
+    for entry in vendor .native-tools; do
         rm -rf "$WORKSPACE/$entry"
-        ln -s "$VENDOR_ROOT/$entry" "$WORKSPACE/$entry"
-    fi
-done
+        cp -c -R "$VENDOR_ROOT/$entry" "$WORKSPACE/$entry" 2>/dev/null \
+            || cp -R "$VENDOR_ROOT/$entry" "$WORKSPACE/$entry"
+    done
+    printf '%s\n' "$FINGERPRINT" > "$WORKSPACE/.vendor.stamp"
+fi
 cmp -s "$VENDOR_ROOT/.cargo/config.toml" "$WORKSPACE/.cargo/config.toml" \
     || cp "$VENDOR_ROOT/.cargo/config.toml" "$WORKSPACE/.cargo/config.toml"
 cmp -s "$VENDOR_ROOT/Cargo.toml" "$WORKSPACE/Cargo.toml" \
@@ -393,16 +424,9 @@ cmp -s "$VENDOR_ROOT/Cargo.toml" "$WORKSPACE/Cargo.toml" \
 cmp -s "$VENDOR_ROOT/Cargo.lock" "$WORKSPACE/Cargo.lock" \
     || cp "$VENDOR_ROOT/Cargo.lock" "$WORKSPACE/Cargo.lock"
 
-# Seed a fresh Blaze home from the last one used, as an APFS clone (no extra
-# disk until written). Blaze rebuilds anything that does not match.
-if [ ! -d "$BLAZE_HOME" ]; then
-    seed=$(cat "$SEED_POINTER" 2>/dev/null || true)
-    if [ -n "$seed" ] && [ -d "$seed" ] && [ "$seed" != "$BLAZE_HOME" ]; then
-        cp -c -R "$seed" "$BLAZE_HOME" 2>/dev/null || cp -R "$seed" "$BLAZE_HOME" 2>/dev/null || rm -rf "$BLAZE_HOME"
-        find "$BLAZE_HOME" \( -type s -o -name '*.sock' -o -name '*.pid' \) -exec rm -f {} + 2>/dev/null || true
-    fi
-    mkdir -p "$BLAZE_HOME"
-fi
+mkdir -p "$BLAZE_HOME"
+BUILD_STAMP="$WT_ROOT/build.stamp"
+: > "$BUILD_STAMP"
 
 export CARGO_HOME="$VENDOR_ROOT/cargo-home"
 export BLAZE_HOME
@@ -414,11 +438,11 @@ cd "$WORKSPACE"
 # Profile selection is restricted above to the repository's known profile.
 # shellcheck disable=SC2086
 "$BLAZE_BIN" "$COMMAND" --locked --offline -p discord-mcp --bin discord-mcp $PROFILE_ARGS
-printf '%s\n' "$BLAZE_HOME" > "$SEED_POINTER"
 
 [ "$COMMAND" = build ] || exit 0
 
-BUILT_BINARY=$(find "$BLAZE_HOME/build" -type f -path "*/$PROFILE_DIR/discord-mcp" -print | sed -n '1p')
+BUILT_BINARY=$(find "$WORKSPACE/target" "$BLAZE_HOME/build" -type f -path "*/$PROFILE_DIR/discord-mcp" -newer "$BUILD_STAMP" -print 2>/dev/null | sed -n '1p')
+[ -n "$BUILT_BINARY" ] || BUILT_BINARY=$(find "$WORKSPACE/target" -type f -path "*/$PROFILE_DIR/discord-mcp" -print 2>/dev/null | sed -n '1p')
 [ -n "$BUILT_BINARY" ] && [ -x "$BUILT_BINARY" ] || fail "Blaze did not produce the $PROFILE_DIR discord-mcp executable"
 
 CHECKOUT_BINARY="$REPO_ROOT/target/blaze/discord-mcp"
