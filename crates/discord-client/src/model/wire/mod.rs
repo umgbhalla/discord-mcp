@@ -51,7 +51,7 @@ impl<T: JsonSchema> JsonSchema for Field<T> {
 }
 
 macro_rules! wire_object {
-    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty,)* }) => {
+    ($name:ident { $($(#[$attr:meta])* $field:ident: $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
         pub struct $name {
             $(
@@ -296,7 +296,8 @@ wire_object!(InteractionMetadata {
     authorizing_integration_owners: BTreeMap<String, String>,
     original_response_message_id: String,
     interacted_message_id: String,
-    triggering_interaction_metadata: Box<InteractionMetadata>,
+    #[serde(rename = "triggering_interaction_metadata")]
+    triggering: Box<InteractionMetadata>,
     target_user: MessageUser,
     target_message_id: String,
 });
@@ -319,7 +320,8 @@ wire_object!(ResolvedRole {
 });
 
 wire_object!(RoleSubscription {
-    role_subscription_listing_id: String,
+    #[serde(rename = "role_subscription_listing_id")]
+    listing_id: String,
     tier_name: String,
     total_months_subscribed: u64,
     is_renewal: bool,

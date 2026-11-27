@@ -184,6 +184,9 @@ fn contact(token: &str) -> Option<String> {
     let (address, headers) = email.split_once('?').unwrap_or((email, ""));
     let (user, domain) = address.split_once('@')?;
     (!user.is_empty()
+        && user
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".!#$%&'*+-=?^_{|}~".contains(&byte))
         && domain.contains('.')
         && !domain.contains('@')
         && !address.contains(char::is_whitespace))

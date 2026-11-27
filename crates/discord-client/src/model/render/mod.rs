@@ -67,12 +67,14 @@ pub(super) fn display_text(message: &MessageData) -> String {
     if let Some(components) = message.components.value() {
         component_text(components, message, &mut rendered);
     }
-    if rendered.is_empty() {
-        if let Some(question) = message.poll.value().and_then(|poll| poll.question.value()) {
-            if let Some(text) = question.text.value() {
-                return tokens::render(text, message);
-            }
-        }
+    if rendered.is_empty()
+        && let Some(text) = message
+            .poll
+            .value()
+            .and_then(|poll| poll.question.value())
+            .and_then(|question| question.text.value())
+    {
+        return tokens::render(text, message);
     }
     rendered
 }

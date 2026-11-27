@@ -140,10 +140,10 @@ impl Message {
     /// remains absent in `details.reactions`.
     #[must_use]
     pub fn from_pin(value: &Value) -> Option<Self> {
-        Self::project_pin(PinData::deserialize(value).ok()?)
+        Self::project_pin(&PinData::deserialize(value).ok()?)
     }
 
-    fn project_pin(pin: PinData) -> Option<Self> {
+    fn project_pin(pin: &PinData) -> Option<Self> {
         let mut message = Self::from_data(*pin.message.value()?.clone());
         message.pinned_at = pin.pinned_at.value().cloned().or(message.pinned_at);
         Some(message)
@@ -158,7 +158,6 @@ impl Message {
             .value()
             .into_iter()
             .flatten()
-            .cloned()
             .filter_map(Self::project_pin)
             .collect();
         PinPage { messages, details }
@@ -299,6 +298,7 @@ mod tests {
         ))
         .unwrap();
         let page = SearchResult::from_discord(&search);
+        assert_eq!(page.result.messages.len(), 2);
         assert_eq!(serde_json::to_value(&page.details).unwrap(), search);
         assert_eq!(page.result.messages[0].id, search["messages"][0][1]["id"]);
 
@@ -313,6 +313,13 @@ mod tests {
             pins["items"][0]["pinned_at"].as_str()
         );
         assert!(matches!(page.messages[0].details.reactions, Field::Missing));
+    }
+
+    #[test]
+    fn structured_schema_handles_recursive_message_data() {
+        let schema = serde_json::to_value(schemars::schema_for!(Message)).unwrap();
+        assert!(schema["properties"]["details"].is_object());
+        assert!(schema["$defs"]["MessageData"]["properties"]["referenced_message"].is_object());
     }
 
     #[test]
