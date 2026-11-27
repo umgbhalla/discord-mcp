@@ -2,7 +2,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{render, wire::MessageData};
+use super::{
+    render,
+    wire::{MessageData, PinData, PinPageData, SearchData},
+};
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Message {
@@ -28,6 +31,9 @@ pub struct Message {
     pub forwarded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Pin time when supplied by the pin endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
     /// Titles/descriptions of embeds (link previews, bot cards).
@@ -92,6 +98,7 @@ impl Message {
             reply_preview,
             forwarded,
             pinned: details.pinned.value() == Some(&true),
+            pinned_at: details.pinned_at.value().cloned(),
             attachments: body
                 .attachments
                 .value()
@@ -129,6 +136,34 @@ impl Message {
         }
     }
 
+    /// Project a pin item while retaining its pin time. Omitted reaction data
+    /// remains absent in `details.reactions`.
+    #[must_use]
+    pub fn from_pin(value: &Value) -> Option<Self> {
+        Self::project_pin(PinData::deserialize(value).ok()?)
+    }
+
+    fn project_pin(pin: PinData) -> Option<Self> {
+        let mut message = Self::from_data(*pin.message.value()?.clone());
+        message.pinned_at = pin.pinned_at.value().cloned().or(message.pinned_at);
+        Some(message)
+    }
+
+    /// Decode a page of pin items, retaining the original wrapper and cursor.
+    #[must_use]
+    pub fn pin_page(value: &Value) -> PinPage {
+        let details = PinPageData::deserialize(value).unwrap_or_default();
+        let messages = details
+            .items
+            .value()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .filter_map(Self::project_pin)
+            .collect();
+        PinPage { messages, details }
+    }
+
     /// Short display text for inbox and thread summaries, including non-text messages.
     #[must_use]
     pub fn preview(&self, max_chars: usize) -> String {
@@ -138,8 +173,49 @@ impl Message {
 
 #[derive(Serialize, JsonSchema)]
 pub struct SearchResult {
-    pub total_results: u64, // M269-M275, T54: total_results plus messages.
+    pub total_results: u64,
     pub messages: Vec<Message>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PinPage {
+    pub messages: Vec<Message>,
+    pub details: PinPageData,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SearchPage {
+    #[serde(flatten)]
+    pub result: SearchResult,
+    pub details: SearchData,
+}
+
+impl SearchResult {
+    /// Project marked hits and preserve the upstream wrapper and all context
+    /// groups. A group without a marked hit can still be read from `details`.
+    #[must_use]
+    pub fn from_discord(value: &Value) -> SearchPage {
+        let details = SearchData::deserialize(value).unwrap_or_default();
+        let total_results = details.total_results.value().copied().unwrap_or_default();
+        let messages = details
+            .messages
+            .value()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| {
+                group
+                    .split_hit()
+                    .map(|(hit, _, _)| Message::from_data(hit.clone()))
+            })
+            .collect();
+        SearchPage {
+            result: Self {
+                total_results,
+                messages,
+            },
+            details,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +290,67 @@ mod tests {
         let attachment = &messages[0].details.attachments.value().unwrap()[0];
         assert!(attachment.is_spoiler());
         assert_eq!(attachment.expires_at(), Some(0x70db_d880));
+    }
+
+    #[test]
+    fn search_and_pin_wrappers_retain_context_and_unknown_reactions() {
+        let search: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/discord/rest/search-legacy-context.json"
+        ))
+        .unwrap();
+        let page = SearchResult::from_discord(&search);
+        assert_eq!(serde_json::to_value(&page.details).unwrap(), search);
+        assert_eq!(page.result.messages[0].id, search["messages"][0][1]["id"]);
+
+        let pins: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/discord/rest/pins-page.json"
+        ))
+        .unwrap();
+        let page = Message::pin_page(&pins);
+        assert_eq!(serde_json::to_value(&page.details).unwrap(), pins);
+        assert_eq!(
+            page.messages[0].pinned_at.as_deref(),
+            pins["items"][0]["pinned_at"].as_str()
+        );
+        assert!(matches!(page.messages[0].details.reactions, Field::Missing));
+    }
+
+    #[test]
+    fn fixture_tokens_and_non_text_previews() {
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-formatting.json"
+        ));
+        let content = &messages[0].content;
+        for visible in [
+            "@Reader",
+            "/fixture sub",
+            ":fixture_spark:",
+            "Browse channels",
+            "[spoiler]",
+            "reader@fixture.invalid",
+            "2030-01-01",
+        ] {
+            assert!(content.contains(visible), "{content}");
+        }
+        assert!(!content.contains("||hidden||"));
+
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-components-v2.json"
+        ));
+        assert!(messages[0].preview(120).contains("Fixture panel"));
+        let attachment = Message::from(&json!({
+            "attachments": [{"filename": "picture.png"}],
+        }));
+        assert_eq!(attachment.preview(120), "[Attachment: picture.png]");
+        let reply = Message::from(&json!({
+            "type": 19,
+            "referenced_message": {"author": {"username": "reader", "global_name": "Reader"},
+                "message_reference": {"type": 1}, "message_snapshots": [{"message": {"content": "Forwarded text"}}]},
+        }));
+        assert_eq!(
+            reply.reply_preview.as_deref(),
+            Some("Reader (@reader): Forwarded text")
+        );
     }
 
     #[test]

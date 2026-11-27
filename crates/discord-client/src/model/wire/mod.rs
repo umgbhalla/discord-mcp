@@ -98,9 +98,11 @@ macro_rules! wire_number {
 mod component;
 mod enums;
 mod media;
+mod page;
 pub use component::{Component, ComponentType, Poll};
 pub use enums::*;
 pub use media::{Attachment, Embed, Emoji, Reaction, Sticker};
+pub use page::{PinData, PinPageData, SearchData};
 
 wire_object!(MessageData {
     id: String,
