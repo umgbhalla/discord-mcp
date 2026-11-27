@@ -604,7 +604,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 return Ok(None);
             }
             if writer.is_none() {
-                *writer = match writer::Writer::claim(account) {
+                *writer = match writer::Writer::claim(account, &self.token) {
                     Ok(lease) => Some(lease),
                     Err(e) => return Ok(Some(End::Halt(e.to_string()))),
                 };
@@ -617,6 +617,13 @@ impl<S: GatewaySocket> Connection<'_, S> {
                     .refresh(self.generation, &self.token, refreshed)
             {
                 refreshed.clone_into(&mut self.token);
+                if let Some(lease) = writer
+                    && let Err(error) = lease.refresh(refreshed)
+                {
+                    return Ok(Some(End::Halt(format!(
+                        "could not persist the refreshed credential generation: {error:#}"
+                    ))));
+                }
             }
         }
         let Some(lease) = writer.as_ref() else {
@@ -627,7 +634,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 event,
                 data,
                 seq,
-                self.generation,
+                lease.credential_generation(),
                 lease.generation(),
                 |_| {
                     let ops = self.live.handle(event, data);
@@ -778,7 +785,8 @@ mod tests {
             sent: VecDeque::new(),
         };
         let mut session = GatewaySession::default();
-        let mut writer = None;
+        let dir = std::env::temp_dir().join(format!("discord-mcp-socket-{}", std::process::id()));
+        let mut writer = Some(writer::Writer::claim_in(&dir, 123_421, "fixture").unwrap());
         connection.ws.events.extend([
             json!({"op":0,"t":"READY","s":9,"d":{"user":{"id":"123421"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg"}}),
             json!({"op":7,"d":null}),
@@ -796,10 +804,14 @@ mod tests {
         let disk = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
         let saved: SessionCheckpoint = serde_json::from_slice(&disk).unwrap();
         drop(writer.take());
-        writer = Some(writer::Writer::claim(123_421).unwrap());
-        let mut session =
-            GatewaySession::restore(saved, 123_421, 0, writer.as_ref().unwrap().generation())
-                .unwrap();
+        writer = Some(writer::Writer::claim_in(&dir, 123_421, "fixture").unwrap());
+        let mut session = GatewaySession::restore(
+            saved,
+            123_421,
+            writer.as_ref().unwrap().credential_generation(),
+            writer.as_ref().unwrap().generation(),
+        )
+        .unwrap();
         connection.identify_or_resume(&mut session).await.unwrap();
         assert_eq!(
             connection.ws.sent.last().unwrap(),
@@ -846,6 +858,8 @@ mod tests {
         let mut host = GatewaySupervisor::from_session(session);
         host.disconnected(End::InvalidSession(false), Duration::ZERO, 0.5);
         assert!(host.session().resume_payload("fixture").is_none());
+        drop(writer);
+        std::fs::remove_dir_all(dir).unwrap();
         drop(online);
     }
 }

@@ -3,7 +3,7 @@
 //! user there via URL elicitation. The token never passes through the page or
 //! the MCP client; it is decrypted here and goes straight to the keyring.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use qrcode::{QrCode, render::svg, render::unicode};
@@ -390,5 +390,26 @@ impl crate::Discord {
                 .context("Discord session revoked, but the stored token could not be removed")?;
         }
         Ok(())
+    }
+}
+
+/// `DISCORD_MCP_DATA_DIR`, or the platform's per-user data directory.
+pub fn data_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("DISCORD_MCP_DATA_DIR").filter(|s| !s.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".local/share")))
+    };
+    match base {
+        Some(base) => Ok(base.join("discord-mcp")),
+        None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
     }
 }

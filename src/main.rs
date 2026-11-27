@@ -2,12 +2,11 @@
 
 use std::{
     io::{BufRead, IsTerminal},
-    path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
-use discord_client::{Discord, clear_saved_login, is_auth_error};
+use discord_client::{Discord, clear_saved_login, data_dir, is_auth_error};
 use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -42,7 +41,7 @@ Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 Opt-in inbox (local store of unread state, history and mentions):
   DISCORD_MCP_INBOX=1         Add discord_inbox, discord_inbox_history and discord_inbox_search
   DISCORD_MCP_INBOX_REPLY=1   Also add discord_inbox_reply
-  DISCORD_MCP_DATA_DIR=<dir>  Where the inbox databases live";
+  DISCORD_MCP_DATA_DIR=<dir>  Where inbox databases and Gateway writer leases live";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -186,25 +185,4 @@ fn prompt(label: &str, secret: bool) -> Result<String> {
 
 fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
-}
-
-/// `DISCORD_MCP_DATA_DIR`, or the platform's per-user data directory.
-fn data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("DISCORD_MCP_DATA_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Application Support"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".local/share")))
-    };
-    match base {
-        Some(base) => Ok(base.join("discord-mcp")),
-        None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
-    }
 }
