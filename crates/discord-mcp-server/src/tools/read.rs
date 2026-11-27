@@ -1,27 +1,58 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
-    ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams, Guilds,
-    MentionsParams, Messages, ReadParams, SearchParams, Threads, ThreadsParams, UnreadChannels,
-    UnreadParams, Users,
+    ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams, GetMessage, GuildPage,
+    Guilds, MentionsParams, Messages, ReadParams, SearchParams, Threads, ThreadsParams,
+    UnreadChannels, UnreadParams, Users,
 };
 use discord_client::{self as discord, Query, parse_snowflake};
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
 
 #[tool_router(router = read_router, vis = "pub(super)")]
 impl DiscordServer {
-    #[tool(
-        description = "List the Discord servers (guilds) the user is a member of.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
-    async fn discord_list_guilds(&self) -> ToolResult<Json<Guilds>> {
-        let guilds = self.discord.guilds().await.map_err(|e| tool_error(&e))?; // T23-T25
+    #[tool]
+    async fn discord_get_account(&self) -> ToolResult<Json<discord::User>> {
+        self.discord
+            .whoami()
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_get_message(
+        &self,
+        Parameters(p): Parameters<GetMessage>,
+    ) -> ToolResult<Json<discord::Message>> {
+        let query = Query::new().set("around", &p.message_id).set("limit", 1);
+        let messages = self
+            .discord
+            .messages(&p.channel_id, &query)
+            .await
+            .map_err(|e| tool_error(&e))?;
+        let key = |id: &str| id.trim_start_matches('0').parse::<u64>().ok();
+        messages
+            .into_iter()
+            .find(|m| key(&m.id) == key(&p.message_id) && key(&m.channel_id) == key(&p.channel_id))
+            .map(Json)
+            .ok_or_else(|| {
+                "Discord could not find that message in the requested channel".to_owned()
+            })
+    }
+
+    #[tool]
+    async fn discord_list_guilds(
+        &self,
+        Parameters(p): Parameters<GuildPage>,
+    ) -> ToolResult<Json<Guilds>> {
+        let mut guilds = self.discord.guilds().await.map_err(|e| tool_error(&e))?;
+        if let Some(after) = p.after {
+            let after = crate::contract::discord_id(&after, "after")?;
+            guilds.retain(|guild| guild.id.parse::<u64>().is_ok_and(|id| id > after));
+        }
         Ok(Json(Guilds { guilds }))
     }
 
-    #[tool(
-        description = "List channels of a server in display order, including categories (parent_id links a channel to its category). Big servers have hundreds of channels: pass query to filter by name.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_list_channels(
         &self, // T26-T29
         Parameters(p): Parameters<ChannelsParams>,
@@ -34,10 +65,7 @@ impl DiscordServer {
         Ok(Json(Channels { channels }))
     }
 
-    #[tool(
-        description = "List the user's direct message and group DM conversations, most recently active first.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_list_dms(
         &self, // T30-T31
         Parameters(p): Parameters<DmsParams>,
@@ -50,10 +78,7 @@ impl DiscordServer {
         Ok(Json(Dms { dms }))
     }
 
-    #[tool(
-        description = "Read messages from a channel, thread, or DM, oldest first. Without before/after/around returns the latest messages. Page back with before=<oldest id>.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_read_messages(
         &self, // T32-T39
         Parameters(p): Parameters<ReadParams>,
@@ -71,10 +96,7 @@ impl DiscordServer {
         Ok(Json(self.readable(messages).await))
     }
 
-    #[tool(
-        description = "Search messages in a server or a DM using Discord's search. Returns up to 25 hits, newest first, plus total_results. Use discord_read_messages with around=<id> for context.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_search_messages(
         &self, // T40-T57
         Parameters(p): Parameters<SearchParams>,
@@ -123,10 +145,7 @@ impl DiscordServer {
         Ok(Json(result))
     }
 
-    #[tool(
-        description = "List pinned messages of a channel, thread, or DM.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_list_pins(
         &self, // T58-T60, M276-M277
         Parameters(p): Parameters<ChannelParams>,
@@ -139,10 +158,7 @@ impl DiscordServer {
         Ok(Json(self.readable(messages).await))
     }
 
-    #[tool(
-        description = "Messages from the last 7 days that mentioned the user (directly, by role, or @everyone), newest first. Good for \"what did I miss\".",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_recent_mentions(
         &self, // T61
         Parameters(p): Parameters<MentionsParams>,
@@ -161,10 +177,7 @@ impl DiscordServer {
         Ok(Json(self.readable(messages).await))
     }
 
-    #[tool(
-        description = "List threads in a channel, or posts in a forum channel, most recently active first, with the start of each forum post. Read a thread with discord_read_messages using its id.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_list_threads(
         &self, // T62-T65
         Parameters(p): Parameters<ThreadsParams>,
@@ -186,10 +199,7 @@ impl DiscordServer {
         Ok(Json(Threads { threads }))
     }
 
-    #[tool(
-        description = "Channels and DMs with unread messages, by Discord's read state (what the official apps show as unread), ones that mention the user first. Read one with discord_read_messages after=<last_read_message_id>. Reading through these tools does not mark anything as read.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_unread(
         &self, // T66-T71
         Parameters(p): Parameters<UnreadParams>,
@@ -203,10 +213,7 @@ impl DiscordServer {
         Ok(Json(UnreadChannels { unread }))
     }
 
-    #[tool(
-        description = "Find users by the start of their username, display name or server nickname, to get IDs for search filters. Searches friends and DM partners, and a server's members when guild_id is given.",
-        annotations(read_only_hint = true, open_world_hint = true)
-    )]
+    #[tool]
     async fn discord_find_user(
         &self, // T72-T78
         Parameters(p): Parameters<FindUserParams>,

@@ -2,7 +2,6 @@ mod cache;
 mod discord;
 mod inbox;
 mod modern;
-mod params;
 mod protocol;
 mod unread;
 
@@ -14,7 +13,9 @@ use subtle::ConstantTimeEq;
 use worker::*;
 
 async fn read(env: &Env, name: String, args: Value) -> std::result::Result<Value, String> {
-    if discord_mcp_server::contract::remote_tools().any(|t| t.name == name) {
+    if discord_mcp_server::contract::tool(&name)
+        .is_some_and(discord_mcp_server::contract::ToolContract::uses_inbox)
+    {
         return inbox_read(env, name, args).await;
     }
     let token = env
@@ -43,7 +44,14 @@ async fn inbox_read(env: &Env, name: String, args: Value) -> std::result::Result
         .map_or_else(|_| "default".to_owned(), |v| v.to_string());
     let object_name = format!("inbox:v1:{installation}:{account}");
     let stub = object(env, "ACCOUNT_INBOX", &object_name).ok_or("inbox storage unavailable")?;
-    call_object(&stub, Headers::new(), "https://account.internal/inbox", &name, args).await
+    call_object(
+        &stub,
+        Headers::new(),
+        "https://account.internal/inbox",
+        &name,
+        args,
+    )
+    .await
 }
 
 fn object(env: &Env, binding: &str, name: &str) -> Option<Stub> {

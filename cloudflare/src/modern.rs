@@ -7,12 +7,11 @@ use std::future::Future;
 
 use serde_json::{Value, json};
 
-use crate::protocol::{INSTRUCTIONS, known_tool, tool_definitions, tool_result};
+use discord_mcp_server::contract::{self, LEGACY_VERSIONS, MODERN_VERSION, SUPPORTED_VERSIONS};
 
-pub const VERSION: &str = "2026-07-28";
+use crate::protocol::{self, tool_definitions, tool_result};
+
 const VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
-/// Every version this server answers, across both eras.
-const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-11-25", VERSION];
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_REQUEST: i64 = -32600;
@@ -38,7 +37,7 @@ pub fn is_modern(body: &Value, headers: &Headers) -> bool {
         || headers
             .version
             .as_deref()
-            .is_some_and(|v| !SUPPORTED[..2].contains(&v))
+            .is_some_and(|v| !LEGACY_VERSIONS.contains(&v))
 }
 
 pub async fn dispatch<F, Fut>(body: Value, headers: &Headers, inbox: bool, read: F) -> Reply
@@ -71,7 +70,12 @@ where
 
     let body_version = body["params"]["_meta"][VERSION_META].as_str();
     let Some(header_version) = headers.version.as_deref() else {
-        return error(400, HEADER_MISMATCH, "Header mismatch: MCP-Protocol-Version header is missing", None);
+        return error(
+            400,
+            HEADER_MISMATCH,
+            "Header mismatch: MCP-Protocol-Version header is missing",
+            None,
+        );
     };
     if body_version != Some(header_version) {
         return error(
@@ -84,12 +88,12 @@ where
             None,
         );
     }
-    if header_version != VERSION {
+    if header_version != MODERN_VERSION {
         return error(
             400,
             UNSUPPORTED_PROTOCOL_VERSION,
             "Unsupported protocol version",
-            Some(json!({"requested": header_version, "supported": SUPPORTED})),
+            Some(json!({"requested": header_version, "supported": SUPPORTED_VERSIONS})),
         );
     }
     if headers.method.as_deref() != Some(method) {
@@ -107,9 +111,9 @@ where
     let result = match method {
         "server/discover" => json!({
             "resultType": "complete",
-            "supportedVersions": SUPPORTED,
+            "supportedVersions": SUPPORTED_VERSIONS,
             "capabilities": {"tools": {}},
-            "instructions": INSTRUCTIONS,
+            "instructions": contract::instructions(true, inbox),
             "ttlMs": 0,
             "cacheScope": "private",
             "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "discord-mcp-cloudflare", "version": "0.1.0"}},
@@ -129,7 +133,9 @@ where
                     return error(
                         400,
                         HEADER_MISMATCH,
-                        &format!("Header mismatch: Mcp-Name header value '{shown}' does not match body value '{name}'"),
+                        &format!(
+                            "Header mismatch: Mcp-Name header value '{shown}' does not match body value '{name}'"
+                        ),
                         None,
                     );
                 }
@@ -138,10 +144,7 @@ where
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let outcome = match known_tool(name, inbox) {
-                Some(tool) => read(tool.to_owned(), arguments).await,
-                None => Err(format!("Unknown read tool: {name}")),
-            };
+            let outcome = protocol::call(name, arguments, inbox, read).await;
             let mut result = tool_result(outcome);
             result["resultType"] = json!("complete");
             result

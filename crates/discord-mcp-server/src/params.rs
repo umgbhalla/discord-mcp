@@ -26,7 +26,7 @@ pub struct ReadParams {
     /// Channel, thread, or DM ID.
     pub channel_id: String,
     /// 1-100, default 50.
-    pub limit: Option<u8>,
+    pub limit: Option<u64>,
     /// Only messages before this message ID (page backwards).
     pub before: Option<String>,
     /// Only messages after this message ID.
@@ -45,7 +45,7 @@ pub struct SearchParams {
     pub content: Option<String>,
     /// Only messages by this user ID.
     pub author_id: Option<String>,
-    /// Only messages that have one of: link, embed, file, image, video, sound, sticker.
+    /// Only messages that have one of: link, embed, file, image, video, sound, sticker, poll, snapshot.
     pub has: Option<String>,
     /// Only messages mentioning this user ID, or "me".
     pub mentions: Option<String>,
@@ -55,7 +55,7 @@ pub struct SearchParams {
     pub after: Option<String>,
     /// Only pinned (true) or unpinned (false) messages.
     pub pinned: Option<bool>,
-    /// Pagination offset, step 25.
+    /// Zero-based result offset, up to 9975.
     pub offset: Option<u32>,
 }
 
@@ -109,7 +109,7 @@ pub struct MentionsParams {
     /// Page back: only mentions before this message ID.
     pub before: Option<String>,
     /// 1-100, default 25.
-    pub limit: Option<u8>,
+    pub limit: Option<u64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -120,7 +120,7 @@ pub struct ThreadsParams {
     pub query: Option<String>,
     /// true: only archived, false: only active. Default both.
     pub archived: Option<bool>,
-    /// Pagination offset, step 25.
+    /// Zero-based result offset, up to 9975.
     pub offset: Option<u32>,
 }
 
@@ -134,7 +134,7 @@ pub struct UnreadParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct FindUserParams {
-    /// Start of a username, display name or nickname.
+    /// Username, display name or nickname to match.
     pub query: String,
     /// Also search this server's members (needed for people you share no DM with).
     pub guild_id: Option<String>,
@@ -175,3 +175,21 @@ pub struct UnreadChannels {
 pub struct Users {
     pub users: Vec<FoundUser>,
 }
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GuildPage {
+    /// Start after this guild ID. Omit for the first page.
+    pub after: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GetMessage {
+    /// Channel, thread, or DM ID.
+    pub channel_id: String,
+    /// Exact message ID.
+    pub message_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoArguments {}

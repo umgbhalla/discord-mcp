@@ -18,16 +18,7 @@ const LOGIN_WAIT: Duration = Duration::from_secs(150);
 
 #[tool_router(router = auth_router, vis = "pub(super)")]
 impl DiscordServer {
-    #[tool(
-        description = "Sign in to the user's Discord account with a QR code (scanned in the Discord mobile app), or report who is signed in. Call when other tools say you are not logged in.",
-        annotations(
-            title = "Log in to Discord",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
+    #[tool]
     async fn discord_login(
         &self, // T18-T22, A1-A14
         context: RequestContext<RoleServer>,
@@ -112,15 +103,7 @@ impl DiscordServer {
         })
     }
 
-    #[tool(
-        description = "Close the live Discord connection so the user appears offline (unless another Discord client is open). Any later Discord tool call reconnects.",
-        annotations(
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
+    #[tool]
     async fn discord_disconnect(&self) -> ToolResult<CallToolResult> {
         self.discord.disconnect(); // T93
         Ok(done(
