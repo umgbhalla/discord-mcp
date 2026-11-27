@@ -13,8 +13,16 @@ publish.workspace = true
 anyhow.workspace = true
 discord-client = { path = "crates/discord-client" }
 discord-mcp-server = { path = "crates/discord-mcp-server" }
-rmcp = { workspace = true, features = ["server", "transport-io"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["http1", "server", "server-auto", "service", "tokio"] }
+rmcp = { workspace = true, features = ["server", "transport-io", "transport-streamable-http-server"] }
+sha2 = "0.10"
+subtle = "2"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio-util = "0.7"
+tower-service = "0.3"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [lints]

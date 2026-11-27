@@ -1,5 +1,7 @@
 //! MCP server for a personal Discord account. See the README.
 
+mod serve;
+
 use std::{
     io::{BufRead, IsTerminal},
     sync::Arc,
@@ -15,6 +17,7 @@ const USAGE: &str = "discord-mcp - MCP server for your Discord account
 
 Usage:
   discord-mcp                 Run the MCP server on stdio
+  discord-mcp serve           Serve MCP to local clients on http://127.0.0.1:8765/mcp
   discord-mcp login           Log in by scanning a QR code with the Discord mobile app
   discord-mcp login --token   Log in with a token read from stdin
   discord-mcp login --password  Log in with email or phone, password, and MFA if requested
@@ -44,6 +47,8 @@ DISCORD_MCP_GATEWAY_TIMEOUT_SECS sets the handshake and READY wait (default 20).
 DISCORD_MCP_MENTION_WAIT_SECS sets the mention resolution wait (default 5).
 DISCORD_MCP_GATEWAY_LARGE_THRESHOLD sets the large guild cutoff (25 to 250 members).
 DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS caps reconnect backoff (default 60).
+DISCORD_MCP_SERVE_PORT sets the serve port (default 8765); clients send the
+  bearer token from DISCORD_MCP_DATA_DIR/serve.token.
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 
 Opt-in inbox (local store of unread state, history and mentions):
@@ -86,6 +91,18 @@ async fn main() -> Result<()> {
                 .await?
                 .waiting()
                 .await?;
+        }
+        ["serve"] => {
+            let discord = Arc::new(client()?);
+            let inbox = InboxTools {
+                reads: env_flag("DISCORD_MCP_INBOX"),
+                reply: env_flag("DISCORD_MCP_INBOX_REPLY"),
+            };
+            if inbox.reads {
+                discord.enable_inbox(data_dir()?);
+            }
+            discord.start_gateway();
+            serve::run(discord, inbox).await?;
         }
         ["login"] => {
             let username = client()?.login_terminal().await?;

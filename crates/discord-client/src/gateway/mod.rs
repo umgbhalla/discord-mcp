@@ -136,6 +136,7 @@ impl Gateway {
     }
 
     pub fn shutdown(&self) {
+        self.live.drain();
         self.shutdown.store(true, Ordering::Release);
         self.online.send_modify(|(online, epoch)| {
             *online = false;
@@ -648,10 +649,14 @@ impl<S: GatewaySocket> Connection<'_, S> {
                         if let Some(end) = end {
                             self.live.disconnected();
                             self.inbox.disconnected();
-                            let code = if matches!(end, End::Stopped | End::Halt(_)) {
-                                1000
-                            } else {
-                                4000
+                            // A process shutdown keeps the session resumable
+                            // (HOSTS.md Q3); going offline, a halt or a
+                            // credential change ends it.
+                            let draining = self.live.draining();
+                            let code = match end {
+                                End::Halt(_) => 1000,
+                                End::Stopped if !draining => 1000,
+                                _ => 4000,
                             };
                             self.close(code).await;
                             return Ok(end);

@@ -72,6 +72,15 @@ pub struct Discord {
 }
 
 #[cfg(feature = "native")]
+impl Discord {
+    /// Ends the Gateway session resumably, for a serving process that drains
+    /// on a signal. Dropping the client does the same.
+    pub fn shutdown(&self) {
+        self.gateway.shutdown();
+    }
+}
+
+#[cfg(feature = "native")]
 impl Drop for Discord {
     fn drop(&mut self) {
         self.gateway.shutdown();

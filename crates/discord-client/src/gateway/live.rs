@@ -44,9 +44,20 @@ pub struct Live {
     ready: watch::Sender<(Availability, u64)>,
     commands: mpsc::Sender<Value>,
     member_requests: Mutex<HashMap<String, PendingMemberSearch>>,
+    /// The process is shutting down: close the session resumably.
+    draining: std::sync::atomic::AtomicBool,
 }
 
 impl Live {
+    pub(crate) fn drain(&self) {
+        self.draining
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn draining(&self) -> bool {
+        self.draining.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     pub fn new() -> (Self, mpsc::Receiver<Value>) {
         let (commands, command_rx) = mpsc::channel(120);
         (
@@ -55,6 +66,7 @@ impl Live {
                 ready: watch::Sender::new((Availability::Waiting, 0)),
                 commands,
                 member_requests: Mutex::default(),
+                draining: std::sync::atomic::AtomicBool::new(false),
             },
             command_rx,
         )
