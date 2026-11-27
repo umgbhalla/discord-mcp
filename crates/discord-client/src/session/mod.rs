@@ -24,15 +24,43 @@ use crate::{
     transport::Transport,
 };
 
-/// Validates the token, persists it, and makes it live. Returns the username.
-pub(crate) async fn with_token(
-    transport: &Transport,
-    credentials: &Credentials,
-    token: &str,
-) -> Result<String> {
-    let generation = credentials.begin_login()?;
-    let token = credentials::clean(token)?;
-    finish(transport, credentials, generation, token).await
+impl crate::Discord {
+    /// Validates a supplied token and saves it to the selected profile.
+    pub async fn login_with_token(&self, token: &str) -> Result<String> {
+        let generation = self.credentials.begin_login()?;
+        let token = credentials::clean(token)?;
+        finish(&self.transport, &self.credentials, generation, token).await
+    }
+
+    pub async fn start_login(&self) -> Result<LoginSession> {
+        LoginSession::start(self.transport.clone(), self.credentials.clone()).await
+    }
+
+    pub async fn login_terminal(&self) -> Result<String> {
+        let generation = self.credentials.begin_login()?;
+        let token = remote_auth::login(&self.transport, |step| match step {
+            remote_auth::Step::Code(link, deadline) => {
+                let qr = QrCode::new(&link).expect("short URL fits in a QR code");
+                let img = qr
+                    .render::<unicode::Dense1x2>()
+                    .dark_color(unicode::Dense1x2::Light)
+                    .light_color(unicode::Dense1x2::Dark)
+                    .build();
+                eprintln!(
+                    "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
+                    expiry_text(Some(deadline))
+                );
+            }
+            remote_auth::Step::Scanned(name, deadline) => {
+                eprintln!(
+                    "Scanned by {name}. Confirm on your phone. {}",
+                    expiry_text(Some(deadline))
+                );
+            }
+        })
+        .await?;
+        finish(&self.transport, &self.credentials, generation, token).await
+    }
 }
 
 async fn finish(
@@ -47,32 +75,6 @@ async fn finish(
         .context("could not verify the new token")?;
     credentials.save_login(generation, token)?;
     Ok(username)
-}
-
-pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
-    let generation = credentials.begin_login()?;
-    let token = remote_auth::login(transport, |step| match step {
-        remote_auth::Step::Code(link, deadline) => {
-            let qr = QrCode::new(&link).expect("short URL fits in a QR code");
-            let img = qr
-                .render::<unicode::Dense1x2>()
-                .dark_color(unicode::Dense1x2::Light)
-                .light_color(unicode::Dense1x2::Dark)
-                .build();
-            eprintln!(
-                "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
-                expiry_text(Some(deadline))
-            );
-        }
-        remote_auth::Step::Scanned(name, deadline) => {
-            eprintln!(
-                "Scanned by {name}. Confirm on your phone. {}",
-                expiry_text(Some(deadline))
-            );
-        }
-    })
-    .await?;
-    finish(transport, credentials, generation, token).await
 }
 
 #[derive(Clone, Debug)]
@@ -96,10 +98,7 @@ pub struct LoginSession {
 }
 
 impl LoginSession {
-    pub(crate) async fn start(
-        transport: Arc<Transport>,
-        credentials: Arc<Credentials>,
-    ) -> Result<Self> {
+    async fn start(transport: Arc<Transport>, credentials: Arc<Credentials>) -> Result<Self> {
         let generation = credentials.begin_login()?;
         let port = match std::env::var("DISCORD_MCP_LOGIN_PORT") {
             Ok(port) => port

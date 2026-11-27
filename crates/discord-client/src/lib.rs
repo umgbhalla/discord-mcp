@@ -97,18 +97,6 @@ impl Discord {
         self.credentials.has_token()
     }
 
-    pub async fn login_terminal(&self) -> Result<String> {
-        session::terminal(&self.transport, &self.credentials).await
-    }
-
-    pub async fn login_with_token(&self, token: &str) -> Result<String> {
-        session::with_token(&self.transport, &self.credentials, token).await
-    }
-
-    pub async fn start_login(&self) -> Result<LoginSession> {
-        LoginSession::start(self.transport.clone(), self.credentials.clone()).await
-    }
-
     pub fn disconnect(&self) {
         self.gateway.set_online(false);
     }
