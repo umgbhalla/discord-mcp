@@ -32,12 +32,12 @@ pub use api::Query;
 #[cfg(feature = "native")]
 pub use credentials::{clear_profile_login, clear_saved_login};
 #[cfg(feature = "native")]
-pub use gateway::MemberFilter;
+pub use gateway::{MemberFilter, data_dir};
 pub use inbox::{FoundUser, Unread};
 pub use json::ValueExt;
 pub use model::{Channel, Dm, Guild, Message, SearchResult, Thread, User, sidebar_order};
 #[cfg(feature = "native")]
-pub use session::{LoginSession, LoginStatus, data_dir};
+pub use session::{LoginSession, LoginStatus};
 pub use snowflake::{from_unix_ms as snowflake_at, parse as parse_snowflake, rfc3339};
 #[cfg(feature = "native")]
 pub use transport::is_auth_error;

@@ -230,40 +230,34 @@ pub enum Recovery {
     Halt(String),
 }
 
-/// Holds one credential's resume cursor and reconnect history across sockets.
-/// Start a new supervisor when the credential or the requested session changes.
+/// Chooses the next handshake, reconnect delay, or terminal outcome. A host
+/// supplies its committed session cursor when a socket disconnects.
 pub struct GatewaySupervisor {
-    session: GatewaySession,
     failures: u32,
     max_backoff: NonZeroU32,
 }
 
 impl Default for GatewaySupervisor {
     fn default() -> Self {
-        Self::from_session(GatewaySession::default())
+        Self::new(NonZeroU32::new(60).unwrap())
     }
 }
 
 impl GatewaySupervisor {
-    pub fn from_session(session: GatewaySession) -> Self {
+    pub fn new(max_backoff: NonZeroU32) -> Self {
         Self {
-            session,
             failures: 0,
-            max_backoff: NonZeroU32::new(60).unwrap(),
+            max_backoff,
         }
     }
 
-    /// Upper bound for reconnect backoff. A server rate limit still gets
-    /// its full cooldown.
-    pub fn set_max_backoff_seconds(&mut self, seconds: NonZeroU32) {
-        self.max_backoff = seconds;
-    }
-
-    pub fn session(&mut self) -> &mut GatewaySession {
-        &mut self.session
-    }
-
-    pub fn disconnected(&mut self, end: ConnectionEnd, uptime: Duration, jitter: f64) -> Recovery {
+    pub fn disconnected(
+        &mut self,
+        session: &mut GatewaySession,
+        end: ConnectionEnd,
+        uptime: Duration,
+        jitter: f64,
+    ) -> Recovery {
         let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
         if uptime >= maximum {
             self.failures = 0;
@@ -273,31 +267,31 @@ impl GatewaySupervisor {
             ConnectionEnd::Closed(code) => match close_action(code) {
                 CloseAction::Resume => backoff,
                 CloseAction::Identify => {
-                    self.session = GatewaySession::default();
+                    *session = GatewaySession::default();
                     backoff
                 }
                 CloseAction::Throttle => maximum.max(Duration::from_secs(60)),
                 CloseAction::RejectCredential => {
-                    self.session = GatewaySession::default();
+                    *session = GatewaySession::default();
                     return Recovery::RejectCredential;
                 }
                 CloseAction::Stop => {
-                    self.session = GatewaySession::default();
+                    *session = GatewaySession::default();
                     return Recovery::Halt(format!("Discord closed the Gateway with code {code}"));
                 }
             },
             ConnectionEnd::Malformed => {
-                self.session = GatewaySession::default();
+                *session = GatewaySession::default();
                 backoff
             }
             ConnectionEnd::InvalidSession(resumable) => {
-                self.session.invalid_session(resumable);
+                session.invalid_session(resumable);
                 backoff.max(Duration::from_secs_f64(1.0 + 4.0 * jitter.clamp(0.0, 1.0)))
             }
             ConnectionEnd::ReconnectNow if self.failures == 0 => Duration::ZERO,
             ConnectionEnd::ReconnectNow | ConnectionEnd::Reconnect => backoff,
             ConnectionEnd::Stopped => {
-                self.session = GatewaySession::default();
+                *session = GatewaySession::default();
                 return Recovery::Stopped;
             }
             ConnectionEnd::Halt(reason) => return Recovery::Halt(reason),
@@ -431,25 +425,46 @@ mod tests {
     #[test]
     fn disconnect_policy_preserves_only_eligible_replay_cursors() {
         let mut host = GatewaySupervisor::default();
-        host.session().dispatch("READY", &json!({"user":{"id":"3"},"session_id":"fixture","resume_gateway_url":"wss://gateway.discord.gg"}), 9, 1, 1, |_| Ok::<_,()>(())).unwrap();
+        let mut session = GatewaySession::default();
+        session.dispatch("READY", &json!({"user":{"id":"3"},"session_id":"fixture","resume_gateway_url":"wss://gateway.discord.gg"}), 9, 1, 1, |_| Ok::<_,()>(())).unwrap();
         assert_eq!(
-            host.disconnected(ConnectionEnd::ReconnectNow, Duration::ZERO, 0.5),
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::ReconnectNow,
+                Duration::ZERO,
+                0.5
+            ),
             Recovery::RetryAfter(Duration::ZERO)
         );
         assert_eq!(
-            host.disconnected(ConnectionEnd::InvalidSession(true), Duration::ZERO, 0.5),
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::InvalidSession(true),
+                Duration::ZERO,
+                0.5
+            ),
             Recovery::RetryAfter(Duration::from_secs(3))
         );
-        assert_eq!(host.session().sequence(), Some(9));
+        assert_eq!(session.sequence(), Some(9));
         assert_eq!(
-            host.disconnected(ConnectionEnd::Closed(4008), Duration::ZERO, 0.5),
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::Closed(4008),
+                Duration::ZERO,
+                0.5
+            ),
             Recovery::RetryAfter(Duration::from_secs(60))
         );
         assert_eq!(
-            host.disconnected(ConnectionEnd::Closed(4004), Duration::ZERO, 0.5),
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::Closed(4004),
+                Duration::ZERO,
+                0.5
+            ),
             Recovery::RejectCredential
         );
-        assert!(host.session().checkpoint().is_none());
+        assert!(session.checkpoint().is_none());
     }
 
     #[test]

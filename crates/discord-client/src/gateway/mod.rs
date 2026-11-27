@@ -8,6 +8,7 @@ mod live;
 mod members;
 pub use members::MemberFilter;
 mod writer;
+pub use writer::data_dir;
 
 use std::{
     collections::VecDeque,
@@ -197,6 +198,16 @@ impl Gateway {
             .context("Discord session changed during the member search")
     }
 
+    async fn member_chunks(
+        &self,
+        guilds: &[&str],
+        filter: MemberFilter<'_>,
+        presences: bool,
+    ) -> Result<Vec<Value>> {
+        self.live.wait_ready(ready_timeout()?).await?;
+        self.live.member_chunks(guilds, filter, presences).await
+    }
+
     /// Names role and channel mentions, with a short wait after connecting.
     pub async fn resolve_mentions(&self, texts: Vec<&mut String>) {
         if !texts.iter().any(|t| t.contains("<@&") || t.contains("<#")) {
@@ -234,7 +245,8 @@ impl Gateway {
                 return;
             }
         };
-        let mut supervisor = GatewaySupervisor::default();
+        let mut session = GatewaySession::default();
+        let mut supervisor = GatewaySupervisor::new(maximum);
         let mut previous = None;
         let mut blocked = false;
         let mut writer = None;
@@ -248,8 +260,8 @@ impl Gateway {
             let (generation, token) = credentials.snapshot();
             if previous != Some((generation, epoch)) {
                 previous = Some((generation, epoch));
-                supervisor = GatewaySupervisor::default();
-                supervisor.set_max_backoff_seconds(maximum);
+                session = GatewaySession::default();
+                supervisor = GatewaySupervisor::new(maximum);
                 writer = None;
                 blocked = false;
                 self.live.reset();
@@ -271,7 +283,7 @@ impl Gateway {
                 &credentials,
                 (&self.live, &self.inbox),
                 &token,
-                supervisor.session(),
+                &mut session,
                 &mut writer,
                 &mut wants,
                 (generation, epoch),
@@ -293,21 +305,22 @@ impl Gateway {
                     End::Reconnect
                 }
             };
-            let delay = match supervisor.disconnected(end, started.elapsed(), jitter()) {
-                Recovery::RetryAfter(delay) => delay,
-                Recovery::Stopped => continue,
-                Recovery::RejectCredential => {
-                    credentials.reject_generation(generation);
-                    continue;
-                }
-                Recovery::Halt(reason) => {
-                    tracing::warn!(target: "discord_mcp::gateway", "{reason}");
-                    self.live.fail(reason);
-                    writer = None;
-                    blocked = true;
-                    continue;
-                }
-            };
+            let delay =
+                match supervisor.disconnected(&mut session, end, started.elapsed(), jitter()) {
+                    Recovery::RetryAfter(delay) => delay,
+                    Recovery::Stopped => continue,
+                    Recovery::RejectCredential => {
+                        credentials.reject_generation(generation);
+                        continue;
+                    }
+                    Recovery::Halt(reason) => {
+                        tracing::warn!(target: "discord_mcp::gateway", "{reason}");
+                        self.live.fail(reason);
+                        writer = None;
+                        blocked = true;
+                        continue;
+                    }
+                };
             tokio::select! {
                 () = tokio::time::sleep(delay) => (),
                 _ = wants.token.changed() => (),
@@ -328,10 +341,8 @@ impl crate::Discord {
     ) -> Result<Vec<Value>> {
         let (generation, _) = self.credentials.snapshot();
         self.connect_gateway()?;
-        self.gateway.live.wait_ready(ready_timeout()?).await?;
         let chunks = self
             .gateway
-            .live
             .member_chunks(guilds, filter, presences)
             .await?;
         self.credentials
@@ -901,9 +912,14 @@ mod tests {
                 .unwrap(),
             End::InvalidSession(false)
         );
-        let mut host = GatewaySupervisor::from_session(session);
-        host.disconnected(End::InvalidSession(false), Duration::ZERO, 0.5);
-        assert!(host.session().resume_payload("fixture").is_none());
+        let mut host = GatewaySupervisor::default();
+        host.disconnected(
+            &mut session,
+            End::InvalidSession(false),
+            Duration::ZERO,
+            0.5,
+        );
+        assert!(session.resume_payload("fixture").is_none());
         drop(writer);
         std::fs::remove_dir_all(dir).unwrap();
         drop(online);
