@@ -810,7 +810,10 @@ impl<S: GatewaySocket> Connection<'_, S> {
             tokio::time::timeout(Duration::from_secs(1), self.ws.send(Message::close(frame))).await;
     }
 
+    /// End a session the caller stopped. A process shutdown keeps it
+    /// resumable (4000, HOSTS.md Q3); otherwise `code` (1000 ends it).
     async fn stop(&mut self, code: u16) -> End {
+        let code = if self.live.draining() { 4000 } else { code };
         self.close(code).await;
         End::Stopped
     }
@@ -1016,6 +1019,60 @@ mod tests {
         assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 6);
         drop((store, db, inbox, writer));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// L2 (HOSTS.md Q3): going offline ends the session (1000); a process
+    /// shutdown closes it resumably (4000) so the next start can Resume.
+    #[tokio::test]
+    async fn shutdown_closes_resumably_and_going_offline_does_not() {
+        for draining in [false, true] {
+            let credentials = Credentials::fixture("fixture");
+            let transport = Transport::new().unwrap();
+            let inbox = Inbox::new();
+            let (live, commands) = Live::new();
+            let (online, wanted) = watch::channel((true, 0));
+            let mut wants = Wants {
+                token: credentials.subscribe(),
+                online: wanted,
+                commands,
+            };
+            let mut connection = Connection {
+                ws: FixtureSocket::default(),
+                compression: CompressionMode::Stream,
+                encoding: Encoding::Json,
+                resume_host: false,
+                inflater: Inflater::new(),
+                transport: &transport,
+                credentials: &credentials,
+                live: &live,
+                inbox: &inbox,
+                token: "fixture".to_owned(),
+                generation: 0,
+                timeout: Duration::from_secs(20),
+                threshold: None,
+                sent: VecDeque::new(),
+                supervisor: &mut GatewaySupervisor::default(),
+            };
+            if draining {
+                live.drain();
+            }
+            online.send_replace((false, 1));
+            let mut session = GatewaySession::default();
+            let mut writer = None;
+            let end = connection
+                .run(
+                    &mut session,
+                    &mut writer,
+                    &mut wants,
+                    (Instant::now(), Duration::from_secs(30)),
+                    (0, 0),
+                )
+                .await
+                .unwrap();
+            assert_eq!(end, End::Stopped);
+            let expected = if draining { 4000 } else { 1000 };
+            assert_eq!(connection.ws.closes, [expected], "draining={draining}");
+        }
     }
 
     #[tokio::test]
