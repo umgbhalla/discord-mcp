@@ -15,9 +15,32 @@ impl State {
     }
 
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        self.add_guild(data);
         let guild = data["id"].string();
-        let mut ops = self.guild_scopes(&guild, now);
+        let mut ops = Vec::new();
+        if data["unavailable"] != true {
+            for field in ["channels", "threads"] {
+                let Some(present) = data[field].as_array() else {
+                    continue;
+                };
+                let present: std::collections::HashSet<_> =
+                    present.iter().filter_map(|c| c["id"].as_str()).collect();
+                let gone: Vec<_> = self
+                    .channels
+                    .iter()
+                    .filter(|(id, c)| {
+                        c.guild_id.as_deref() == Some(&guild)
+                            && super::channel::is_thread(c.kind) == (field == "threads")
+                            && !present.contains(id.as_str())
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in gone {
+                    ops.extend(self.on_channel_delete(&serde_json::json!({"id":id}), now));
+                }
+            }
+        }
+        self.add_guild(data);
+        ops.extend(self.guild_scopes(&guild, now));
         ops.extend(self.feature_ops(&guild));
         ops
     }

@@ -3,6 +3,35 @@ use crate::json::ValueExt;
 use serde_json::Value;
 
 impl State {
+    pub(super) fn on_thread_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let mut ops = self.on_channel_update(data, now);
+        if data["newly_created"] != true {
+            return ops;
+        }
+        let Some(parent) = data["parent_id"].as_str() else {
+            return ops;
+        };
+        let Some(channel) = self
+            .channels
+            .get_mut(parent)
+            .filter(|c| matches!(c.kind, 15 | 16))
+        else {
+            return ops;
+        };
+        let thread = data["id"].snowflake();
+        channel.last_message_id = channel.last_message_id.max(thread);
+        ops.extend(self.scope(parent, now).map(Op::Scope));
+        if data["owner_id"].as_str() == Some(&self.my_id) {
+            let read = self.read_states.entry(parent.to_owned()).or_default();
+            if read.last_acked_id.is_none_or(|id| thread >= id) {
+                read.last_acked_id = Some(thread);
+                read.mention_count = Some(0);
+                ops.push(read.op(parent));
+            }
+        }
+        ops
+    }
+
     pub(super) fn on_thread_list_sync(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild = data["guild_id"].string();
         let threads: std::collections::HashSet<_> = data["threads"]

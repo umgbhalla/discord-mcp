@@ -183,6 +183,9 @@ struct ChannelInfo {
     archived: bool,
     locked: bool,
     message_request: bool,
+    recipients: Vec<String>,
+    explicit_name: bool,
+    last_create: u64,
     spam: bool,
     member: Value,
 }
@@ -213,7 +216,11 @@ impl State {
             "GUILD_UPDATE" => self.on_guild_update(data, now),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.on_role_update(data, now),
             "GUILD_ROLE_DELETE" => self.on_role_delete(data, now),
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+            "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {
+                self.recipient_change(event, data, now)
+            }
+            "THREAD_CREATE" => self.on_thread_create(data, now),
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_UPDATE" => {
                 self.on_channel_update(data, now)
             }
             "THREAD_MEMBER_UPDATE" | "THREAD_MEMBERS_UPDATE" => {

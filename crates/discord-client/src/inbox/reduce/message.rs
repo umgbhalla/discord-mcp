@@ -138,7 +138,8 @@ impl State {
             // A message does not establish channel type, membership, or access.
             return Vec::new();
         };
-        let advances = message_id > channel.last_message_id;
+        let advances = message_id > channel.last_create;
+        channel.last_create = channel.last_create.max(message_id);
         channel.last_message_id = channel.last_message_id.max(message_id);
 
         if self.channel_denied(&channel_id) {

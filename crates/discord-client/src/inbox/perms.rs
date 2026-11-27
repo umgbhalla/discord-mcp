@@ -30,6 +30,12 @@ pub struct Overwrite {
 }
 
 impl Overwrite {
+    pub(super) fn unknown_role_deny(&self, guild: &str) -> bool {
+        !self.member
+            && self.id != guild
+            && self.deny & (VIEW_CHANNEL | READ_MESSAGE_HISTORY | CONNECT) != 0
+    }
+
     pub fn parse_all(channel: &Value) -> Vec<Self> {
         channel["permission_overwrites"]
             .items()

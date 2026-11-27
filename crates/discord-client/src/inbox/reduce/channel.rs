@@ -154,6 +154,15 @@ impl State {
         } else {
             (channel, false)
         };
+        if !self.my_roles.contains_key(guild_id)
+            && guild.owner_id != self.my_id
+            && target
+                .overwrites
+                .iter()
+                .any(|o| o.unknown_role_deny(guild_id))
+        {
+            return None;
+        }
         let p = perms::in_channel(base, &target.overwrites, guild_id, &self.my_id, my_roles);
         let has = |bit| p & bit != 0;
         let may_view = has(perms::VIEW_CHANNEL)
@@ -208,6 +217,25 @@ impl State {
                 ValueExt::opt_string,
             ),
             last_message_id,
+            last_create: previous.map_or(last_message_id, |c| c.last_create),
+            explicit_name: channel.get("name").map_or_else(
+                || previous.is_some_and(|c| c.explicit_name),
+                |v| v.as_str().is_some_and(|s| !s.is_empty()),
+            ),
+            recipients: if channel["recipients"].is_array() || channel["recipient_ids"].is_array() {
+                channel["recipient_ids"]
+                    .items()
+                    .filter_map(Value::as_str)
+                    .chain(
+                        channel["recipients"]
+                            .items()
+                            .filter_map(|u| u["id"].as_str()),
+                    )
+                    .map(str::to_owned)
+                    .collect()
+            } else {
+                previous.map(|c| c.recipients.clone()).unwrap_or_default()
+            },
             kind: channel["type"]
                 .as_u64()
                 .unwrap_or_else(|| previous.map_or(0, |c| c.kind)),
@@ -238,6 +266,41 @@ impl State {
             overwrites,
         };
         self.channels.insert(id, info);
+    }
+
+    pub(super) fn recipient_change(&mut self, event: &str, data: &Value, now: u64) -> Vec<Op> {
+        let id = data["channel_id"].string();
+        let user = &data["user"];
+        let Some(recipient) = user["id"].as_str() else {
+            return Vec::new();
+        };
+        if event == "CHANNEL_RECIPIENT_REMOVE" && recipient == self.my_id {
+            return self.on_channel_delete(&serde_json::json!({"id":id}), now);
+        }
+        self.add_user(user);
+        let Some(c) = self.channels.get_mut(&id).filter(|c| c.kind == 3) else {
+            return Vec::new();
+        };
+        if event == "CHANNEL_RECIPIENT_ADD" {
+            if !c.recipients.iter().any(|u| u == recipient) {
+                c.recipients.push(recipient.to_owned());
+            }
+        } else {
+            c.recipients.retain(|u| u != recipient);
+        }
+        if !c.explicit_name {
+            c.name = c
+                .recipients
+                .iter()
+                .map(|u| {
+                    self.users
+                        .get(u)
+                        .map_or_else(|| u.clone(), |user| format!("@{}", user.username))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        self.scope(&id, now).map(Op::Scope).into_iter().collect()
     }
 
     /// Names a DM after its recipients (`recipient_ids` in READY).
