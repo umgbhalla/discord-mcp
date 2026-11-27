@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use super::{
     coverage::{self, Interval},
-    reduce::{Grants, Op, ScopeRecord},
+    reduce::{Grants, Op, Reaction, ScopeRecord},
     sql::{Arg, Backend, Db, Row, count, key, opt_key},
 };
 
@@ -753,6 +753,11 @@ fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) -> Result<i64
             message_id,
             fields,
         } => patch_message(db, *channel_id, *message_id, fields, revision)?,
+        Op::Reaction {
+            channel_id,
+            message_id,
+            change,
+        } => react(db, *channel_id, *message_id, change, revision)?,
         Op::MessageDelete {
             channel_id,
             message_ids,
@@ -922,6 +927,39 @@ fn patch_message(
     Ok(())
 }
 
+/// Applies a reaction change to a cached, undeleted message; reactions on
+/// messages the store never saw are dropped.
+fn react(
+    db: &mut dyn Db,
+    channel_id: u64,
+    message_id: u64,
+    change: &Reaction,
+    revision: i64,
+) -> Result<()> {
+    let rows = db.query(
+        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0",
+        &[key(channel_id), key(message_id)],
+    )?;
+    let Some(mut body) = rows
+        .first()
+        .and_then(|r| r[0].text())
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+    else {
+        return Ok(());
+    };
+    change.apply_to(&mut body);
+    db.query(
+        "UPDATE message SET body = ?3, revision = ?4 WHERE channel_id = ?1 AND message_id = ?2",
+        &[
+            key(channel_id),
+            key(message_id),
+            body.to_string().into(),
+            Arg::Int(revision),
+        ],
+    )?;
+    Ok(())
+}
+
 fn fill_missing(target: &mut Value, source: &Value) {
     if !target.is_object() {
         *target = Value::Object(Map::new());
@@ -1073,6 +1111,26 @@ mod tests {
         let edited = store.message(100, 601).unwrap().unwrap();
         assert_eq!(edited["content"], "edited");
         assert_eq!(edited["author"]["username"], "bob");
+        let thumbs = json!({"id": null, "name": "👍"});
+        let reaction = |message_id| Op::Reaction {
+            channel_id: 100,
+            message_id,
+            change: Reaction::Add {
+                emoji: thumbs.clone(),
+                me: true,
+                burst: false,
+            },
+        };
+        store
+            .apply(session, &[reaction(601), reaction(999)])
+            .unwrap();
+        let reacted = store.message(100, 601).unwrap().unwrap();
+        assert_eq!(reacted["reactions"][0]["count"], 1);
+        assert_eq!(reacted["reactions"][0]["me"], true);
+        assert!(
+            store.message(100, 999).unwrap().is_none(),
+            "no row for an uncached message"
+        );
         assert_eq!(
             store.coverage(100).unwrap(),
             [Interval {

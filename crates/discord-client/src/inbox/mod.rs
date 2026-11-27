@@ -23,4 +23,4 @@ pub mod tracker;
 
 #[cfg(feature = "native")]
 pub(crate) use self::hub::Inbox;
-pub use self::reduce::{FoundUser, Grants, Op, ScopeRecord, State, Unread};
+pub use self::reduce::{FoundUser, Grants, Op, Reaction, ScopeRecord, State, Unread};
