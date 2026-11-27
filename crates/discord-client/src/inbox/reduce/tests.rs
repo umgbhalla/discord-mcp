@@ -546,3 +546,26 @@ fn role_inventory_revokes_overwrites_and_mention_roles() {
     }));
     assert_eq!(state.resolve_mentions("<@&77>"), "<@&77>");
 }
+
+#[test]
+fn stale_delta_cannot_introduce_a_badge_and_null_clears_last_viewed() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["read_state"]["version"] = 7.into();
+    data["read_state"]["entries"][0]["last_viewed"] = 30.into();
+    state.apply("READY", &data, NOW);
+    data["read_state"] = json!({"version":5, "partial":true,"entries":[
+        {"id":"1","read_state_type":2,"badge_count":99,"last_acked_id":"3"}
+    ]});
+    state.apply("READY", &data, NOW);
+    assert!(!state.features.get("1").is_some_and(|f| f.contains_key(&2)));
+    let ack = json!({"channel_id":"100","message_id":"450","version":8});
+    state.apply("MESSAGE_ACK", &ack, NOW);
+    assert_eq!(state.read_states["100"].last_viewed, Some(30));
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"450","version":9,"last_viewed":null}),
+        NOW,
+    );
+    assert_eq!(state.read_states["100"].last_viewed, None);
+}
