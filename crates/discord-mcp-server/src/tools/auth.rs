@@ -9,25 +9,13 @@ use rmcp::{
     service::{RequestContext, RoleServer},
     tool, tool_router,
 };
-use std::{sync::Arc, time::Duration};
 
 /// Key of the login URL elicitation in multi round-trip requests.
 const LOGIN_INPUT: &str = "discord_login";
-/// How long `discord_login` waits for the user to scan and confirm.
-const LOGIN_WAIT: Duration = Duration::from_secs(150);
 
 #[tool_router(router = auth_router, vis = "pub(super)")]
 impl DiscordServer {
-    #[tool(
-        description = "Sign in to the user's Discord account with a QR code (scanned in the Discord mobile app), or report who is signed in. Call when other tools say you are not logged in.",
-        annotations(
-            title = "Log in to Discord",
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
+    #[tool]
     async fn discord_login(
         &self, // T18-T22, A1-A14
         context: RequestContext<RoleServer>,
@@ -47,20 +35,22 @@ impl DiscordServer {
             }
         }
 
-        let session = self.login_session().await.map_err(|e| tool_error(&e))?;
-        let message = "Scan the QR code on this page with the Discord mobile app to log in.";
-
         // MRTR retry (2026-07-28): the user has been shown the URL.
         if let Some(response) = responses.as_ref().and_then(|r| r.get(LOGIN_INPUT)) {
             let accepted = serde_json::from_value::<ElicitResult>(response.clone())
                 .is_ok_and(|r| r.action == ElicitationAction::Accept);
-            return Ok(if accepted {
-                Self::await_login(&session).await
-            } else {
-                text("Login cancelled.")
-            });
+            if !accepted {
+                return Ok(text("Login cancelled."));
+            }
+            let session = self.current_login().await;
+            return Ok(session.as_deref().map_or_else(
+                || text("Login session expired. Call discord_login to get a new code."),
+                Self::login_progress,
+            ));
         }
 
+        let session = self.login_session().await.map_err(|e| tool_error(&e))?;
+        let message = "Scan the QR code on this page with the Discord mobile app to log in.";
         let url_elicitation = context
             .client_capabilities()
             .and_then(|c| c.elicitation)
@@ -91,7 +81,7 @@ impl DiscordServer {
                 .map_err(|e| e.to_string())?;
             return Ok(
                 match context.peer.elicit_url(message, url, LOGIN_INPUT).await {
-                    Ok(ElicitationAction::Accept) => Self::await_login(&session).await,
+                    Ok(ElicitationAction::Accept) => Self::login_progress(&session),
                     Ok(_) => text("Login cancelled."),
                     Err(e) => text(format!(
                         "Open {} in a browser and scan the QR code with the Discord mobile app, then call discord_login again. ({e})",
@@ -112,15 +102,7 @@ impl DiscordServer {
         })
     }
 
-    #[tool(
-        description = "Close the live Discord connection so the user appears offline (unless another Discord client is open). Any later Discord tool call reconnects.",
-        annotations(
-            read_only_hint = false,
-            destructive_hint = false,
-            idempotent_hint = true,
-            open_world_hint = true
-        )
-    )]
+    #[tool]
     async fn discord_disconnect(&self) -> ToolResult<CallToolResult> {
         self.discord.disconnect(); // T93
         Ok(done(
@@ -130,21 +112,8 @@ impl DiscordServer {
 }
 
 impl DiscordServer {
-    /// Reuses a running QR login session, or starts a new one.
-    async fn login_session(&self) -> anyhow::Result<Arc<LoginSession>> {
-        let mut slot = self.login.lock().await;
-        if let Some(session) = slot.as_ref()
-            && !session.status().is_final()
-        {
-            return Ok(session.clone());
-        }
-        let session = Arc::new(self.discord.start_login().await?);
-        *slot = Some(session.clone());
-        Ok(session)
-    }
-
-    async fn await_login(session: &LoginSession) -> CallToolResponse {
-        match session.wait(LOGIN_WAIT).await {
+    fn login_progress(session: &LoginSession) -> CallToolResponse {
+        match session.status() {
             LoginStatus::Done(name) => text(format!("Logged in as {name}.")),
             LoginStatus::Failed(e) => text(format!(
                 "Login failed: {e}. Call discord_login to get a new code."

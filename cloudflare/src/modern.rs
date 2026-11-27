@@ -7,12 +7,11 @@ use std::future::Future;
 
 use serde_json::{Value, json};
 
-use crate::protocol::{INSTRUCTIONS, known_tool, tool_definitions, tool_result};
+use discord_mcp_server::contract::{self, LEGACY_VERSIONS, MODERN_VERSION, SUPPORTED_VERSIONS};
 
-pub const VERSION: &str = "2026-07-28";
+use crate::protocol::{self, tool_definitions, tool_result};
+
 const VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
-/// Every version this server answers, across both eras.
-const SUPPORTED: [&str; 3] = ["2025-06-18", "2025-11-25", VERSION];
 
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_REQUEST: i64 = -32600;
@@ -34,11 +33,14 @@ pub struct Reply {
 
 /// Whether a request belongs to the modern, per-request-metadata era.
 pub fn is_modern(body: &Value, headers: &Headers) -> bool {
-    body["params"]["_meta"].get(VERSION_META).is_some()
+    body["method"] == "server/discover"
+        || headers.method.is_some()
+        || headers.name.is_some()
+        || body["params"]["_meta"].get(VERSION_META).is_some()
         || headers
             .version
             .as_deref()
-            .is_some_and(|v| !SUPPORTED[..2].contains(&v))
+            .is_some_and(|v| !LEGACY_VERSIONS.contains(&v))
 }
 
 pub async fn dispatch<F, Fut>(body: Value, headers: &Headers, inbox: bool, read: F) -> Reply
@@ -89,12 +91,12 @@ where
             None,
         );
     }
-    if header_version != VERSION {
+    if header_version != MODERN_VERSION {
         return error(
             400,
             UNSUPPORTED_PROTOCOL_VERSION,
             "Unsupported protocol version",
-            Some(json!({"requested": header_version, "supported": SUPPORTED})),
+            Some(json!({"requested": header_version, "supported": SUPPORTED_VERSIONS})),
         );
     }
     if headers.method.as_deref() != Some(method) {
@@ -109,12 +111,34 @@ where
         );
     }
 
+    let name_field = match method {
+        "tools/call" | "prompts/get" => Some("name"),
+        "resources/read" => Some("uri"),
+        _ => None,
+    };
+    if let Some(field) = name_field {
+        let name = body["params"][field].as_str();
+        let header = headers.name.as_deref().and_then(decode_header);
+        if name.is_none_or(str::is_empty) || header.as_deref() != name {
+            return error(
+                400,
+                HEADER_MISMATCH,
+                &format!(
+                    "Header mismatch: Mcp-Name header value '{}' does not match body value '{}'",
+                    header.as_deref().unwrap_or(""),
+                    name.unwrap_or(""),
+                ),
+                None,
+            );
+        }
+    }
+
     let result = match method {
         "server/discover" => json!({
             "resultType": "complete",
-            "supportedVersions": SUPPORTED,
+            "supportedVersions": SUPPORTED_VERSIONS,
             "capabilities": {"tools": {}},
-            "instructions": INSTRUCTIONS,
+            "instructions": contract::instructions(true, inbox),
             "ttlMs": 0,
             "cacheScope": "private",
             "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "discord-mcp-cloudflare", "version": "0.1.0"}},
@@ -123,32 +147,15 @@ where
             "resultType": "complete",
             "tools": tool_definitions(inbox),
             "ttlMs": 0,
-            "cacheScope": "public",
+            "cacheScope": "private",
         }),
         "tools/call" => {
             let name = body["params"]["name"].as_str().unwrap_or_default();
-            match headers.name.as_deref().map(decode_header) {
-                Some(Some(header)) if header == name => {}
-                other => {
-                    let shown = other.flatten().unwrap_or_default();
-                    return error(
-                        400,
-                        HEADER_MISMATCH,
-                        &format!(
-                            "Header mismatch: Mcp-Name header value '{shown}' does not match body value '{name}'"
-                        ),
-                        None,
-                    );
-                }
-            }
             let arguments = body["params"]
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let outcome = match known_tool(name, inbox) {
-                Some(tool) => read(tool.to_owned(), arguments).await,
-                None => Err(format!("Unknown read tool: {name}")),
-            };
+            let outcome = protocol::call(name, arguments, inbox, read).await;
             let mut result = tool_result(outcome);
             result["resultType"] = json!("complete");
             result
@@ -171,10 +178,15 @@ fn decode_header(value: &str) -> Option<String> {
     else {
         return Some(value.to_owned());
     };
+    let data = encoded.trim_end_matches('=');
+    let padding = encoded.len() - data.len();
+    if encoded.len() % 4 != 0 || padding > 2 {
+        return None;
+    }
     let mut bits = 0u32;
     let mut count = 0;
-    let mut out = Vec::with_capacity(encoded.len() * 3 / 4);
-    for byte in encoded.bytes().filter(|b| *b != b'=') {
+    let mut out = Vec::with_capacity(data.len() / 4 * 3 + 2);
+    for byte in data.bytes() {
         let sextet = match byte {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
@@ -189,6 +201,9 @@ fn decode_header(value: &str) -> Option<String> {
             count -= 8;
             out.push(u8::try_from((bits >> count) & 0xff).ok()?);
         }
+    }
+    if bits & ((1 << count) - 1) != 0 {
+        return None;
     }
     String::from_utf8(out).ok()
 }
@@ -205,5 +220,7 @@ mod tests {
             Some("Hello, 世界")
         );
         assert_eq!(decode_header("=?base64?!!?="), None);
+        assert_eq!(decode_header("=?base64?Z=g=?="), None);
+        assert_eq!(decode_header("=?base64?Zh==?="), None);
     }
 }
