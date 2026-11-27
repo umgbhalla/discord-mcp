@@ -270,12 +270,10 @@ mod tests {
             live.handle("RATE_LIMITED", &json!({"opcode":8,"retry_after":1.25,"meta":{"guild_id":"42","nonce":cmd["d"]["nonce"]}}));
         };
         let (result, ()) = tokio::join!(request, answer);
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("retry_after 1.25s")
-        );
+        let Err(error) = result else {
+            panic!("a rate-limited request succeeded")
+        };
+        assert!(error.to_string().contains("retry_after 1.25s"));
         assert!(commands.try_recv().is_err());
     }
 
