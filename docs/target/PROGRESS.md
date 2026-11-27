@@ -43,9 +43,14 @@ activity and webhooks, and is proven against Discord on Pantheon.
 
 ## Working rules
 
-- **Order is fixed:** Phase A (crate infrastructure) completes before Phase B
-  (runtime design for a hosted instance and a local headless instance), and
-  Phase B completes before Phase C (the hosted service, activation and proof).
+- **Slice first, then widen.** One thin vertical slice (below) runs through
+  every phase before any phase is widened. Phases keep their order inside the
+  slice (A, then B, then C), but a phase is only "done enough for the slice"
+  until the slice is green. After that, each widening round is picked from a
+  measured gap and closes on one measurable exit (journey count, a latency or
+  call-count number, a Pantheon pass). Work that moves no slice exit waits.
+- **Confirm the path is live before changing it** (call sites, routing, a
+  journey that exercises it). See the 2026-11-28 correction in the log.
 - **Single agent, end to end.** One builder works the phases in order. No
   parallel lanes and no concurrent compiles: one `cargo` invocation at a time,
   at low priority, reusing the warm workspace `target/`. Read-only research may
@@ -53,10 +58,35 @@ activity and webhooks, and is proven against Discord on Pantheon.
 - This file is edited in place as work lands: tasks are added, merged,
   condensed or dropped with a reason; finished detail is condensed into the log.
 
+## The slice (current focus)
+
+Feature: **a warm inbox read, hosted**. One account's `AccountInbox` syncs,
+sleeps, wakes, resumes and serves a verified inbox with zero Discord calls, then
+does it deployed and then against Pantheon. Each step touches one phase, about
+the stated share of it, and exits on one check.
+
+| ID | Step | Phase share | Depends | Status | Exit check |
+|---|---|---|---|---|---|
+| S1 | Phase A to slice level: A1–A11 done; A12 deferred | A ≈ 90% | — | done | gate PASS; tests 178 + 15; journeys 4/6 (`e929b7d`) |
+| S2 | Decision memo `docs/target/HOSTS.md` answering only Q1, Q3, Q6, Q12; Q2, Q4, Q5, Q7–Q11, Q13 listed as open | B ≈ 30% | S1 | todo | Memo committed; each answer names the C1 task it constrains |
+| S3 | H0 baseline, then restart (H3/H4: Resume from the checkpoint, not Identify) and eviction (H7/H8: warm read, 0 upstream calls, no `syncing`) | C1 ≈ 40% | S2 | todo | Journeys 6/6; H0 fact table filled |
+| S4 | Deploy one isolated account (D1) and record cold time to first rows, warm p50, Discord calls per read (D2 subset) | C4 ≈ 20% | S3 | blocked: owner Cloudflare approval and secrets | Numbers in `docs/target/evidence/` |
+| S5 | Pantheon V1 only (a DM updates unread and mentions), native then hosted (E1, E2, E3 subset) | C5 ≈ 10% | S4 | blocked: owner bot and test account | V1 evidence file, native and hosted |
+
+**Not before the slice is green:** A12 and other "one engine" polish (the
+activity/outbox move waits for C3); the full HOSTS.md (Q1–Q13); C2 breadth,
+register rows, message-data and dispatch families; C3 webhooks; writes (W) and
+private networking (NET); parallel lanes or concurrent compiles.
+
+**After the slice:** rest of C1 (H1, H2, H5, H6, H9–H11), C2 access and READY
+subsets (B1, B2), C3 (X1, X2), D2–D4, E3–E5, then the remaining HOSTS.md
+questions, each as a measured gap.
+
 ## Critical path
 
 ```text
-Phase A  crate infrastructure: discord-client as a host-agnostic engine        ◀ CURRENT
+Slice    S1 ▶ S2 ▶ S3 ▶ S4 ▶ S5   (thin: one feature through every phase)       ◀ CURRENT: S2
+Phase A  crate infrastructure: discord-client as a host-agnostic engine        (slice level done)
           platform adapters (REST, Gateway socket, clock, SQLite, scheduling, secrets),
           portable sync engine, one MCP contract, Worker duplication removed
 Phase B  runtime design: hosted instance (Worker + AccountInbox) and
@@ -104,9 +134,9 @@ addressed). Worker journeys 3/6 PASS on 2026-11-27 (restart, eviction, protocol 
 | A9 | Engine facade `discord_client::engine::Runtime`: a host supplies its `Platform`, tracker view, preloaded marker and optional cached guild; a blanket `impl Host for R: Runtime` writes the inbox host once (clock, secure randomness via `Clock::fill_random`, `fetch` over `Http`, `guild_of`, background pause). `Discord` implements `Platform` (its REST, Gateway connector, system clock, wake slot, credential) and `Runtime`; its hand-written `Host` impl is gone. The Worker moves onto `Runtime` in A10 | A5–A8 | done | gate PASS (no module cycle); tests 178/178 + 13/13 |
 | A10 | Worker platform (`cloudflare/src/platform.rs`): `WorkerClock` (Date, Delay, crypto), `DoAlarm` scheduler, `WorkerSocket` (event pump into a channel, no self-borrow) and `GatewayConnector` for `DiscordNetwork`. `Account` implements `Http` (read-only GET), `CredentialSource`, `Platform` and `engine::Runtime`; its hand-written `Host` is gone; the inbox gateway loop runs on the ports. `Scheduler` is now async (DO alarms are). Moved on: the Worker REST tool layer and the 429 string match go with A11; restart/eviction failures are C1 (H3/H4, H7/H8) | A9 | done | gate PASS; tests 178/178; journeys 3/6 (no regression) |
 | A11 | One tool dispatch for both surfaces: every hosted read runs from `discord_mcp_server::reads` (12 tools; `find_user_without_session` for hosts without a live Gateway) over `rest::Rest<H: Http>`, used by the native rmcp handlers (adding only live mention naming and the Gateway member search) and by the Worker's live path `params::read` (structured errors via `ToolFailure::from_error`); hosted `unread` runs on the shared driver and reducer. Version negotiation and JSON-RPC -32602 fixed (journey `protocol` PASS). Contract parity test over all shared reads (fixed `pinned_at` and `context` schemas); search now returns hit context on both surfaces; hosted `get_message` returns the model. Worker read code 1,049 → 454 lines | A10 | done | gate PASS; tests 178 + 15; journeys 4/6 |
-| A12 | Layering cleanup: activity and outbox store into `discord-client` (portable SQL) for both hosts; remove or schedule `AccountReads`; remove the `DISCORD_ACCOUNT_ID`-implies-inbox ambiguity (`cloudflare/src/lib.rs:46`) | A9 | todo | `deslop-please` clean + A1 + tests |
+| A12 | Layering cleanup: activity and outbox store into `discord-client` (portable SQL) for both hosts; remove or schedule `AccountReads`; remove the `DISCORD_ACCOUNT_ID`-implies-inbox ambiguity (`cloudflare/src/lib.rs:46`) | A9 | todo (deferred until after the slice; the activity move waits for C3, `AccountReads` removal for H10) | `deslop-please` clean + A1 + tests |
 
-Phase A is done when A1–A12 are `done` and one engine serves both hosts.
+Phase A is at slice level (S1). It is fully done when A12 is `done` too.
 
 ## Phase B: runtime design (hosted and local headless)
 
@@ -132,11 +162,13 @@ question below gets a decision, with its evidence and its exit check.
 | Q12 | Sync policy per host (always-on vs on-demand), idle window, p50/p95 instrumentation | `inbox.rs:41,420-425`; journey eviction FAIL |
 | Q13 | Evidence paths per host (`docs/target/evidence/` does not exist yet) | BUILD.md delivery order 5–6 |
 
-Phase B is done when HOSTS.md answers Q1–Q13 and Phase C's tasks are updated to match.
+Slice level (S2): HOSTS.md answers Q1, Q3, Q6 and Q12, the questions the
+warm hosted read depends on. Phase B is fully done when HOSTS.md answers Q1–Q13
+and Phase C's tasks are updated to match.
 
 ## Phase C entry point
 
-**H0, the hosted slice baseline** (first task once Phases A and B are done).
+**H0, the hosted slice baseline** (first C task, step S3, once S2 is done).
 Run delivery order 2's exit checks against
 `AccountInbox` as it stands and record a fact table. Nobody has done this yet,
 so every hosted task below is `partial` or `todo` until H0 says otherwise.
@@ -225,6 +257,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | Replanned as a thin vertical slice (S1–S5): one feature, the warm hosted inbox read, goes through every phase before any phase widens. Phase B shrinks to a Q1/Q3/Q6/Q12 memo for the slice; A12 is deferred. Reason: strict phase order left B and C at 0% while A11 kept growing, and nothing proved the hosted service end to end. |
 | 2026-11-28 | Correction: commits 98d31d5–65bf708 first switched `cloudflare/src/discord.rs::read`, which only serves the `discord_unread` snapshot fallback; the live hosted read path is `cloudflare/src/params.rs::read`. The live path now runs on the shared reads, and the dead duplicates in `discord.rs` are deleted. |
 | 2026-11-28 | A11 slice: hosted MCP negotiates any supported requested version (2026-07-28 included) and reports unknown tools and invalid arguments as JSON-RPC -32602 on both the legacy and modern dispatchers; journey `protocol` now PASS, journeys 4/6. |
 | 2026-11-28 | Worker journeys had silently dropped to 0/6 after the d4 lane required `DISCORD_NETWORK_ROUTE=fixture` for endpoint overrides; the journey harness now selects it. Baseline restored to 3/6 (restart: Identify instead of Resume → C1 H3/H4; eviction: syncing + 2 upstream calls → C1 H7/H8; protocol: version negotiation and invalid params → A11). |
