@@ -85,18 +85,24 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             channel_id,
             last_acked_id,
             mention_count,
+            flags,
+            last_viewed,
+            pin,
         } => {
             let mentions = mention_count.and_then(|n| i64::try_from(n).ok());
             db.query(
-                "INSERT INTO read_state (channel_id, last_acked_id, mention_count, revision)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO read_state (channel_id, last_acked_id, mention_count, revision,flags,last_viewed,pin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT (channel_id) DO UPDATE SET last_acked_id = excluded.last_acked_id,
-                   mention_count = excluded.mention_count, revision = excluded.revision",
+                   mention_count = excluded.mention_count, flags=excluded.flags,last_viewed=excluded.last_viewed,pin=excluded.pin, revision = excluded.revision",
                 &[
                     key(*channel_id),
                     last_acked_id.map_or_else(|| Arg::from(""), key),
                     mentions.into(),
                     rev,
+                    flags.and_then(|n|i64::try_from(n).ok()).into(),
+                    last_viewed.and_then(|n|i64::try_from(n).ok()).into(),
+                    (*pin).into(),
                 ],
             )?;
         }

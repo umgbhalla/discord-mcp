@@ -25,7 +25,7 @@ impl State {
         self.scopes(affected.iter().map(String::as_str), now)
     }
 
-    pub(super) fn on_channel_delete(&mut self, data: &Value) -> Vec<Op> {
+    pub(super) fn on_channel_delete(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let id = data["id"].string();
         let mut gone = vec![id.clone()];
         gone.extend(
@@ -37,11 +37,18 @@ impl State {
             self.channels.remove(channel);
             self.read_states.remove(channel);
         }
-        gone.iter()
-            .map(|id| Op::ScopeGone {
-                channel_id: id.parse().unwrap_or(0),
-            })
-            .collect()
+        let mut affected = Vec::new();
+        for child in self.children_of(&id) {
+            if let Some(c) = self.channels.get_mut(&child) {
+                c.parent_id = None;
+            }
+            affected.extend(self.scope(&child, now).map(Op::Scope));
+            affected.extend(self.scopes(self.children_of(&child).iter().map(String::as_str), now));
+        }
+        affected.extend(gone.iter().map(|id| Op::ScopeGone {
+            channel_id: id.parse().unwrap_or(0),
+        }));
+        affected
     }
 
     /// The guild of a known server channel or thread.
@@ -71,6 +78,7 @@ impl State {
             name: channel.name.clone(),
             last_message_id: channel.last_message_id,
             access: self.access(channel),
+            pin: channel.pin,
             mute_until: self.mute_until(id, channel),
             muted: self.is_muted(id, channel, now),
             inbox_visible: !channel.message_request
@@ -200,6 +208,10 @@ impl State {
             kind: channel["type"]
                 .as_u64()
                 .unwrap_or_else(|| previous.map_or(0, |c| c.kind)),
+            pin: channel.get("last_pin_timestamp").map_or_else(
+                || previous.and_then(|c| c.pin),
+                |v| v.as_str().and_then(crate::inbox::timestamp::micros),
+            ),
             joined: channel
                 .get("member")
                 .map_or_else(|| previous.is_some_and(|c| c.joined), Value::is_object),

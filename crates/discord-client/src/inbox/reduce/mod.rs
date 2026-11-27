@@ -60,6 +60,9 @@ pub enum Op {
         channel_id: u64,
         last_acked_id: Option<u64>,
         mention_count: Option<u64>,
+        flags: Option<u64>,
+        last_viewed: Option<u64>,
+        pin: Option<i64>,
     },
     /// A newer message exists, without its content (large guilds).
     Activity {
@@ -108,6 +111,7 @@ pub struct ScopeRecord {
     pub muted: bool,
     pub inbox_visible: bool,
     pub mute_until: Option<u64>,
+    pub pin: Option<i64>,
 }
 
 /// What the account may do in a scope.
@@ -164,6 +168,7 @@ struct ChannelInfo {
     last_message_id: u64,
     kind: u64,
     overwrites: Vec<Overwrite>,
+    pin: Option<i64>,
     joined: bool,
     archived: bool,
     locked: bool,
@@ -176,6 +181,9 @@ struct ChannelInfo {
 struct ReadState {
     last_acked_id: Option<u64>, // N1-N20
     mention_count: Option<u64>,
+    flags: Option<u64>,
+    last_viewed: Option<u64>,
+    pin: Option<i64>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -205,11 +213,15 @@ impl State {
                 self.leave_guild(&data["guild_id"].string())
             }
             "THREAD_LIST_SYNC" => self.on_thread_list_sync(data, now),
-            "CHANNEL_DELETE" | "THREAD_DELETE" => self.on_channel_delete(data),
+            "CHANNEL_DELETE" | "THREAD_DELETE" => self.on_channel_delete(data, now),
             "GUILD_DELETE" => self.on_guild_delete(data),
             // In large guilds Discord sends new message IDs this way instead
             // of MESSAGE_CREATE.
-            "PASSIVE_UPDATE_V2" => self.on_passive_update(data),
+            "CHANNEL_PINS_ACK" => self.on_pin_ack(data),
+            "CHANNEL_PINS_UPDATE" | "CHANNEL_UPDATE_PARTIAL" => self.on_head(data, now),
+            "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" | "CHANNEL_UNREAD_UPDATE" => {
+                self.on_passive_update(data, now)
+            }
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
             "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.on_relationship_add(data),

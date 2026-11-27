@@ -290,6 +290,12 @@ pub struct InboxItem {
     pub unread: Option<bool>,
     /// Null when unknown.
     pub mention_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_state_flags: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_viewed: Option<u64>,
+    #[serde(default)]
+    pub pins_unread: bool,
     pub muted: bool,
     /// "author: text" of the latest known message.
     #[serde(skip_serializing_if = "Option::is_none")]

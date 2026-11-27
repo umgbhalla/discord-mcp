@@ -94,3 +94,10 @@ pub(super) const V6: &[&str] = &[
     "CREATE TABLE reducer_projection (field TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(field,id)) WITHOUT ROWID",
     "CREATE TABLE writer_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), credential_digest TEXT NOT NULL)",
 ];
+
+pub(super) const V7: &[&str] = &[
+    "ALTER TABLE scope ADD COLUMN pin INTEGER",
+    "ALTER TABLE read_state ADD COLUMN pin INTEGER",
+    "ALTER TABLE read_state ADD COLUMN flags INTEGER",
+    "ALTER TABLE read_state ADD COLUMN last_viewed INTEGER",
+];

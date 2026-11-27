@@ -365,3 +365,39 @@ fn preload_records_mentions_and_recent_pages() {
             .any(|i| i.kind == InboxKind::Mention && i.message_id.as_deref() == Some("450"))
     );
 }
+
+#[test]
+fn pin_only_unread_clears_after_versioned_pin_ack() {
+    let (host, mut state) = connected();
+    let pin = "2026-11-26T01:20:30.005+00:00";
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "CHANNEL_PINS_UPDATE",
+            &json!({"channel_id":"101","last_pin_timestamp":pin}),
+            NOW,
+        ),
+    );
+    let page = inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(
+        page.items
+            .iter()
+            .any(|i| i.channel_id == "101" && i.pins_unread && i.unread == Some(true))
+    );
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "CHANNEL_PINS_ACK",
+            &json!({"channel_id":"101","timestamp":pin,"version":3}),
+            NOW,
+        ),
+    );
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.channel_id != "101")
+    );
+    assert!(host.requests.borrow().is_empty());
+}

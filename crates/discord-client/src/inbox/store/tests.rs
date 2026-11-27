@@ -29,6 +29,7 @@ fn scope(channel_id: u64, view: bool) -> Op {
         }),
         muted: false,
         mute_until: None,
+        pin: None,
         inbox_visible: true,
     })
 }

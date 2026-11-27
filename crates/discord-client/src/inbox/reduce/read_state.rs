@@ -16,8 +16,11 @@ pub struct Unread {
     /// Unread mentions of the user.
     pub mentions: Option<u64>,
     pub muted: bool,
+    pub flags: Option<u64>,
+    pub last_viewed: Option<u64>,
+    pub pins_unread: bool,
     /// The last message the user has seen; read after it to catch up.
-    pub last_read_message_id: String,
+    pub last_read_message_id: Option<String>,
 }
 
 impl State {
@@ -48,11 +51,27 @@ impl State {
         if let Some(mentions) = data["mention_count"].as_u64() {
             read.mention_count = Some(mentions);
         }
-        vec![Op::ReadState {
-            channel_id: channel_id.parse().unwrap_or(0),
-            last_acked_id: read.last_acked_id,
-            mention_count: read.mention_count,
-        }]
+        read.flags = data["flags"].as_u64().or(read.flags);
+        read.last_viewed = data["last_viewed"].as_u64().or(read.last_viewed);
+        vec![read.op(&channel_id)]
+    }
+
+    pub(super) fn on_pin_ack(&mut self, data: &Value) -> Vec<Op> {
+        let Some(id) = data["channel_id"].as_str() else {
+            return Vec::new();
+        };
+        let Some(pin) = data["timestamp"]
+            .as_str()
+            .and_then(crate::inbox::timestamp::micros)
+        else {
+            return Vec::new();
+        };
+        if self.channel_denied(id) || !self.accept_read_version(data) {
+            return Vec::new();
+        }
+        let read = self.read_states.entry(id.to_owned()).or_default();
+        read.pin = Some(pin);
+        vec![read.op(id)]
     }
 
     pub(super) fn channel_denied(&self, id: &str) -> bool {
@@ -84,30 +103,51 @@ impl State {
                     return None;
                 }
                 let read = self.read_states.get(id)?;
-                let last = read.last_acked_id?;
+                let pins_unread = channel.pin.is_some() && channel.pin > read.pin;
                 let visible = include_muted
                     || read.mention_count.is_some_and(|n| n > 0)
                     || !self.is_muted(id, channel, now);
-                (channel.last_message_id > last && visible).then(|| {
-                    let unread = Unread {
-                        channel_id: id.clone(),
-                        name: channel.name.clone(),
-                        guild: channel
-                            .guild_id
-                            .as_ref()
-                            .and_then(|g| self.guild_names.get(g).cloned()),
-                        guild_id: channel.guild_id.clone(),
-                        mentions: read.mention_count,
-                        last_read_message_id: last.to_string(),
-                        muted: scope.muted,
-                    };
-                    (channel.last_message_id, unread)
-                })
+                ((read
+                    .last_acked_id
+                    .is_some_and(|last| channel.last_message_id > last)
+                    || pins_unread)
+                    && visible)
+                    .then(|| {
+                        let unread = Unread {
+                            channel_id: id.clone(),
+                            name: channel.name.clone(),
+                            guild: channel
+                                .guild_id
+                                .as_ref()
+                                .and_then(|g| self.guild_names.get(g).cloned()),
+                            guild_id: channel.guild_id.clone(),
+                            mentions: read.mention_count,
+                            last_read_message_id: read.last_acked_id.map(|id| id.to_string()),
+                            flags: read.flags,
+                            last_viewed: read.last_viewed,
+                            pins_unread,
+                            muted: scope.muted,
+                        };
+                        (channel.last_message_id, unread)
+                    })
             })
             .collect();
         unread.sort_by(|(a_last, a), (b_last, b)| {
             b_last.cmp(a_last).then(a.channel_id.cmp(&b.channel_id))
         });
         unread.into_iter().map(|(_, u)| u).collect()
+    }
+}
+
+impl super::ReadState {
+    pub(super) fn op(self, id: &str) -> Op {
+        Op::ReadState {
+            channel_id: id.parse().unwrap_or(0),
+            last_acked_id: self.last_acked_id,
+            mention_count: self.mention_count,
+            flags: self.flags,
+            last_viewed: self.last_viewed,
+            pin: self.pin,
+        }
     }
 }

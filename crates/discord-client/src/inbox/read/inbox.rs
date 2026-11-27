@@ -146,7 +146,14 @@ fn item(key: &RowKey, row: InboxRow) -> InboxItem {
         activity_id: key.activity.to_string(),
         latest_message_id: (scope.last_message_id > 0).then(|| scope.last_message_id.to_string()),
         last_read_message_id: row.read.last_acked_id.map(|id| id.to_string()),
-        unread: row.read.last_acked_id.map(|id| scope.last_message_id > id),
+        unread: if row.pins_unread {
+            Some(true)
+        } else {
+            row.read.last_acked_id.map(|id| scope.last_message_id > id)
+        },
+        pins_unread: row.pins_unread,
+        read_state_flags: row.flags,
+        last_viewed: row.last_viewed,
         mention_count: row.read.mention_count,
         muted: scope.muted,
         preview: row.body.as_ref().map(preview),

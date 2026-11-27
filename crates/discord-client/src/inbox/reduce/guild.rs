@@ -37,6 +37,7 @@ impl State {
 
     pub(super) fn on_role_delete(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let (guild_id, role_id) = (data["guild_id"].string(), data["role_id"].string());
+        self.role_names.remove(&role_id);
         if let Some(guild) = self.guilds.get_mut(&guild_id) {
             guild.roles.remove(&role_id);
         }
@@ -67,7 +68,12 @@ impl State {
         }
         self.channels
             .retain(|_, channel| channel.guild_id.as_deref() != Some(guild_id));
-        self.guilds.remove(guild_id);
+        self.guild_names.remove(guild_id);
+        if let Some(guild) = self.guilds.remove(guild_id) {
+            for id in guild.roles.keys() {
+                self.role_names.remove(id);
+            }
+        }
         self.my_roles.remove(guild_id);
         vec![Op::GuildGone {
             guild_id: guild_id.parse().unwrap_or(0),
@@ -114,6 +120,9 @@ impl State {
         let access = self.guilds.entry(guild_id.to_owned()).or_default(); // N82
         if !roles.is_array() {
             return;
+        }
+        for id in access.roles.keys() {
+            self.role_names.remove(id);
         }
         access.roles.clear();
         for role in roles.items() {

@@ -222,13 +222,18 @@ pub(super) fn upsert_fetched(
     )?;
     let merged = match existing.first() {
         Some(r) if r[1].bool() => return Ok(()),
-        Some(r) if r[2].bool() || r[3].int() > start_revision => {
-            let mut newer: Value = r[0]
-                .text()
-                .and_then(|t| serde_json::from_str(t).ok())
-                .unwrap_or_default();
-            fill_missing(&mut newer, body);
-            newer
+        Some(r) => {
+            let mut previous: Value = serde_json::from_str(r[0].text().unwrap_or("{}"))?;
+            let old_edit = edit_time(&previous);
+            let new_edit = edit_time(body);
+            if old_edit > new_edit
+                || (new_edit == old_edit && (r[2].bool() || r[3].int() > start_revision))
+            {
+                fill_missing(&mut previous, body);
+                previous
+            } else {
+                body.clone()
+            }
         }
         _ => body.clone(),
     };
@@ -267,6 +272,9 @@ pub(super) fn patch_message(
                 .text()
                 .and_then(|t| serde_json::from_str(t).ok())
                 .unwrap_or_default();
+            if fields.get("edited_timestamp").is_some() && edit_time(fields) < edit_time(&body) {
+                return Ok(());
+            }
             if let (Some(body), Some(fields)) = (body.as_object_mut(), fields.as_object()) {
                 body.extend(fields.clone());
             }
@@ -321,6 +329,12 @@ pub(super) fn react(
         ],
     )?;
     Ok(())
+}
+
+fn edit_time(body: &Value) -> Option<i64> {
+    body["edited_timestamp"]
+        .as_str()
+        .and_then(crate::inbox::timestamp::micros)
 }
 
 fn fill_missing(target: &mut Value, source: &Value) {

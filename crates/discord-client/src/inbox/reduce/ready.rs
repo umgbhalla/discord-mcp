@@ -29,11 +29,7 @@ impl State {
         }];
         let ids: Vec<String> = self.channels.keys().cloned().collect();
         ops.extend(self.scopes(ids.iter().map(String::as_str), now));
-        ops.extend(self.read_states.iter().map(|(id, read)| Op::ReadState {
-            channel_id: id.parse().unwrap_or(0),
-            last_acked_id: read.last_acked_id,
-            mention_count: read.mention_count,
-        }));
+        ops.extend(self.read_states.iter().map(|(id, read)| read.op(id)));
         ops
     }
 
@@ -44,7 +40,9 @@ impl State {
                 self.add_user(user);
             }
             self.add_channel(channel, None);
-            ops.extend(self.scope(&channel["id"].string(), now).map(Op::Scope));
+            let id = channel["id"].string();
+            ops.extend(self.scope(&id, now).map(Op::Scope));
+            ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
         }
         for (guild, members) in data["guilds"].items().zip(data["merged_members"].items()) {
             if let Some(me) = members.items().find(|m| {
@@ -105,6 +103,11 @@ impl State {
                         .as_str()
                         .and_then(|s| s.parse().ok()),
                     mention_count: read["mention_count"].as_u64(),
+                    flags: read["flags"].as_u64(),
+                    last_viewed: read["last_viewed"].as_u64(),
+                    pin: read["last_pin_timestamp"]
+                        .as_str()
+                        .and_then(crate::inbox::timestamp::micros),
                 };
                 state.read_states.insert(read["id"].string(), read_state);
             }

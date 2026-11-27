@@ -6,17 +6,46 @@ use serde_json::Value;
 const RECIPIENT_REMOVE: u64 = 2; // M78, N42: RECIPIENT_REMOVE message type.
 
 impl State {
-    pub(super) fn on_passive_update(&mut self, data: &Value) -> Vec<Op> {
+    pub(super) fn on_head(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let Some(id) = data["channel_id"].as_str().or_else(|| data["id"].as_str()) else {
+            return Vec::new();
+        };
+        let Some(channel) = self.channels.get_mut(id) else {
+            return Vec::new();
+        };
+        channel.last_message_id = channel
+            .last_message_id
+            .max(data["last_message_id"].snowflake());
+        if let Some(value) = data.get("last_pin_timestamp") {
+            channel.pin = value.as_str().and_then(crate::inbox::timestamp::micros);
+        }
+        self.scope(id, now).map(Op::Scope).into_iter().collect()
+    }
+
+    pub(super) fn on_passive_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let mut ops = Vec::new();
-        for update in data["updated_channels"].items() {
-            let id = update["id"].as_str().unwrap_or_default();
-            if let Some(channel) = self.channels.get_mut(id) {
-                let last = update["last_message_id"].snowflake();
-                channel.last_message_id = channel.last_message_id.max(last);
-                ops.push(Op::Activity {
-                    channel_id: id.parse().unwrap_or(0),
-                    message_id: last,
-                });
+        for update in ["updated_channels", "channel_unread_updates", "channels"]
+            .iter()
+            .flat_map(|key| data[*key].items())
+        {
+            ops.extend(self.on_head(update, now));
+        }
+        for member in data["updated_members"]
+            .items()
+            .chain(data["members"].items())
+        {
+            if member["user_id"]
+                .as_str()
+                .or_else(|| member["user"]["id"].as_str())
+                == Some(&self.my_id)
+                && member["roles"].is_array()
+            {
+                let guild_id = data["guild_id"].string();
+                self.my_roles.insert(
+                    guild_id.clone(),
+                    member["roles"].items().map(ValueExt::string).collect(),
+                );
+                ops.extend(self.guild_scopes(&guild_id, now));
             }
         }
         ops
@@ -112,6 +141,9 @@ impl State {
         let advances = message_id > channel.last_message_id;
         channel.last_message_id = channel.last_message_id.max(message_id);
 
+        if self.channel_denied(&channel_id) {
+            return Vec::new();
+        }
         let from_me = message["author"]["id"].as_str() == Some(&self.my_id);
         let mention = advances && !from_me && self.counts_as_mention(message, &channel_id, now);
         let own_ack = from_me && message["type"] != 46 && advances;
@@ -125,6 +157,7 @@ impl State {
             read = ReadState {
                 last_acked_id: Some(message_id),
                 mention_count: Some(0),
+                ..read
             };
         } else if mention {
             read.mention_count = read.mention_count.map(|count| count.saturating_add(1));
@@ -141,12 +174,8 @@ impl State {
             own_nonce: message["nonce"].opt_string().filter(|_| from_me),
         });
         if own_ack || mention {
-            self.read_states.insert(channel_id, read);
-            ops.push(Op::ReadState {
-                channel_id: numeric_channel,
-                last_acked_id: read.last_acked_id,
-                mention_count: read.mention_count,
-            });
+            self.read_states.insert(channel_id.clone(), read);
+            ops.push(read.op(&channel_id));
         }
         ops
     }

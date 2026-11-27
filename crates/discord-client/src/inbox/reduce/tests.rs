@@ -50,7 +50,10 @@ fn ready_states_every_scope_with_access() {
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
         last_acked_id: Some(400),
-        mention_count: Some(2)
+        mention_count: Some(2),
+        flags: None,
+        last_viewed: None,
+        pin: None,
     }));
 
     // Losing the role revokes the private channel only.
@@ -154,7 +157,10 @@ fn messages_edits_and_deletes_become_ops() {
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
         last_acked_id: Some(400),
-        mention_count: Some(3)
+        mention_count: Some(3),
+        flags: None,
+        last_viewed: None,
+        pin: None,
     }));
     let own = state.apply(
         "MESSAGE_CREATE",
