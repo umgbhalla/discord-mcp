@@ -16,6 +16,16 @@ use serde_json::Value;
 
 pub use crate::inbox::model::Raw;
 
+#[cfg(feature = "native")]
+pub mod native;
+
+/// Lowercase hex SHA-256 of a token: the digest every host uses to fence work
+/// across credential rotations (`Store::claim_writer`).
+pub fn token_digest(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
 /// HTTP method for a Discord REST call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {

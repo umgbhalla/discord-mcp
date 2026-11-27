@@ -302,8 +302,7 @@ impl AccountInbox {
             ready_waiters: RefCell::default(),
         });
         let mut store = account.open(expected).map_err(|e| e.to_string())?;
-        use sha2::{Digest, Sha256};
-        let digest = format!("{:x}", Sha256::digest(account.token.as_bytes()));
+        let digest = discord_client::platform::token_digest(&account.token);
         let generations = store.claim_writer(&digest).map_err(|e| e.to_string())?;
         account.generations.set(generations);
         if let Some((gateway, reducer)) = account
