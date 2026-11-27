@@ -1,3 +1,4 @@
+use super::Rest;
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
@@ -5,7 +6,6 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{Query, bounded, decode, limit};
-use crate::Discord;
 
 #[derive(Debug, Default)]
 pub struct InviteQuery {
@@ -152,7 +152,7 @@ pub struct VoiceRegion {
     pub extra: Map<String, Value>,
 }
 
-impl Discord {
+impl Rest<'_> {
     pub async fn invite(&self, code: &str, params: &InviteQuery) -> Result<Value> {
         validate_invite_code(code)?;
         let query = Query::new()

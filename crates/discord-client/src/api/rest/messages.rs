@@ -1,3 +1,4 @@
+use super::Rest;
 use super::{Query, ReadObject, bounded, decode, ids, limit, objects, validate_id};
 use crate::{
     Discord,
@@ -154,32 +155,10 @@ impl Discord {
         Ok(messages.items().rev().map(Message::from).collect())
     }
 
-    /// A history page in Discord's wire order.
-    pub async fn message_page(
-        &self,
-        channel_id: u64,
-        page: &MessagePage,
-    ) -> Result<Vec<ReadObject<Message>>> {
-        objects(
-            self.get(&format!("/channels/{channel_id}/messages"), &page.query()?)
-                .await?,
-        )
-    }
-
-    /// Fetches one message for credentials that Discord permits on this route.
-    pub async fn message(&self, channel_id: u64, message_id: u64) -> Result<ReadObject<Message>> {
-        Ok(ReadObject::new(
-            self.get(
-                &format!("/channels/{channel_id}/messages/{message_id}"),
-                &Query::new(),
-            )
-            .await?,
-        ))
-    }
-
     pub async fn pins(&self, channel_id: &str) -> Result<Vec<Message>> {
         validate_id(channel_id)?;
         let page = self
+            .rest()
             .fetch_pin_page(channel_id, &PinQuery::default())
             .await?;
         Ok(page
@@ -189,110 +168,10 @@ impl Discord {
             .collect())
     }
 
-    pub async fn pin_page(&self, channel_id: u64, page: &PinQuery) -> Result<PinPage> {
-        self.fetch_pin_page(&channel_id.to_string(), page).await
-    }
-
-    async fn fetch_pin_page(&self, channel_id: &str, page: &PinQuery) -> Result<PinPage> {
-        let body = self
-            .get(
-                &format!("/channels/{channel_id}/messages/pins"),
-                &page.query()?,
-            )
-            .await?;
-        PinPage::decode(body, page.before.as_deref())
-    }
-
     /// Messages that mentioned the user in the last 7 days, newest first.
     pub async fn recent_mentions(&self, query: &Query) -> Result<Vec<Message>> {
         let messages = self.get("/users/@me/mentions", query).await?;
         Ok(messages.items().map(Message::from).collect())
-    }
-
-    pub async fn mention_page(&self, params: &MentionQuery) -> Result<Vec<ReadObject<Message>>> {
-        objects(self.get("/users/@me/mentions", &params.query()?).await?)
-    }
-
-    /// The newest message of each requested private channel, when available.
-    pub async fn preload_private_messages(
-        &self,
-        channel_ids: &[u64],
-    ) -> Result<Vec<ReadObject<Message>>> {
-        bounded("channel_ids", channel_ids.len(), 100)?;
-        objects(
-            self.post_read(
-                "/channels/preload-messages",
-                json!({"channel_ids": ids(channel_ids)}),
-            )
-            .await?,
-        )
-    }
-
-    pub async fn reaction_users(
-        &self,
-        channel_id: u64,
-        message_id: u64,
-        emoji: &str,
-        reaction: Option<ReactionType>,
-        page: &UserPage,
-    ) -> Result<Vec<ReadObject<User>>> {
-        let emoji = emoji
-            .strip_prefix("<a:")
-            .or_else(|| emoji.strip_prefix("<:"))
-            .and_then(|value| value.strip_suffix('>'))
-            .unwrap_or(emoji);
-        ensure!(
-            !emoji.is_empty() && emoji != "." && emoji != "..",
-            "invalid emoji"
-        );
-        let path = format!(
-            "/channels/{channel_id}/messages/{message_id}/reactions/{}",
-            percent_encode(emoji)
-        );
-        let query = page
-            .query()?
-            .set_opt("type", reaction.map(|kind| kind as u8));
-        objects(self.get(&path, &query).await?)
-    }
-
-    pub async fn poll_voters(
-        &self,
-        channel_id: u64,
-        message_id: u64,
-        answer_id: u64,
-        page: &UserPage,
-    ) -> Result<Vec<ReadObject<User>>> {
-        let path = format!("/channels/{channel_id}/polls/{message_id}/answers/{answer_id}");
-        let mut body = self.get(&path, &page.query()?).await?;
-        objects(body["users"].take())
-    }
-
-    pub async fn message_interaction_data(
-        &self,
-        channel_id: u64,
-        message_id: u64,
-    ) -> Result<Value> {
-        self.get(
-            &format!("/channels/{channel_id}/messages/{message_id}/interaction-data"),
-            &Query::new(),
-        )
-        .await
-    }
-
-    pub async fn conversation_summaries(&self, channel_id: u64) -> Result<Value> {
-        self.get(&format!("/channels/{channel_id}/summaries"), &Query::new())
-            .await
-    }
-
-    pub async fn unfurl(&self, url: &str) -> Result<Value> {
-        self.post_read("/unfurler/unfurl", json!({"url": url}))
-            .await
-    }
-
-    pub async fn embed_urls(&self, urls: &[&str]) -> Result<Value> {
-        bounded("urls", urls.len(), 4)?;
-        self.post_read("/unfurler/embed-urls", json!({"urls": urls}))
-            .await
     }
 
     pub async fn send_message(
@@ -405,6 +284,131 @@ impl Discord {
         let query = Query::new().set("location", "Message").set("type", 0);
         self.call(Method::PUT, &path, &query, None).await?;
         Ok(())
+    }
+}
+
+impl Rest<'_> {
+    /// A history page in Discord's wire order.
+    pub async fn message_page(
+        &self,
+        channel_id: u64,
+        page: &MessagePage,
+    ) -> Result<Vec<ReadObject<Message>>> {
+        objects(
+            self.get(&format!("/channels/{channel_id}/messages"), &page.query()?)
+                .await?,
+        )
+    }
+
+    /// Fetches one message for credentials that Discord permits on this route.
+    pub async fn message(&self, channel_id: u64, message_id: u64) -> Result<ReadObject<Message>> {
+        Ok(ReadObject::new(
+            self.get(
+                &format!("/channels/{channel_id}/messages/{message_id}"),
+                &Query::new(),
+            )
+            .await?,
+        ))
+    }
+
+    pub async fn pin_page(&self, channel_id: u64, page: &PinQuery) -> Result<PinPage> {
+        self.fetch_pin_page(&channel_id.to_string(), page).await
+    }
+
+    async fn fetch_pin_page(&self, channel_id: &str, page: &PinQuery) -> Result<PinPage> {
+        let body = self
+            .get(
+                &format!("/channels/{channel_id}/messages/pins"),
+                &page.query()?,
+            )
+            .await?;
+        PinPage::decode(body, page.before.as_deref())
+    }
+
+    pub async fn mention_page(&self, params: &MentionQuery) -> Result<Vec<ReadObject<Message>>> {
+        objects(self.get("/users/@me/mentions", &params.query()?).await?)
+    }
+
+    /// The newest message of each requested private channel, when available.
+    pub async fn preload_private_messages(
+        &self,
+        channel_ids: &[u64],
+    ) -> Result<Vec<ReadObject<Message>>> {
+        bounded("channel_ids", channel_ids.len(), 100)?;
+        objects(
+            self.post_read(
+                "/channels/preload-messages",
+                json!({"channel_ids": ids(channel_ids)}),
+            )
+            .await?,
+        )
+    }
+
+    pub async fn reaction_users(
+        &self,
+        channel_id: u64,
+        message_id: u64,
+        emoji: &str,
+        reaction: Option<ReactionType>,
+        page: &UserPage,
+    ) -> Result<Vec<ReadObject<User>>> {
+        let emoji = emoji
+            .strip_prefix("<a:")
+            .or_else(|| emoji.strip_prefix("<:"))
+            .and_then(|value| value.strip_suffix('>'))
+            .unwrap_or(emoji);
+        ensure!(
+            !emoji.is_empty() && emoji != "." && emoji != "..",
+            "invalid emoji"
+        );
+        let path = format!(
+            "/channels/{channel_id}/messages/{message_id}/reactions/{}",
+            percent_encode(emoji)
+        );
+        let query = page
+            .query()?
+            .set_opt("type", reaction.map(|kind| kind as u8));
+        objects(self.get(&path, &query).await?)
+    }
+
+    pub async fn poll_voters(
+        &self,
+        channel_id: u64,
+        message_id: u64,
+        answer_id: u64,
+        page: &UserPage,
+    ) -> Result<Vec<ReadObject<User>>> {
+        let path = format!("/channels/{channel_id}/polls/{message_id}/answers/{answer_id}");
+        let mut body = self.get(&path, &page.query()?).await?;
+        objects(body["users"].take())
+    }
+
+    pub async fn message_interaction_data(
+        &self,
+        channel_id: u64,
+        message_id: u64,
+    ) -> Result<Value> {
+        self.get(
+            &format!("/channels/{channel_id}/messages/{message_id}/interaction-data"),
+            &Query::new(),
+        )
+        .await
+    }
+
+    pub async fn conversation_summaries(&self, channel_id: u64) -> Result<Value> {
+        self.get(&format!("/channels/{channel_id}/summaries"), &Query::new())
+            .await
+    }
+
+    pub async fn unfurl(&self, url: &str) -> Result<Value> {
+        self.post_read("/unfurler/unfurl", json!({"url": url}))
+            .await
+    }
+
+    pub async fn embed_urls(&self, urls: &[&str]) -> Result<Value> {
+        bounded("urls", urls.len(), 4)?;
+        self.post_read("/unfurler/embed-urls", json!({"urls": urls}))
+            .await
     }
 }
 

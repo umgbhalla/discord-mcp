@@ -1,9 +1,9 @@
+use super::Rest;
 use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{Query, decode};
-use crate::Discord;
 
 #[derive(Debug, Clone, Copy)]
 pub enum CommandIndexScope {
@@ -22,7 +22,7 @@ pub struct CommandIndex {
     pub extra: Map<String, Value>,
 }
 
-impl Discord {
+impl Rest<'_> {
     pub async fn application_command_index(
         &self,
         scope: CommandIndexScope,

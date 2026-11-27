@@ -1,3 +1,4 @@
+use super::Rest;
 use std::collections::BTreeMap;
 
 use anyhow::{Result, ensure};
@@ -124,13 +125,16 @@ impl GuildResource {
 impl Discord {
     pub async fn guilds(&self) -> Result<Vec<Guild>> {
         Ok(self
+            .rest()
             .guild_page(&GuildPage::default())
             .await?
             .into_iter()
             .map(|g| g.model)
             .collect())
     }
+}
 
+impl Rest<'_> {
     pub async fn guild_page(&self, params: &GuildPage) -> Result<Vec<ReadObject<Guild>>> {
         objects(self.get("/users/@me/guilds", &params.query()?).await?)
     }

@@ -1,3 +1,4 @@
+use super::Rest;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -132,9 +133,11 @@ pub struct ProtobufSettings {
 
 impl Discord {
     pub async fn whoami(&self) -> Result<User> {
-        Ok(self.current_user().await?.model)
+        Ok(self.rest().current_user().await?.model)
     }
+}
 
+impl Rest<'_> {
     pub async fn current_user(&self) -> Result<ReadObject<User>> {
         Ok(ReadObject::new(
             self.get("/users/@me", &Query::new()).await?,

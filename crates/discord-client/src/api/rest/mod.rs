@@ -169,7 +169,16 @@ fn ids(ids: &[u64]) -> Vec<String> {
     ids.iter().map(u64::to_string).collect()
 }
 
+/// Read-only interface to Discord's REST API.
+pub struct Rest<'a> {
+    discord: &'a Discord,
+}
+
 impl Discord {
+    pub const fn rest(&self) -> Rest<'_> {
+        Rest { discord: self }
+    }
+
     /// An authenticated API call. Marks the session as in use, which keeps
     /// the gateway connected.
     async fn call(
@@ -216,7 +225,16 @@ impl Discord {
     }
 
     pub(crate) async fn get(&self, path: &str, query: &Query) -> Result<Value> {
-        let raw = self.call_once(Method::GET, path, query, None).await?;
+        self.rest().get(path, query).await
+    }
+}
+
+impl Rest<'_> {
+    async fn get(&self, path: &str, query: &Query) -> Result<Value> {
+        let raw = self
+            .discord
+            .call_once(Method::GET, path, query, None)
+            .await?;
         read_response(path, raw)
     }
 
@@ -224,6 +242,7 @@ impl Discord {
     async fn post_read(&self, path: &str, body: impl Serialize) -> Result<Value> {
         let body = serde_json::to_value(body)?;
         let raw = self
+            .discord
             .call_once(Method::POST, path, &Query::new(), Some(&body))
             .await?;
         read_response(path, raw)

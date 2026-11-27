@@ -1,3 +1,4 @@
+use super::Rest;
 use std::collections::BTreeMap;
 
 use super::{Query, ReadObject, bounded, decode, ids, limit, validate_id};
@@ -217,6 +218,16 @@ impl SearchFilters {
             .any(|mention| matches!(mention, Mention::Me))
     }
 
+    fn validate_cursor(&self, cursor: &TabCursor) -> Result<()> {
+        ensure!(self.offset.is_none(), "use cursor or offset");
+        let relevance = matches!(self.sort_by, Some(SearchSort::Relevance));
+        ensure!(
+            matches!(cursor, TabCursor::Score { .. }) == relevance,
+            "cursor type must match sort_by"
+        );
+        Ok(())
+    }
+
     pub fn query(&self, own_id: Option<&str>) -> Result<Query> {
         Ok(self
             .wire(own_id)?
@@ -423,6 +434,10 @@ pub struct TabSearchQuery {
 }
 
 impl TabSearchQuery {
+    fn mentions_me(&self) -> bool {
+        self.tabs.values().any(|tab| tab.filters.mentions_me())
+    }
+
     fn body(&self, scope: SearchScope, own_id: Option<&str>) -> Result<Value> {
         validate_scope(scope, &self.channel_ids)?;
         ensure!(!self.tabs.is_empty(), "search requires at least one tab");
@@ -437,12 +452,7 @@ impl TabSearchQuery {
                     .map(|(key, value)| (key.to_owned(), value))
                     .collect();
                 if let Some(cursor) = &tab.cursor {
-                    ensure!(tab.filters.offset.is_none(), "use cursor or offset");
-                    let relevance = matches!(tab.filters.sort_by, Some(SearchSort::Relevance));
-                    ensure!(
-                        matches!(cursor, TabCursor::Score { .. }) == relevance,
-                        "cursor type must match sort_by"
-                    );
+                    tab.filters.validate_cursor(cursor)?;
                     params.insert("cursor".to_owned(), serde_json::to_value(cursor)?);
                 }
                 Ok((name, params))
@@ -544,7 +554,9 @@ impl Discord {
             messages: page.hits.into_iter().map(|hit| hit.message.model).collect(),
         })
     }
+}
 
+impl Rest<'_> {
     pub async fn search_messages(
         &self,
         scope: SearchScope,
@@ -571,8 +583,7 @@ impl Discord {
         scope: SearchScope,
         query: &TabSearchQuery,
     ) -> Result<TabSearchResults> {
-        let mentions_me = query.tabs.values().any(|tab| tab.filters.mentions_me());
-        let own_id = self.search_own_id(mentions_me).await?;
+        let own_id = self.search_own_id(query.mentions_me()).await?;
         let body = query.body(scope, own_id.as_deref())?;
         TabSearchResults::decode(
             self.post_read(&format!("{}/tabs", scope.path()), body)
@@ -582,7 +593,7 @@ impl Discord {
 
     async fn search_own_id(&self, needed: bool) -> Result<Option<String>> {
         if needed {
-            let id = self.whoami().await?.id;
+            let id = self.current_user().await?.model.id;
             ensure!(!id.is_empty(), "Discord did not return the current user ID");
             Ok(Some(id))
         } else {
@@ -638,12 +649,10 @@ mod tests {
             .query(&query.0)
             .build()
             .unwrap();
-        let pairs: Vec<_> = request.url().query_pairs().collect();
+        let pairs = request.uri().query().unwrap().split('&');
         assert_eq!(
             pairs
-                .iter()
-                .filter(|(key, _)| key == "mentions")
-                .map(|(_, value)| value.as_ref())
+                .filter_map(|pair| pair.strip_prefix("mentions="))
                 .collect::<Vec<_>>(),
             ["55", "42"]
         );

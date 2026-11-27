@@ -1,3 +1,4 @@
+use super::Rest;
 use super::{Query, ReadObject, bounded, decode, objects, validate_id};
 use anyhow::{Result, ensure};
 
@@ -35,11 +36,25 @@ impl Discord {
 
     /// DMs and group DMs, most recently active first.
     pub async fn dms(&self, limit: usize) -> Result<Vec<Dm>> {
-        let mut channels = self.private_channels().await?;
+        let mut channels = self.rest().private_channels().await?;
         channels.sort_by_key(|c| std::cmp::Reverse(c.raw["last_message_id"].snowflake()));
         Ok(channels.into_iter().take(limit).map(|c| c.model).collect())
     }
 
+    /// The guild of a channel, or `None` for a DM.
+    pub async fn guild_of(&self, channel_id: &str) -> Result<Option<String>> {
+        validate_id(channel_id)?;
+        if let Some(guild_id) = self.gateway.guild_of(channel_id) {
+            return Ok(Some(guild_id));
+        }
+        let channel = self
+            .get(&format!("/channels/{channel_id}"), &Query::new())
+            .await?;
+        Ok(channel["guild_id"].opt_string())
+    }
+}
+
+impl Rest<'_> {
     pub async fn private_channels(&self) -> Result<Vec<ReadObject<Dm>>> {
         objects(self.get("/users/@me/channels", &Query::new()).await?)
     }
@@ -107,17 +122,5 @@ impl Discord {
                 .await?,
         )?;
         Ok(eligibility.ringable)
-    }
-
-    /// The guild of a channel, or `None` for a DM.
-    pub async fn guild_of(&self, channel_id: &str) -> Result<Option<String>> {
-        validate_id(channel_id)?;
-        if let Some(guild_id) = self.gateway.guild_of(channel_id) {
-            return Ok(Some(guild_id));
-        }
-        let channel = self
-            .get(&format!("/channels/{channel_id}"), &Query::new())
-            .await?;
-        Ok(channel["guild_id"].opt_string())
     }
 }

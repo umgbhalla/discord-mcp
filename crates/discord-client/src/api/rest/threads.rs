@@ -1,3 +1,4 @@
+use super::Rest;
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
@@ -238,6 +239,7 @@ impl Discord {
         validate_id(channel_id)?;
         validate_search(query)?;
         let page = self
+            .rest()
             .fetch_threads(&format!("/channels/{channel_id}/threads/search"), query)
             .await?;
         Ok(page
@@ -246,7 +248,9 @@ impl Discord {
             .map(|thread| thread.thread.model)
             .collect())
     }
+}
 
+impl Rest<'_> {
     pub async fn search_threads(
         &self,
         channel_id: u64,
