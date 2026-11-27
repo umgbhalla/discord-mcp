@@ -9,6 +9,8 @@ mod api;
 mod credentials;
 #[cfg(feature = "native")]
 mod gateway;
+#[path = "gateway/driver.rs"]
+pub mod gateway_driver;
 #[path = "gateway/protocol.rs"]
 pub mod gateway_protocol;
 pub mod inbox;
