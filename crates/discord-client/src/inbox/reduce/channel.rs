@@ -64,6 +64,9 @@ impl State {
         }
         let (mentions_only, subscribed) = self.unread_policy(id, channel);
         let mut metadata = channel.metadata.clone();
+        if let Some(settings) = self.settings.get(channel.guild_id.as_deref().unwrap_or("")) {
+            settings.annotate(id, channel.parent_id.as_deref(), &mut metadata);
+        }
         if let Some(level) = channel
             .guild_id
             .as_ref()
@@ -252,11 +255,33 @@ impl State {
             "flags",
             "is_message_request_timestamp",
             "safety_warnings",
+            "origin_channel_id",
+            "topic",
+            "position",
+            "rate_limit_per_user",
+            "owner_id",
+            "icon",
+            "last_pin_timestamp",
+            "available_tags",
+            "bitrate",
+            "user_limit",
+            "rtc_region",
+            "video_quality_mode",
+            "status",
+            "member_count",
+            "message_count",
+            "total_message_sent",
+            "applied_tags",
             "is_message_request",
             "is_spam",
         ] {
             if let Some(v) = channel.get(field) {
                 metadata[field] = v.clone();
+            }
+        }
+        if let Some(fields) = channel.as_object() {
+            for (key, value) in fields.iter().filter(|(key, _)| key.starts_with("default_")) {
+                metadata[key] = value.clone();
             }
         }
         let info = ChannelInfo {

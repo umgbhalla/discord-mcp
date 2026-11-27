@@ -94,16 +94,24 @@ impl State {
                 .items()
                 .find(|m| m["user_id"].as_str() == Some(&self.my_id))
         };
+        let count = data["member_count"].as_u64();
+        if let Some(count) = count {
+            c.metadata["member_count"] = count.into();
+        }
         if let Some(member) = member {
             c.joined = true;
-            c.member = member.clone();
+            if let (Some(previous), Some(patch)) = (c.member.as_object_mut(), member.as_object()) {
+                previous.extend(patch.clone());
+            } else {
+                c.member = member.clone();
+            }
         } else if data["removed_member_ids"]
             .items()
             .any(|u| u.as_str() == Some(&self.my_id))
         {
             c.joined = false;
             c.member = Value::Null;
-        } else {
+        } else if count.is_none() {
             return Vec::new();
         }
         self.scope(&id, now).map(Op::Scope).into_iter().collect()

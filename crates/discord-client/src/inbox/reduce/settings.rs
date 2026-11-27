@@ -18,6 +18,42 @@ pub(super) struct Settings {
 struct Mute(u64); // N71-N78: mute state.
 
 impl Settings {
+    /// Only include overrides for this verified channel and its parent.
+    pub(super) fn annotate(&self, id: &str, parent: Option<&str>, metadata: &mut Value) {
+        let mut fields = serde_json::Map::new();
+        for name in [
+            "notify_highlights",
+            "mobile_push",
+            "hide_muted_channels",
+            "mute_config",
+        ] {
+            if let Some(value) = self.raw.get(name) {
+                fields.insert(name.to_owned(), value.clone());
+            }
+        }
+        if let Some(own) = self.overrides.get(id) {
+            for name in ["collapsed", "flags", "mute_config", "message_notifications"] {
+                if let Some(value) = own.get(name) {
+                    fields
+                        .entry("channel_override")
+                        .or_insert_with(|| serde_json::json!({}))[name] = value.clone();
+                }
+            }
+            if let Some(flags) = own["flags"].as_u64() {
+                fields.insert("favorited".into(), (flags & (1 << 11) != 0).into());
+            }
+        }
+        if let Some(collapsed) = parent
+            .and_then(|p| self.overrides.get(p))
+            .and_then(|p| p["collapsed"].as_bool())
+        {
+            fields.insert("parent_collapsed".into(), collapsed.into());
+        }
+        if !fields.is_empty() {
+            metadata["notification_settings"] = Value::Object(fields);
+        }
+    }
+
     pub(super) fn from_json(settings: &Value) -> Self {
         Self {
             raw: settings.clone(),
@@ -136,8 +172,8 @@ impl State {
         let channel = override_flags(id);
         let parent = c.parent_id.as_deref().map_or(0, override_flags);
         let visible = flags & (1 << 14) == 0 || (channel | parent) & (1 << 12) != 0;
-        let only = if matches!(c.kind, 15 | 16) && channel & (1 << 13) != 0 {
-            true
+        let only = if matches!(c.kind, 15 | 16) && channel & ((1 << 13) | (1 << 14)) != 0 {
+            channel & (1 << 13) != 0
         } else if self.notification_flags & (1 << 4) != 0 && channel & ((1 << 9) | (1 << 10)) != 0 {
             channel & (1 << 9) != 0
         } else if self.notification_flags & (1 << 4) != 0 && flags & ((1 << 11) | (1 << 12)) != 0 {

@@ -311,3 +311,44 @@ fn a_passive_head_without_bodies_invalidates_the_known_count() {
     )));
     assert_eq!(state.unread(true, NOW)[0].mentions, None);
 }
+
+#[test]
+fn forum_overrides_and_partial_thread_members_update_only_supplied_fields() {
+    let mut data = ready_with_roles();
+    data["guilds"][0]["channels"][0]["type"] = json!(15);
+    data["user_guild_settings"] = json!([{"guild_id":"10","message_notifications":1,
+        "hide_muted_channels":true,"mobile_push":false,"notify_highlights":2,
+        "channel_overrides":[{"channel_id":"100","flags":18432,"collapsed":false,
+        "mute_config":{"selected_time_window":-1}}]}]);
+    let mut state = State::default();
+    state.apply("READY", &data, NOW);
+    let forum = state.scope("100", NOW).unwrap();
+    assert!(!forum.mentions_only);
+    let settings = &forum.metadata["notification_settings"];
+    assert_eq!(settings["favorited"], true);
+    assert_eq!(
+        settings["channel_override"]["mute_config"]["selected_time_window"],
+        -1
+    );
+    assert_eq!(settings["mobile_push"], false);
+    state.apply(
+        "THREAD_CREATE",
+        &json!({"id":"102","guild_id":"10","parent_id":"100","type":12,
+        "applied_tags":["55"],"message_count":10,"member":{"flags":4,"muted":true}}),
+        NOW,
+    );
+    let ops = state.apply("THREAD_MEMBER_UPDATE", &json!({"id":"102","flags":2}), NOW);
+    let thread = scope_of(&ops, 102).unwrap();
+    assert!(thread.muted);
+    assert_eq!(thread.metadata["applied_tags"], json!(["55"]));
+    assert_eq!(
+        thread.metadata["notification_settings"]["parent_collapsed"],
+        false
+    );
+    let ops = state.apply(
+        "THREAD_MEMBERS_UPDATE",
+        &json!({"id":"102","member_count":3}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 102).unwrap().metadata["member_count"], 3);
+}
