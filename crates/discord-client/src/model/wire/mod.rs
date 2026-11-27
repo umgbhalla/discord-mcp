@@ -95,8 +95,12 @@ macro_rules! wire_number {
     };
 }
 
+mod component;
 mod enums;
+mod media;
+pub use component::{Component, ComponentType, Poll};
 pub use enums::*;
+pub use media::{Attachment, Embed, Emoji, Reaction, Sticker};
 
 wire_object!(MessageData {
     id: String,
@@ -114,6 +118,13 @@ wire_object!(MessageData {
     mentions: Vec<MessageUser>,
     mention_roles: Vec<String>,
     mention_channels: Vec<PartialChannel>,
+    attachments: Vec<Attachment>,
+    embeds: Vec<Embed>,
+    reactions: Vec<Reaction>,
+    components: Vec<Component>,
+    poll: Poll,
+    sticker_items: Vec<Sticker>,
+    stickers: Vec<Sticker>,
     pinned: bool,
     webhook_id: String,
     application_id: String,
@@ -324,7 +335,7 @@ wire_object!(GuildProductPurchase {
 });
 
 wire_object!(GiftInfo {
-    emoji: Value,
+    emoji: Emoji,
     sound: GiftSound,
 });
 
@@ -344,7 +355,8 @@ wire_object!(MessagePotion {
     used_by: String,
     #[serde(rename = "type")]
     kind: u64,
-    emoji: Value,
+    emoji: Vec<Emoji>,
+    message_emoji: Emoji,
     created_at: String,
 });
 

@@ -174,6 +174,29 @@ mod tests {
     }
 
     #[test]
+    fn media_components_polls_reactions_and_stickers_round_trip() {
+        for fixture in [
+            include_str!("../../tests/fixtures/discord/rest/message-attachments.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-embeds.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-components-v1.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-components-v2.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-polls.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-poll-layout-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-reactions.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-stickers.json"),
+        ] {
+            assert_details_round_trip(fixture);
+        }
+
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-attachments.json"
+        ));
+        let attachment = &messages[0].details.attachments.value().unwrap()[0];
+        assert!(attachment.is_spoiler());
+        assert_eq!(attachment.expires_at(), Some(0x70db_d880));
+    }
+
+    #[test]
     fn messages_resolve_mentions_replies_and_forwards() {
         let reply = Message::from(&json!({
             "id": "3", "channel_id": "9", "author": {"id": "1", "username": "a"},
