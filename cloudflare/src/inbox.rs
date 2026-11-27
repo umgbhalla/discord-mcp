@@ -748,6 +748,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 Action::Close(code) => {
                     let _ = ws.close(Some(code), Some("gateway ended"));
                 }
+                Action::Disconnected => account.tracker.disconnected(),
                 Action::InvalidateCheckpoint => account.invalidate()?,
                 Action::End(end) => return Err(format!("Gateway connection ended ({end:?})")),
                 Action::Dispatch { event, seq, data } => {

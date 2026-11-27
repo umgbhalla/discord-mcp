@@ -111,7 +111,7 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
                 Action::End(end) => {
                     return Err(format!("Discord gateway ended the snapshot ({end:?})"));
                 }
-                Action::InvalidateCheckpoint => {}
+                Action::Disconnected | Action::InvalidateCheckpoint => {}
                 Action::Dispatch { event, seq, data } => {
                     driver.dispatched(now());
                     if last_seq.is_some_and(|last| seq <= last) {

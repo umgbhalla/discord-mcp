@@ -37,8 +37,9 @@ use self::live::Live;
 pub use self::live::{FoundUser, Unread};
 use crate::{
     credentials::Credentials,
+    gateway_driver::{Action, Driver, Identity},
     gateway_protocol::{
-        ConnectionEnd as End, GatewaySession, GatewaySupervisor, Heartbeats, Recovery, Sequence,
+        ConnectionEnd as End, GatewaySession, GatewaySupervisor, Recovery, Sequence,
     },
     inbox::Inbox,
     transport::{GatewayRateLimit, Transport},
@@ -71,16 +72,12 @@ fn large_threshold(value: Option<&str>) -> Result<Option<u8>> {
         .transpose()
 }
 
+/// Opcodes the native host still handles itself; the shared driver owns the rest.
 mod op {
     pub const DISPATCH: u64 = 0;
-    pub const HEARTBEAT: u64 = 1;
-    pub const IDENTIFY: u64 = 2;
     pub const REQUEST_GUILD_MEMBERS: u64 = 8;
-    pub const RESUME: u64 = 6;
     pub const RECONNECT: u64 = 7;
-    pub const INVALID_SESSION: u64 = 9;
     pub const HELLO: u64 = 10;
-    pub const HEARTBEAT_ACK: u64 = 11;
 }
 
 /// Inputs watched by the connection task.
@@ -527,21 +524,30 @@ impl<S: GatewaySocket> Connection<'_, S> {
         Ok((Instant::now(), Duration::from_millis(interval)))
     }
 
-    async fn identify_or_resume(&mut self, session: &mut GatewaySession) -> Result<()> {
-        if let Some(data) = session.resume_payload(&self.token) {
-            return self.send(op::RESUME, data).await;
+    /// How this connection identifies: native client properties and the
+    /// configured compression and large threshold.
+    async fn identity(&mut self) -> Identity {
+        Identity {
+            token: self.token.clone(),
+            properties: self.transport.gateway_properties().await,
+            client_state: json!({ "guild_versions": {} }),
+            compress: self.compression == CompressionMode::Payload,
+            large_threshold: self.threshold,
         }
-        *session = GatewaySession::default();
-        let identify = crate::gateway_protocol::identify_payload(
-            &self.token,
-            &self.transport.gateway_properties().await,
-            &json!({ "guild_versions": {} }),
-            self.compression == CompressionMode::Payload,
-            self.threshold,
-        );
-        self.send(op::IDENTIFY, identify).await
     }
 
+    async fn identify_or_resume(&mut self, session: &mut GatewaySession) -> Result<()> {
+        let identity = self.identity().await;
+        let mut packet = crate::gateway_driver::handshake(&identity, session);
+        let op = packet["op"]
+            .as_u64()
+            .context("handshake packet has no opcode")?;
+        self.send(op, packet["d"].take()).await
+    }
+
+    /// Runs one connection after HELLO on the shared protocol driver. The
+    /// native loop adds only host concerns: credential and online watchers,
+    /// the member-request queue and its send budget, decoding, and dispatch.
     async fn run(
         &mut self,
         session: &mut GatewaySession,
@@ -553,10 +559,18 @@ impl<S: GatewaySocket> Connection<'_, S> {
         start
             .checked_add(interval)
             .context("unusable Gateway heartbeat interval")?;
-        let mut beats =
-            Heartbeats::new(interval, jitter()).context("invalid heartbeat interval")?;
-        let mut identify_at = None;
-        let mut handshake_deadline = Instant::now() + self.timeout;
+        let hello_at_ms =
+            unix_ms() - i64::try_from(start.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let identity = self.identity().await;
+        let mut driver = Driver::after_hello(
+            identity,
+            self.timeout,
+            self.resume_host,
+            (hello_at_ms, interval),
+            jitter(),
+            unix_ms(),
+        )
+        .context("invalid heartbeat interval")?;
         loop {
             let (online, epoch) = *wants.online.borrow_and_update();
             wants.token.borrow_and_update();
@@ -567,90 +581,81 @@ impl<S: GatewaySocket> Connection<'_, S> {
             self.expire_sent();
             let ready = self.live.is_ready();
             let can_send = ready && self.sent.len() < 118;
+            let far = Instant::now() + Duration::from_hours(24);
             let next_slot = self.sent.front().map(|at| *at + Duration::from_secs(60));
-            tokio::select! {
+            // An overdue deadline must stay in the past so the biased select
+            // fires it before reading queued packets (a timer at "now" waits a tick).
+            let deadline = driver.next_deadline().map(|at| {
+                let (now, delta) = (Instant::now(), at - unix_ms());
+                let offset = Duration::from_millis(delta.unsigned_abs());
+                if delta >= 0 {
+                    now + offset
+                } else {
+                    now.checked_sub(offset).unwrap_or(now)
+                }
+            });
+            let actions = tokio::select! {
                 biased;
-                _ = wants.token.changed() => (),
-                _ = wants.online.changed() => (),
-                () = tokio::time::sleep_until(start + beats.deadline()) => {
-                    if beats.expired(start.elapsed()) {
-                        self.close(4000).await;
-                        return Ok(End::Reconnect);
-                    }
-                    self.send(op::HEARTBEAT, json!(session.sequence())).await?;
-                    beats.sent(start.elapsed(), true);
+                _ = wants.token.changed() => continue,
+                _ = wants.online.changed() => continue,
+                () = tokio::time::sleep_until(deadline.unwrap_or(far)), if deadline.is_some() => {
+                    driver.on_timer(unix_ms(), session)
                 }
-                () = tokio::time::sleep_until(identify_at.unwrap_or(handshake_deadline)), if identify_at.is_some() => {
-                    self.identify_or_resume(session).await?;
-                    identify_at = None;
-                    handshake_deadline = Instant::now() + self.timeout;
-                }
-                () = tokio::time::sleep_until(handshake_deadline), if identify_at.is_none() && !self.live.is_ready() => {
-                    self.close(4000).await;
-                    return Ok(End::Reconnect);
-                }
-                () = tokio::time::sleep_until(next_slot.unwrap_or(handshake_deadline)), if ready && !can_send => (),
+                () = tokio::time::sleep_until(next_slot.unwrap_or(far)), if ready && !can_send => continue,
                 Some(command) = wants.commands.recv(), if can_send => {
                     if self.live.pending(&command) {
                         self.send(op::REQUEST_GUILD_MEMBERS, command["d"].clone()).await?;
                     }
+                    continue;
                 }
                 payload = self.read() => {
                     let Some(payload) = payload? else { continue };
-                    match payload["op"].as_u64() {
-                        Some(op::HEARTBEAT_ACK) => {
-                            if let Some(rtt) = beats.acknowledge(start.elapsed()) {
-                                tracing::debug!(target: "discord_mcp::gateway", latency_ms = %rtt.as_millis(), "Gateway heartbeat acknowledged");
+                    trace_servers("packet", &payload["d"]);
+                    driver.on_packet(payload, unix_ms(), session, self.supervisor, jitter())
+                }
+            };
+            for action in actions {
+                match action {
+                    Action::Send(mut packet) => {
+                        let op = packet["op"]
+                            .as_u64()
+                            .context("driver packet has no opcode")?;
+                        self.send(op, packet["d"].take()).await?;
+                    }
+                    Action::Close(code) => self.close(code).await,
+                    Action::Disconnected => {
+                        self.live.disconnected();
+                        self.inbox.disconnected();
+                    }
+                    Action::InvalidateCheckpoint => {
+                        if let Some(store) = self.inbox.view().live_store() {
+                            store.invalidate_gateway()?;
+                        }
+                    }
+                    Action::End(end) => return Ok(end),
+                    Action::Dispatch { event, seq, data } => {
+                        driver.dispatched(unix_ms());
+                        let payload =
+                            json!({ "op": op::DISPATCH, "t": event, "s": seq, "d": data });
+                        let end = {
+                            let wanted = wants.online.borrow();
+                            if *wanted == (true, key.1) {
+                                self.dispatch(&payload, session, writer)?
+                            } else {
+                                Some(End::Stopped)
                             }
-                        }
-                        Some(op::HEARTBEAT) => {
-                            self.send(op::HEARTBEAT, json!(session.sequence())).await?;
-                            beats.sent(start.elapsed(), false);
-                        }
-                        Some(op::RECONNECT) => {
-                            self.close(4000).await;
-                            return Ok(End::ReconnectNow);
-                        }
-                        Some(op::INVALID_SESSION) => {
+                        };
+                        if let Some(end) = end {
                             self.live.disconnected();
                             self.inbox.disconnected();
-                            let resumable = payload["d"].as_bool()
-                                .context("INVALID_SESSION needs a boolean").context(Malformed)?;
-                            if self.resume_host || (resumable && session.resume_origin().is_some()) {
-                                self.close(4000).await;
-                                return Ok(End::InvalidSession(resumable));
-                            }
-                            if !resumable && session.resume_origin().is_some() {
-                                session.invalid_session(false);
-                                if let Some(store) = self.inbox.view().live_store() {
-                                    store.invalidate_gateway()?;
-                                }
-                            }
-                            if identify_at.is_none() {
-                                let wait = self.supervisor.invalid_session_delay(session, resumable, jitter());
-                                identify_at = Some(Instant::now() + wait);
-                            }
-                        }
-                        Some(op::DISPATCH) if identify_at.is_some() => {
-                            return Err(anyhow::anyhow!("dispatch before re-identification").context(Malformed));
-                        }
-                        Some(op::DISPATCH) => {
-                            let end = {
-                                let wanted = wants.online.borrow();
-                                if *wanted == (true, key.1) { self.dispatch(&payload, session, writer)? } else { Some(End::Stopped) }
+                            let code = if matches!(end, End::Stopped | End::Halt(_)) {
+                                1000
+                            } else {
+                                4000
                             };
-                            if let Some(end) = end {
-                                self.live.disconnected();
-                                self.inbox.disconnected();
-                                let code = if matches!(end, End::Stopped | End::Halt(_)) { 1000 } else { 4000 };
-                                self.close(code).await;
-                                return Ok(end);
-                            }
-                            // Allow a long replay while contiguous dispatches keep arriving.
-                            handshake_deadline = Instant::now() + self.timeout;
+                            self.close(code).await;
+                            return Ok(end);
                         }
-                        Some(code) => tracing::debug!(target: "discord_mcp::gateway", opcode = code, "unhandled Gateway opcode"),
-                        None => return Err(anyhow::anyhow!("Gateway packet needs a numeric opcode").context(Malformed)),
                     }
                 }
             }
@@ -869,6 +874,15 @@ fn trace_servers(event: &str, data: &Value) {
     }
 }
 
+/// Unix milliseconds, the driver's clock.
+fn unix_ms() -> i64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
 /// Uniform in [0, 1).
 fn jitter() -> f64 {
     f64::from(OsRng.next_u32()) / (f64::from(u32::MAX) + 1.0)
@@ -962,7 +976,7 @@ mod tests {
         let ready = json!({"t":"READY","s":5,"d":{"user":{"id":"42"},"session_id":"baseline","resume_gateway_url":"wss://gateway.discord.gg"}});
         connection.ws.events.push_back(ready);
         let ready = connection.read().await.unwrap().unwrap();
-        connection.send(op::HEARTBEAT, Value::Null).await.unwrap();
+        connection.send(1, Value::Null).await.unwrap(); // op 1, HEARTBEAT
         assert_eq!(connection.ws.sent, [json!({"op":1,"d":null})]);
         let mut session = GatewaySession::default();
         assert!(

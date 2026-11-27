@@ -40,6 +40,9 @@ pub enum Action {
         seq: u64,
         data: Value,
     },
+    /// Discord invalidated the session (`INVALID_SESSION`): live state is no
+    /// longer current until the next READY or RESUMED.
+    Disconnected,
     /// Discord withdrew the session: the stored resume checkpoint is void.
     InvalidateCheckpoint,
     /// The connection is over; report this to the supervisor.
@@ -94,6 +97,24 @@ impl Driver {
         }
     }
 
+    /// A driver for a connection whose HELLO the host already handled and
+    /// whose IDENTIFY or RESUME it sent just now (see [`handshake`]).
+    /// Heartbeats count from HELLO; the handshake timeout counts from now.
+    pub fn after_hello(
+        identity: Identity,
+        timeout: Duration,
+        resume_host: bool,
+        (hello_at_ms, interval): (i64, Duration),
+        jitter: f64,
+        now_ms: i64,
+    ) -> Option<Self> {
+        let mut driver = Self::new(identity, timeout, resume_host, hello_at_ms);
+        driver.beats = Some(Heartbeats::new(interval, jitter)?);
+        driver.phase = Phase::Handshaking;
+        driver.handshake_deadline = now_ms.saturating_add(driver.timeout_ms);
+        Some(driver)
+    }
+
     /// Whether a dispatch has arrived on this connection.
     pub fn is_live(&self) -> bool {
         self.phase == Phase::Live
@@ -122,12 +143,27 @@ impl Driver {
         supervisor: &mut GatewaySupervisor,
         jitter: f64,
     ) -> Vec<Action> {
+        let Ok(packet) = serde_json::from_str::<Value>(text) else {
+            if self.phase == Phase::Ended {
+                return Vec::new();
+            }
+            return self.end(4000, ConnectionEnd::Malformed);
+        };
+        self.on_packet(packet, now_ms, session, supervisor, jitter)
+    }
+
+    /// Handle one decoded packet (JSON or ETF decoded by the host).
+    pub fn on_packet(
+        &mut self,
+        packet: Value,
+        now_ms: i64,
+        session: &mut GatewaySession,
+        supervisor: &mut GatewaySupervisor,
+        jitter: f64,
+    ) -> Vec<Action> {
         if self.phase == Phase::Ended {
             return Vec::new();
         }
-        let Ok(packet) = serde_json::from_str::<Value>(text) else {
-            return self.end(4000, ConnectionEnd::Malformed);
-        };
         let Some(op) = packet["op"].as_u64() else {
             return self.end(4000, ConnectionEnd::Malformed);
         };
@@ -222,21 +258,7 @@ impl Driver {
     }
 
     fn identify_or_resume(&self, session: &mut GatewaySession) -> Action {
-        if let Some(data) = session.resume_payload(&self.identity.token) {
-            return Action::Send(json!({ "op": RESUME, "d": data }));
-        }
-        *session = GatewaySession::default();
-        let identity = &self.identity;
-        Action::Send(json!({
-            "op": IDENTIFY,
-            "d": identify_payload(
-                &identity.token,
-                &identity.properties,
-                &identity.client_state,
-                identity.compress,
-                identity.large_threshold,
-            ),
-        }))
+        Action::Send(handshake(&self.identity, session))
     }
 
     fn heartbeat(&mut self, now_ms: i64, session: &GatewaySession, scheduled: bool) -> Action {
@@ -255,10 +277,11 @@ impl Driver {
         supervisor: &mut GatewaySupervisor,
         jitter: f64,
     ) -> Vec<Action> {
+        let mut actions = vec![Action::Disconnected];
         if self.resume_host || (resumable && session.resume_origin().is_some()) {
-            return self.end(4000, ConnectionEnd::InvalidSession(resumable));
+            actions.extend(self.end(4000, ConnectionEnd::InvalidSession(resumable)));
+            return actions;
         }
-        let mut actions = Vec::new();
         if !resumable && session.resume_origin().is_some() {
             actions.push(Action::InvalidateCheckpoint);
         }
@@ -303,6 +326,25 @@ impl Driver {
         self.start_ms
             .saturating_add(i64::try_from(offset.as_millis()).unwrap_or(i64::MAX))
     }
+}
+
+/// The handshake packet: RESUME when the session holds a resumable
+/// checkpoint, otherwise IDENTIFY with a fresh session.
+pub fn handshake(identity: &Identity, session: &mut GatewaySession) -> Value {
+    if let Some(data) = session.resume_payload(&identity.token) {
+        return json!({ "op": RESUME, "d": data });
+    }
+    *session = GatewaySession::default();
+    json!({
+        "op": IDENTIFY,
+        "d": identify_payload(
+            &identity.token,
+            &identity.properties,
+            &identity.client_state,
+            identity.compress,
+            identity.large_threshold,
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -496,7 +538,11 @@ mod tests {
         let mut sup = supervisor();
         d.on_text(slow_hello, 0, &mut s, &mut sup, 0.5);
         let actions = d.on_text(r#"{"op":9,"d":false}"#, 100, &mut s, &mut sup, 0.5);
-        assert!(actions.is_empty(), "no checkpoint to invalidate, no close");
+        assert_eq!(
+            actions,
+            vec![Action::Disconnected],
+            "no checkpoint to invalidate, no close"
+        );
         let at = d.next_deadline().unwrap();
         assert!(at >= 100 + 1_000, "Discord asks for a 1–5 s wait, got {at}");
         assert!(!op(&d.on_timer(at - 1, &mut s)).contains(&IDENTIFY));
@@ -531,6 +577,7 @@ mod tests {
         assert_eq!(
             actions,
             vec![
+                Action::Disconnected,
                 Action::Close(4000),
                 Action::End(ConnectionEnd::InvalidSession(true))
             ]
