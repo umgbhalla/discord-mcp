@@ -67,3 +67,84 @@ pub(super) const V1: &[&str] = &[
         updated_at INTEGER NOT NULL
     )",
 ];
+
+pub(super) const V2: &[&str] = &[
+    "CREATE TABLE sync_checkpoint (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), session INTEGER NOT NULL,
+        sequence TEXT NOT NULL, gateway TEXT
+    )",
+    "CREATE TABLE preload_job (
+        channel_id TEXT PRIMARY KEY, session INTEGER NOT NULL, priority INTEGER NOT NULL,
+        due INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0
+    )",
+    "CREATE INDEX preload_due ON preload_job(session, priority, due)",
+    "CREATE INDEX mention_activity ON mention(message_id DESC,channel_id)",
+    "CREATE INDEX latest_message ON message(channel_id,message_id DESC) WHERE deleted=0 AND partial=0",
+];
+
+pub(super) const V3: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN inbox_visible INTEGER NOT NULL DEFAULT 1"];
+
+pub(super) const V4: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN acl_revision INTEGER NOT NULL DEFAULT 0"];
+
+pub(super) const V5: &[&str] = &["ALTER TABLE scope ADD COLUMN mute_until TEXT"];
+
+pub(super) const V6: &[&str] = &[
+    "CREATE TABLE reducer_projection (field TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(field,id)) WITHOUT ROWID",
+    "CREATE TABLE writer_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), credential_digest TEXT NOT NULL)",
+];
+
+pub(super) const V7: &[&str] = &[
+    "ALTER TABLE scope ADD COLUMN pin INTEGER",
+    "ALTER TABLE read_state ADD COLUMN pin INTEGER",
+    "ALTER TABLE read_state ADD COLUMN flags INTEGER",
+    "ALTER TABLE read_state ADD COLUMN last_viewed INTEGER",
+];
+
+pub(super) const V8: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN mentions_only INTEGER NOT NULL DEFAULT 0"];
+
+pub(super) const V9: &[&str] = &[
+    "CREATE TABLE feature_read_state(resource_id TEXT NOT NULL,kind INTEGER NOT NULL,session INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(resource_id,kind)) WITHOUT ROWID",
+    "CREATE INDEX feature_page ON feature_read_state(session,resource_id,kind)",
+];
+
+pub(super) const V10: &[&str] = &["ALTER TABLE sync_checkpoint ADD COLUMN last_sync_ms INTEGER"];
+
+pub(super) const V11: &[&str] = &["ALTER TABLE scope ADD COLUMN metadata TEXT"];
+
+pub(super) const V12: &[&str] = &[
+    "CREATE TABLE mention_roles(guild_id TEXT PRIMARY KEY,roles TEXT NOT NULL)",
+    "CREATE TABLE excluded_author(user_id TEXT PRIMARY KEY)",
+    "CREATE TABLE dismissed_mention(message_id TEXT PRIMARY KEY)",
+];
+
+pub(super) const V13: &[&str] = &[
+    "CREATE TABLE guild_outage(guild_id TEXT PRIMARY KEY, session INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID",
+];
+
+pub(super) const V14: &[&str] = &[
+    "CREATE TABLE inbox_manifest(id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, total INTEGER NOT NULL) WITHOUT ROWID",
+    "CREATE INDEX inbox_manifest_expiry ON inbox_manifest(expires_at)",
+    "CREATE TABLE inbox_manifest_item(manifest TEXT NOT NULL,position INTEGER NOT NULL,channel_id TEXT NOT NULL,
+        message_id TEXT,activity TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(manifest,position)) WITHOUT ROWID",
+    "CREATE INDEX scope_mute_expiry ON scope(session,mute_until) WHERE muted=1",
+];
+
+pub(super) const V15: &[&str] = &["ALTER TABLE scope ADD COLUMN send_after_ms INTEGER"];
+
+pub(super) const V16: &[&str] = &["ALTER TABLE scope ADD COLUMN denied_session INTEGER"];
+
+pub(super) const V17: &[&str] = &["ALTER TABLE preload_job ADD COLUMN before_id TEXT"];
+
+pub(super) const V18: &[&str] = &[
+    "CREATE TABLE account_notice(singleton INTEGER PRIMARY KEY CHECK(singleton=1), session INTEGER NOT NULL, required_action TEXT NOT NULL)",
+];
+
+pub(super) const V19: &[&str] = &[
+    "CREATE TABLE message_repair(message_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,session INTEGER NOT NULL,changed INTEGER NOT NULL,
+      lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID",
+    "CREATE INDEX repair_due ON message_repair(session,lease_until,changed)",
+    "CREATE INDEX repair_scope ON message_repair(channel_id)",
+];

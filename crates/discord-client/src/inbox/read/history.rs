@@ -50,6 +50,13 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
         None => None,
     };
     let verified = scope.as_ref().filter(|s| view.verified(s));
+    if scope.is_some() && verified.is_none() {
+        return Ok(Page::empty(
+            Freshness::Stale,
+            Coverage::unknown(scope_name),
+            as_of,
+        ));
+    }
     if verified.is_some_and(|s| !s.grants.view || !s.grants.history) {
         return Ok(inaccessible(scope_name, as_of));
     }
@@ -92,6 +99,7 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
                     _ => None,
                 };
                 return Ok(Page {
+                    feature_read_states: Vec::new(),
                     items: HistoryItem::from_bodies(&bodies, Source::Cache),
                     next_cursor,
                     snapshot_id: format!("rev-{}", store.revision()?),
@@ -128,6 +136,9 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
             return Ok(page);
         }
     };
+    if !view.matches(&host.view()) {
+        return Ok(inaccessible(scope_name, as_of));
+    }
     let ids: Vec<u64> = bodies.iter().map(|b| b["id"].snowflake()).collect();
     // Only positive history access lets a short page prove the start.
     let exhausted = exhausted && verified.is_some();
@@ -142,19 +153,27 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
     if let (Some(store), Some(fence)) = (&store, fence) {
         if store.merge_page(channel_id, fence, &bodies, interval, false)? {
             // Serve what was recorded: newer edits and deletions win.
-            let current: Vec<Value> = ids
-                .iter()
-                .filter_map(|id| store.message(channel_id, *id).transpose())
-                .collect::<Result<_>>()?;
+            let current = store.recorded_page(channel_id, fence, &ids)?;
             items = HistoryItem::from_bodies(&current, Source::DiscordHistory);
             snapshot_id = format!("rev-{}", store.revision()?);
-            coverage =
-                coverage::describe(scope_name, &store.coverage(channel_id)?, head.max(through));
-        } else if !still_readable(host, channel_id)? {
+            coverage = coverage::describe(
+                scope_name.clone(),
+                &store.coverage(channel_id)?,
+                head.max(through),
+            );
+        } else {
             // Access changed while the page was in flight: whatever Discord
             // returned before that is not released.
             return Ok(inaccessible(scope_name, as_of));
         }
+    }
+    let observed_scope = store
+        .as_ref()
+        .map(|s| s.scope(channel_id))
+        .transpose()?
+        .flatten();
+    if observed_scope.is_some() && !still_readable(host, channel_id)? {
+        return Ok(inaccessible(scope_name, as_of));
     }
     let next_cursor = match (&store, ids.iter().copied().min()) {
         (Some(store), Some(oldest)) if !exhausted && ids.len() == limit => {
@@ -173,6 +192,7 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
         _ => None,
     };
     Ok(Page {
+        feature_read_states: Vec::new(),
         items,
         next_cursor,
         snapshot_id,
@@ -197,9 +217,21 @@ pub(super) async fn fetch_history<H: Host>(
     if let Some(before) = before {
         query.push(("before", before.to_string()));
     }
-    let raw = host
-        .fetch(&format!("/channels/{channel_id}/messages"), query)
-        .await?;
+    let view = host.view();
+    let path = format!("/channels/{channel_id}/messages");
+    let fetch = host.fetch(&path, query);
+    let raw = if let Some(store) = view.live_store()
+        && let Some(scope) = store.scope(channel_id)?
+        && view.verified(&scope)
+    {
+        let raw = store.share_history(&scope, before, limit, fetch).await?;
+        if matches!(raw.status, 403 | 404) && view.matches(&host.view()) {
+            store.deny_history(&scope)?;
+        }
+        raw
+    } else {
+        std::sync::Arc::new(fetch.await?)
+    };
     Ok(match raw.status {
         200 => {
             let bodies: Vec<Value> = raw.body.items().cloned().collect();

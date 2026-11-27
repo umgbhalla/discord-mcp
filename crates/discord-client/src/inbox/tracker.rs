@@ -43,6 +43,17 @@ impl<B> View<B> {
         self.healthy && self.session != 0 && scope.session == self.session
     }
 
+    /// Whether an in-flight read still belongs to the same verified account.
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.healthy == other.healthy
+            && match (&self.store, &other.store) {
+                (Some(first), Some(next)) => Arc::ptr_eq(first, next),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     /// The store, once a session has been established in it.
     pub fn live_store(&self) -> Option<&Arc<Store<B>>> {
         self.store.as_ref().filter(|_| self.session != 0)
@@ -54,6 +65,8 @@ impl<B> View<B> {
 pub struct Dispatched {
     /// READY established a new session: time to preload.
     pub new_session: bool,
+    /// A message delta queued repair work in this session.
+    pub pending_backfill: bool,
     /// The dispatch could not be committed; the session is no longer trusted.
     pub failure: Option<String>,
 }
@@ -97,6 +110,56 @@ impl<B: Backend> Tracker<B> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Attach the claimed store while its persisted access is unverified.
+    /// A successful RESUMED dispatch re-enables reads after replay finishes.
+    pub fn attach(
+        &self,
+        store: Store<B>,
+        account: u64,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
+        let mut current = self.current();
+        current.account_id = Some(account);
+        current.store = Some(Arc::new(store));
+        Self::restore_committed(&mut current, credential, writer)
+    }
+
+    /// Reload the checkpoint and the matching projection after a failed dispatch.
+    /// Reads remain unverified until Discord accepts Resume and replay completes.
+    pub fn recover(
+        &self,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
+        Self::restore_committed(&mut self.current(), credential, writer)
+    }
+
+    fn restore_committed(
+        current: &mut Current<B>,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
+        current.session = 0;
+        current.healthy = false;
+        current.preloaded = false;
+        current.last_seq = None;
+        current.unavailable = None;
+        let (Some(account), Some(store)) = (current.account_id, &current.store) else {
+            return Ok(None);
+        };
+        if let Some((session, checkpoint, reducer)) = store.resume_state()?
+            && let Some(gateway) = crate::gateway_protocol::GatewaySession::restore(
+                checkpoint, account, credential, writer,
+            )
+        {
+            current.session = session;
+            current.last_seq = gateway.sequence();
+            return Ok(Some((gateway, reducer)));
+        }
+        Ok(None)
+    }
+
     pub fn view(&self) -> View<B> {
         let current = self.current();
         View {
@@ -118,28 +181,42 @@ impl<B: Backend> Tracker<B> {
         ops: &[Op],
         open: impl FnOnce(u64) -> Result<Store<B>>,
     ) -> Dispatched {
+        self.dispatch_checkpoint(seq, ops, None, open)
+    }
+
+    pub fn dispatch_checkpoint(
+        &self,
+        seq: Option<u64>,
+        ops: &[Op],
+        checkpoint: Option<&crate::gateway_protocol::SessionCheckpoint>,
+        open: impl FnOnce(u64) -> Result<Store<B>>,
+    ) -> Dispatched {
         let mut current = self.current();
         let baseline = match ops.first() {
             Some(Op::Baseline { account_id }) => Some(account_id.parse::<u64>().unwrap_or(0)),
             _ => None,
         };
         let mut outcome = Dispatched::default();
-        if baseline.is_some() {
-            current.last_seq = None;
+        if baseline == Some(0) {
+            current.healthy = false;
+            outcome.failure = Some("READY contained an invalid account ID".into());
+            return outcome;
         }
-        if let Some(seq) = seq {
+        if baseline.is_none()
+            && let Some(seq) = seq
+        {
             match current.last_seq {
                 Some(last) if seq <= last => return outcome,
-                Some(last) if seq > last + 1 => {
+                Some(last) if last.checked_add(1) != Some(seq) => {
                     current.healthy = false;
                     outcome.failure = Some(format!("gateway sequence gap {last} -> {seq}"));
+                    return outcome;
                 }
                 _ => {}
             }
-            current.last_seq = Some(seq);
         }
         if let Some(account_id) = baseline
-            && current.account_id != Some(account_id)
+            && (current.account_id != Some(account_id) || current.store.is_none())
         {
             current.store = None;
             current.session = 0;
@@ -149,20 +226,34 @@ impl<B: Backend> Tracker<B> {
                     current.store = Some(Arc::new(store));
                     current.unavailable = None;
                 }
-                Err(e) => current.unavailable = Some(format!("{e:#}")),
+                Err(e) => {
+                    current.healthy = false;
+                    current.unavailable = Some(format!("{e:#}"));
+                    outcome.failure.clone_from(&current.unavailable);
+                }
             }
         }
-        let Some(store) = current.store.clone().filter(|_| !ops.is_empty()) else {
+        let Some(store) = current.store.clone() else {
             return outcome;
         };
-        match store.apply(current.session, ops) {
+        match store.commit(current.session, ops, seq, checkpoint) {
             Ok(session) if baseline.is_some() => {
+                current.last_seq = seq;
                 current.session = session;
                 current.healthy = true;
                 current.preloaded = false;
                 outcome.new_session = true;
             }
-            Ok(_) => {}
+            Ok(_) => {
+                current.last_seq = seq.or(current.last_seq);
+                if ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Reaction { .. } | Op::PollVote { .. }))
+                {
+                    outcome.pending_backfill =
+                        store.next_job_due(current.session).ok().flatten().is_some();
+                }
+            }
             Err(e) => {
                 current.healthy = false;
                 outcome.failure = Some(format!("inbox commit failed: {e:#}"));

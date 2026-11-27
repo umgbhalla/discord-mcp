@@ -71,7 +71,12 @@ where
 
     let body_version = body["params"]["_meta"][VERSION_META].as_str();
     let Some(header_version) = headers.version.as_deref() else {
-        return error(400, HEADER_MISMATCH, "Header mismatch: MCP-Protocol-Version header is missing", None);
+        return error(
+            400,
+            HEADER_MISMATCH,
+            "Header mismatch: MCP-Protocol-Version header is missing",
+            None,
+        );
     };
     if body_version != Some(header_version) {
         return error(
@@ -129,7 +134,9 @@ where
                     return error(
                         400,
                         HEADER_MISMATCH,
-                        &format!("Header mismatch: Mcp-Name header value '{shown}' does not match body value '{name}'"),
+                        &format!(
+                            "Header mismatch: Mcp-Name header value '{shown}' does not match body value '{name}'"
+                        ),
                         None,
                     );
                 }

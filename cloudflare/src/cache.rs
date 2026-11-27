@@ -25,14 +25,16 @@ struct Cached {
 #[durable_object(fetch)]
 pub struct AccountReads {
     state: State,
+    env: Env,
     // Identical requests share a lock; unrelated reads can fetch concurrently.
     reads: [Mutex<()>; 32],
 }
 
 impl DurableObject for AccountReads {
-    fn new(state: State, _env: Env) -> Self {
+    fn new(state: State, env: Env) -> Self {
         Self {
             state,
+            env,
             reads: std::array::from_fn(|_| Mutex::new(())),
         }
     }
@@ -59,6 +61,28 @@ impl DurableObject for AccountReads {
         if key.len() > MAX_KEY_BYTES {
             return Response::from_json(&json!({"error": "request too large"}));
         }
+        if input.name == "discord_unread" && crate::inbox_enabled(&self.env) {
+            use sha2::{Digest, Sha256};
+            use subtle::ConstantTimeEq;
+            let configured = self.env.secret("DISCORD_TOKEN")?.to_string();
+            if !bool::from(
+                Sha256::digest(token.as_bytes()).ct_eq(&Sha256::digest(configured.as_bytes())),
+            ) {
+                return Response::from_json(&json!({"error":"account credential changed"}));
+            }
+            return match crate::inbox_read(&self.env, input.name, input.args).await {
+                Ok(value) => Response::from_json(&json!({"data":value})),
+                Err(error) => Response::from_json(&json!({"error":error})),
+            };
+        }
+        // Only the account profile is independent of guild/channel access.
+        // Legacy rows predate the inbox ACL fence and cannot authorize a read.
+        if input.name != "discord_get_account" {
+            return match crate::discord::read(&input.name, &input.args, token).await {
+                Ok(value) => Response::from_json(&json!({"data":value})),
+                Err(error) => Response::from_json(&json!({"error":error})),
+            };
+        }
         let mut hash = DefaultHasher::new();
         key.hash(&mut hash);
         let _guard = self.reads[hash.finish() as usize % self.reads.len()]
@@ -73,10 +97,10 @@ impl DurableObject for AccountReads {
                 vec![key.clone().into(), now.into()],
             )?
             .to_array()?;
-        if let Some(cached) = rows.first() {
-            if let Ok(value) = serde_json::from_str::<Value>(&cached.value) {
-                return Response::from_json(&json!({"data": value}));
-            }
+        if let Some(cached) = rows.first()
+            && let Ok(value) = serde_json::from_str::<Value>(&cached.value)
+        {
+            return Response::from_json(&json!({"data":value}));
         }
         match crate::discord::read(&input.name, &input.args, token).await {
             Ok(value) => {

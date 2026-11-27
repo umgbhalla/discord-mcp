@@ -115,20 +115,26 @@ wait_ready "$fixture/control/requests" "$fixture_pid" || { echo "FAIL fixture st
 
 read -r -a wrangler <<< "${WRANGLER:-npx --yes wrangler@4.168.0}"
 export WRANGLER_SEND_METRICS=false
+export CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
 cd "$scratch"
 
 fail=0
-for mode in fixture binding invalid missing; do
+for mode in fixture binding invalid missing fixture-unselected; do
   route=$mode
   configs=(--config "$scratch/cloudflare/wrangler.toml")
+  endpoints=()
   case "$mode" in
     binding) configs=(--config "$scratch/cloudflare/binding.toml" --config "$scratch/proxy.toml") ;;
     missing) route=binding ;;
+    fixture-unselected) route=public ;;
   esac
+  if [ "$mode" = fixture ] || [ "$mode" = fixture-unselected ]; then
+    endpoints=(--var DISCORD_API_ORIGIN:"$fixture/api/v9" --var DISCORD_GATEWAY_URL:"ws://127.0.0.1:$fixture_port/gateway")
+  fi
   launch "${wrangler[@]}" dev --local "${configs[@]}" --ip 127.0.0.1 --port "$worker_port" \
     --inspector-port 0 --persist-to "$scratch/state-$mode" --show-interactive-dev-session=false \
     --var INBOX_ENABLED:false --var DISCORD_NETWORK_ROUTE:"$route" \
-    --var DISCORD_API_ORIGIN:"$fixture/api/v9" --var DISCORD_GATEWAY_URL:"ws://127.0.0.1:$fixture_port/gateway" \
+    "${endpoints[@]+"${endpoints[@]}"}" \
     --var DISCORD_TOKEN:fixture-token --var MCP_ACCESS_TOKEN:test-mcp-token > "$scratch/$mode.log" 2>&1 &
   worker_pid=$!
   if wait_ready "$origin/" "$worker_pid"; then

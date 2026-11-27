@@ -430,6 +430,8 @@ BUILD_STAMP="$WT_ROOT/build.stamp"
 
 export CARGO_HOME="$VENDOR_ROOT/cargo-home"
 export BLAZE_HOME
+# The shared daemon otherwise budgets all of RAM and has been seen at 40+ GB.
+export BLAZE_DAEMON_MEMORY_GB="${BLAZE_DAEMON_MEMORY_GB:-6}"
 unset BLAZE_LIBRARY_FROM
 export BLAZE_LIBRARY="$LIBRARY_DIR"
 export CMAKE="$VENDOR_ROOT/.native-tools/CMake.app/Contents/bin/cmake"

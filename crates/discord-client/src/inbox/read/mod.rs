@@ -18,7 +18,7 @@ pub use search::{search, search_hits};
 
 use crate::inbox::model::{DomainError, ErrorCode, Freshness, Page};
 use crate::inbox::sql::Backend;
-use crate::inbox::store::{Fence, Store};
+use crate::inbox::store::Store;
 use crate::inbox::tracker::View;
 use crate::snowflake;
 use anyhow::Result;
@@ -28,16 +28,7 @@ use std::future::Future;
 /// How long a continuation stays valid.
 const CURSOR_TTL_MS: i64 = 15 * 60 * 1_000; // N128
 
-/// An unretried Discord response.
-pub struct Raw {
-    pub status: u16, // N110-N122
-    /// The JSON body; `Null` when it wasn't JSON.
-    pub body: Value,
-    /// Seconds, from the body or the `Retry-After` header.
-    pub retry_after: Option<f64>,
-    /// Discord's description of a failure (status 400 and up).
-    pub message: Option<String>,
-}
+pub use crate::inbox::model::Raw;
 
 /// What a host supplies: its trusted view, a clock, randomness and one
 /// unretried read-only Discord request. Hosts expose no way to send or
@@ -66,7 +57,7 @@ impl Raw {
     fn retry_seconds(&self) -> Option<f64> {
         self.retry_after
             .or_else(|| self.body["retry_after"].as_f64())
-            .filter(|s| *s > 0.0)
+            .filter(|s| s.is_finite() && *s >= 0.0)
     }
 }
 
@@ -79,24 +70,6 @@ fn still_readable<H: Host>(host: &H, channel_id: u64) -> Result<bool> {
     Ok(store
         .scope(channel_id)?
         .is_some_and(|s| view.verified(&s) && s.grants.view && s.grants.history))
-}
-
-fn fence_for<B: Backend>(
-    store: &Store<B>, // N81
-    view: &View<B>,
-    channel_id: u64,
-) -> Result<Option<Fence>> {
-    let Some(scope) = store.scope(channel_id)? else {
-        return Ok(None);
-    };
-    if !(view.verified(&scope) && scope.grants.view && scope.grants.history) {
-        return Ok(None);
-    }
-    Ok(Some(Fence {
-        session: view.session,
-        acl_generation: scope.acl_generation,
-        start_revision: store.revision()?,
-    }))
 }
 
 fn save_cursor<H: Host>(

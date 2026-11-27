@@ -1,0 +1,15 @@
+{
+  "op": 0,
+  "t": "MESSAGE_ACK",
+  "s": 11,
+  "d": {
+    "ack_type": 1,
+    "channel_id": "1985523115622400001",
+    "message_id": "1985523115622400398",
+    "manual": false,
+    "mention_count": 0,
+    "flags": 1,
+    "last_viewed": 5479,
+    "version": 9
+  }
+}

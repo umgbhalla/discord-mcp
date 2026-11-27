@@ -27,7 +27,13 @@ fn scope(channel_id: u64, view: bool) -> Op {
             history: view,
             send: view,
         }),
+        send_after_ms: None,
         muted: false,
+        mute_until: None,
+        pin: None,
+        inbox_visible: true,
+        metadata: serde_json::Value::Null,
+        mentions_only: false,
     })
 }
 
@@ -275,4 +281,230 @@ fn cursors_bind_to_their_query_and_expire() {
     );
     assert_eq!(store.cursor("c1", "history|101", 10).unwrap(), None);
     assert_eq!(store.cursor("c1", "history|100", 2_000).unwrap(), None);
+}
+
+#[test]
+fn checkpoint_commits_even_empty_dispatches_and_rolls_back_on_failure() {
+    use crate::gateway_protocol::GatewaySession;
+    let store = memory();
+    let mut gateway = GatewaySession::default();
+    let data =
+        json!({"user":{"id":"1"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg"});
+    let mut session = 0;
+    gateway
+        .dispatch("READY", &data, 5, 4, 1, |c| {
+            session = store.commit(
+                0,
+                &[
+                    Op::Baseline {
+                        account_id: "1".into(),
+                    },
+                    scope(100, true),
+                ],
+                Some(5),
+                c,
+            )?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    let commit = |seq, ops: &[Op]| store.commit(session, ops, Some(seq), None);
+    assert_eq!(
+        store.gateway_checkpoint().unwrap(),
+        gateway.checkpoint().cloned()
+    );
+    store
+        .fail_after_ops
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    assert!(commit(6, &[message(600, "hi")]).is_err());
+    assert!(commit(7, &[]).is_err());
+    assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 5);
+    gateway
+        .dispatch("UNKNOWN", &json!({}), 6, 4, 1, |c| {
+            store.commit(session, &[], Some(6), c).map(drop)
+        })
+        .unwrap();
+    assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 6);
+    let rev = store.revision().unwrap();
+    commit(6, &[]).unwrap();
+    assert_eq!(rev, store.revision().unwrap());
+}
+
+#[test]
+fn expired_job_and_duplicate_completion_apply_once() {
+    let store = memory();
+    let session = baseline(&store);
+    let crash = store.claim_job(session, 10, "first").unwrap().unwrap();
+    assert!(
+        store
+            .claim_job(session, 11, "concurrent")
+            .unwrap()
+            .is_none()
+    );
+    let retry = store.claim_job(session, 70_000, "second").unwrap().unwrap();
+    let page = [json!({"id":"600","channel_id":"100","content":"mention"})];
+    store.finish_job(&crash, &page, None, None, None).unwrap();
+    assert!(store.message(100, 600).unwrap().is_none());
+    store.finish_job(&retry, &page, None, None, None).unwrap();
+    let rev = store.revision().unwrap();
+    store.finish_job(&retry, &page, None, None, None).unwrap();
+    assert_eq!(rev, store.revision().unwrap());
+    assert!(store.next_job_due(session).unwrap().is_none());
+}
+
+#[test]
+fn persisted_reducer_resumes_with_only_committed_state() {
+    use crate::{
+        gateway_protocol::GatewaySession,
+        inbox::{State, tracker::Tracker},
+    };
+    let mut store = memory();
+    let (cred, writer) = store.claim_writer("fixture").unwrap();
+    let mut gateway = GatewaySession::default();
+    let mut state = State::default();
+    let ready = json!({"user":{"id":"1"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg",
+        "private_channels":[{"id":"100","type":1}],"read_state":{"entries":[{"id":"100","last_message_id":"42","mention_count":0}]}});
+    let mut session = 0;
+    for (seq, event, data) in [
+        (1, "READY", ready),
+        (
+            2,
+            "MESSAGE_CREATE",
+            json!({"id":"600","channel_id":"100","author":{"id":"2","username":"bob"}}),
+        ),
+    ] {
+        gateway
+            .dispatch(event, &data, seq, cred, writer, |checkpoint| {
+                let mut ops = state.apply(event, &data, 0);
+                ops.extend(state.recovery_op(event, &data, &ops)?);
+                session = store.commit(session, &ops, Some(seq), checkpoint)?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .unwrap();
+    }
+    let (cred, next_writer) = store.claim_writer("fixture").unwrap();
+    let tracker = Tracker::new();
+    let (restored, reducer) = tracker
+        .attach(store, 1, cred, next_writer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.sequence(), Some(2));
+    assert!(!tracker.view().healthy);
+    assert_eq!(reducer.unread(false, 0)[0].mentions, Some(1));
+}
+
+#[test]
+fn populated_v1_migrates_after_an_interrupted_upgrade() {
+    use crate::inbox::sql::{Backend, key};
+    let db = NativeDb::in_memory().unwrap();
+    db.transaction(&mut |tx| {
+        tx.query(super::schema::META, &[])?;
+        for statement in super::schema::V1 {
+            tx.query(statement, &[])?;
+        }
+        super::checkpoint::set_meta(tx, "schema_version", 1)?;
+        tx.query("INSERT INTO owner VALUES (?1)", &[key(ME)])?;
+        tx.query(
+            "INSERT INTO message(channel_id,message_id,body,revision) VALUES(?1,?2,'{}',1)",
+            &[key(100), key(600)],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        db.transaction(&mut |tx| {
+            super::migrate::apply(tx)?;
+            anyhow::bail!("interrupted");
+        })
+        .is_err()
+    );
+    db.transaction(&mut |tx| {
+        assert_eq!(super::checkpoint::meta(tx, "schema_version")?, 1);
+        assert!(
+            tx.query(
+                "SELECT 1 FROM sqlite_master WHERE name='sync_checkpoint'",
+                &[]
+            )?
+            .is_empty()
+        );
+        Ok(())
+    })
+    .unwrap();
+    let store = Store::new(db, ME).unwrap();
+    store
+        .tx(|tx| {
+            assert!(super::checkpoint::meta(tx, "schema_version")? > 1);
+            assert_eq!(
+                tx.query("SELECT message_id FROM message", &[])?[0][0],
+                key(600)
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn recent_mentions_respect_read_marker_suppression_and_dismissal() {
+    let store = memory();
+    let session = baseline(&store);
+    store
+        .tx(|db| {
+            db.query(
+                "UPDATE scope SET metadata=?1",
+                &[json!({"suppress_everyone":true}).to_string().into()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store
+        .apply(
+            session,
+            &[
+                Op::MentionGone { message_id: 603 },
+                Op::MentionRoles {
+                    guild_id: 10,
+                    roles: vec!["8".into()],
+                },
+            ],
+        )
+        .unwrap();
+    let page = [
+        json!({"id":"600","mention_everyone":true}),
+        json!({"id":"601","mention_roles":["8"]}),
+        json!({"id":"602","mention_everyone":true,"mentions":[{"id":"1"}]}),
+        json!({"id":"603","mentions":[{"id":"1"}]}),
+    ];
+    store
+        .merge_page(100, fence_now(&store, session), &page, None, true)
+        .unwrap();
+    assert_eq!(
+        store.mentions(session, 10).unwrap(),
+        [(100, 602), (100, 601)]
+    );
+}
+
+#[test]
+fn replayed_job_completion_cannot_advance_the_next_page_twice() {
+    let store = memory();
+    let session = baseline(&store);
+    let first = store.claim_job(session, 0, "page1").unwrap().unwrap();
+    store
+        .finish_job(&first, &[], None, None, Some(500))
+        .unwrap();
+    store
+        .finish_job(&first, &[], None, None, Some(300))
+        .unwrap();
+    let interrupted = store.claim_job(session, 1, "page2").unwrap().unwrap();
+    assert_eq!(interrupted.before, Some(500));
+    let replacement = store
+        .claim_job(session, 61_000, "page2-again")
+        .unwrap()
+        .unwrap();
+    assert_eq!(replacement.before, interrupted.before);
+    store
+        .finish_job(&interrupted, &[], None, None, Some(250))
+        .unwrap();
+    store
+        .finish_job(&replacement, &[], None, None, None)
+        .unwrap();
+    assert!(store.pending_job_deadline().unwrap().is_none());
 }

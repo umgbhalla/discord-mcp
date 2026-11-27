@@ -1,4 +1,11 @@
 //! MCP tool input and output contracts mirrored from discord-mcp-server.
+//!
+//! The `*Params` structs exist to generate each tool's JSON Schema; the Worker
+//! decodes call arguments elsewhere, so their fields are never read in Rust.
+#![expect(
+    dead_code,
+    reason = "schema-only input mirrors; fields are read by MCP clients through the generated JSON Schema"
+)]
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

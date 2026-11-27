@@ -1,5 +1,5 @@
 use super::KnownUser;
-use super::{Op, State};
+use super::State;
 use crate::json::ValueExt;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,16 +17,6 @@ pub struct FoundUser {
 }
 
 impl State {
-    pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        if data["user"]["id"].as_str() != Some(&self.my_id) {
-            return Vec::new();
-        }
-        let guild_id = data["guild_id"].string();
-        let roles = data["roles"].items().map(ValueExt::string).collect();
-        self.my_roles.insert(guild_id.clone(), roles);
-        self.guild_scopes(&guild_id, now)
-    }
-
     /// Users whose username or display name contains `query`: friends, DM
     /// partners and authors seen since connecting.
     pub fn find_known_users(&self, query: &str) -> Vec<FoundUser> {
@@ -34,25 +24,35 @@ impl State {
         let contains = |name: &str| name.to_lowercase().contains(&query);
         self.users
             .iter()
-            .filter(|(_, u)| {
-                contains(&u.username) || u.display_name.as_deref().is_some_and(contains)
+            .filter(|(id, u)| {
+                contains(&u.username)
+                    || u.display_name.as_deref().is_some_and(contains)
+                    || self.nicknames.get(*id).is_some_and(|name| contains(name))
             })
             .map(|(id, u)| FoundUser {
                 id: id.clone(),
                 username: u.username.clone(),
                 display_name: u.display_name.clone(),
-                nick: None,
+                nick: self.nicknames.get(id).cloned(),
             })
             .collect()
     }
 
     pub(super) fn add_user(&mut self, user: &Value) {
         if let Some(id) = user["id"].as_str() {
-            let known = KnownUser {
-                username: user["username"].string(), // N97
-                display_name: user["global_name"].opt_string(),
-            };
-            self.users.insert(id.to_owned(), known);
+            let known = self
+                .users
+                .entry(id.to_owned())
+                .or_insert_with(|| KnownUser {
+                    username: String::new(),
+                    display_name: None,
+                });
+            if let Some(name) = user["username"].as_str() {
+                name.clone_into(&mut known.username);
+            }
+            if let Some(name) = user.get("global_name") {
+                known.display_name = name.opt_string();
+            }
         }
     }
 }

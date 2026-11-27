@@ -1,0 +1,225 @@
+[
+  {
+    "id": "1985523115622400133",
+    "type": 33,
+    "channel_id": "1985523115622400008",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "application": {
+      "id": "1985523115622400014",
+      "name": "Fixture App",
+      "icon": null,
+      "description": "Synthetic application"
+    }
+  },
+  {
+    "id": "1985523115622400134",
+    "type": 34,
+    "channel_id": "1985523115622400008",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "application": {
+      "id": "1985523115622400014",
+      "name": "Fixture App",
+      "icon": null,
+      "description": "Synthetic application"
+    }
+  },
+  {
+    "id": "1985523115622400143",
+    "type": 43,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "poll": {
+      "question": {
+        "text": "Choose a fixture"
+      },
+      "answers": [
+        {
+          "answer_id": 1,
+          "poll_media": {
+            "text": "Alpha",
+            "emoji": {
+              "id": null,
+              "name": "✨"
+            }
+          }
+        },
+        {
+          "answer_id": 2,
+          "poll_media": {
+            "text": "Beta",
+            "emoji": {
+              "id": "1985523115622400015",
+              "name": "fixture_spark",
+              "animated": true
+            }
+          }
+        }
+      ],
+      "expiry": "2030-01-02T00:00:00.000000+00:00",
+      "allow_multiselect": true,
+      "layout_type": 1
+    }
+  },
+  {
+    "id": "1985523115622400145",
+    "type": 45,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "link",
+        "url": "https://fixture.invalid/voice-invite"
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400156",
+    "type": 56,
+    "channel_id": "1985523115622400007",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400157",
+    "type": 57,
+    "channel_id": "1985523115622400007",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400163",
+    "type": 63,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "fixture_spark",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  }
+]
