@@ -60,13 +60,14 @@ pub struct ThreadSearchQuery {
     pub sort_order: Option<SortOrder>,
     pub limit: Option<u8>,
     pub offset: Option<u16>,
+    /// Use creation-time sorting to page by thread ID.
     pub before: Option<u64>,
+    /// Use creation-time sorting to page by thread ID.
     pub after: Option<u64>,
 }
 
 impl ThreadSearchQuery {
     pub fn query(&self) -> Result<Query> {
-        bounded("tags", self.tags.len(), 20)?;
         let query = Query::new()
             .set_opt("limit", limit(self.limit, 1, 25)?)
             .set_opt("name", self.name.as_deref())
@@ -97,6 +98,16 @@ fn validate_search(query: &Query) -> Result<()> {
             ensure!(key != "limit" || value > 0, "limit must be at least 1");
         }
     }
+    let tags = query.values("tag");
+    bounded("tag", tags.clone().count(), 20)?;
+    for tag in tags {
+        validate_id(tag)?;
+    }
+    for bound in ["min_id", "max_id"] {
+        if let Some(id) = query.value(bound) {
+            validate_id(id)?;
+        }
+    }
     Ok(())
 }
 
@@ -109,6 +120,7 @@ pub enum ArchivedThreads {
 
 impl ArchivedThreads {
     fn request(&self, channel_id: u64, page_size: Option<u8>) -> Result<(String, Query)> {
+        ensure!(channel_id > 0, "expected a Discord channel ID");
         let query = Query::new().set_opt("limit", limit(page_size, 2, 100)?);
         let (suffix, query) = match self {
             Self::Public { before } => (
@@ -128,7 +140,10 @@ impl ArchivedThreads {
     }
 
     fn next(&self, page: &ThreadPage) -> Result<Option<Self>> {
-        if page.has_more != Some(true) {
+        if !page
+            .has_more
+            .context("Discord omitted archive pagination")?
+        {
             return Ok(None);
         }
         let last = &page
@@ -150,9 +165,13 @@ impl ArchivedThreads {
             Self::Private { .. } => Self::Private {
                 before: Some(stamp()?),
             },
-            Self::JoinedPrivate { .. } => {
+            Self::JoinedPrivate { before } => {
                 let id = last["id"].snowflake();
                 ensure!(id != 0, "Discord omitted the thread ID");
+                ensure!(
+                    before.is_none_or(|before| id < before),
+                    "Discord did not advance the archive cursor"
+                );
                 Self::JoinedPrivate { before: Some(id) }
             }
         }))
@@ -236,17 +255,17 @@ pub struct ForumPost {
 impl Discord {
     /// Compatibility projection for the existing MCP tool.
     pub async fn threads(&self, channel_id: &str, query: &Query) -> Result<Vec<Thread>> {
-        validate_id(channel_id)?;
-        validate_search(query)?;
-        let page = self
-            .rest()
-            .fetch_threads(&format!("/channels/{channel_id}/threads/search"), query)
-            .await?;
+        let page = self.thread_page(channel_id, query).await?;
         Ok(page
             .threads
             .into_iter()
             .map(|thread| thread.thread.model)
             .collect())
+    }
+
+    /// Search a channel's threads and keep the upstream page metadata and post bodies.
+    pub async fn thread_page(&self, channel_id: &str, query: &Query) -> Result<ThreadPage> {
+        self.rest().search_thread_page(channel_id, query).await
     }
 }
 
@@ -256,9 +275,51 @@ impl Rest<'_> {
         channel_id: u64,
         query: &ThreadSearchQuery,
     ) -> Result<ThreadPage> {
-        self.fetch_threads(
-            &format!("/channels/{channel_id}/threads/search"),
-            &query.query()?,
+        self.search_thread_page(&channel_id.to_string(), &query.query()?)
+            .await
+    }
+
+    async fn search_thread_page(&self, channel_id: &str, query: &Query) -> Result<ThreadPage> {
+        validate_id(channel_id)?;
+        validate_search(query)?;
+        self.fetch_threads(&format!("/channels/{channel_id}/threads/search"), query)
+            .await
+    }
+
+    pub async fn public_archived_threads(
+        &self,
+        channel_id: u64,
+        before: Option<&str>,
+        limit: Option<u8>,
+    ) -> Result<ArchivedThreadPage> {
+        let kind = ArchivedThreads::Public {
+            before: before.map(str::to_owned),
+        };
+        self.archived_threads(channel_id, &kind, limit).await
+    }
+
+    pub async fn private_archived_threads(
+        &self,
+        channel_id: u64,
+        before: Option<&str>,
+        limit: Option<u8>,
+    ) -> Result<ArchivedThreadPage> {
+        let kind = ArchivedThreads::Private {
+            before: before.map(str::to_owned),
+        };
+        self.archived_threads(channel_id, &kind, limit).await
+    }
+
+    pub async fn joined_private_archived_threads(
+        &self,
+        channel_id: u64,
+        before: Option<u64>,
+        limit: Option<u8>,
+    ) -> Result<ArchivedThreadPage> {
+        self.archived_threads(
+            channel_id,
+            &ArchivedThreads::JoinedPrivate { before },
+            limit,
         )
         .await
     }
@@ -288,6 +349,16 @@ impl Rest<'_> {
             .await
     }
 
+    /// The legacy application-only route still available in API v9.
+    pub async fn active_channel_threads(&self, channel_id: u64) -> Result<ThreadPage> {
+        self.fetch_threads(
+            &format!("/channels/{channel_id}/threads/active"),
+            &Query::new(),
+        )
+        .await
+    }
+
+    /// Requires an application credential with access to this thread.
     pub async fn thread_member(
         &self,
         channel_id: u64,
@@ -304,13 +375,14 @@ impl Rest<'_> {
         )
     }
 
+    /// Requires an application credential with the guild members intent.
     pub async fn thread_members(
         &self,
         channel_id: u64,
         with_member: Option<bool>,
         page: &UserPage,
     ) -> Result<Vec<ThreadMember>> {
-        let query = page.query()?.set_opt("with_member", with_member);
+        let query = thread_members_query(with_member, page)?;
         decode(
             self.get(&format!("/channels/{channel_id}/thread-members"), &query)
                 .await?,
@@ -323,25 +395,10 @@ impl Rest<'_> {
         thread_ids: &[u64],
     ) -> Result<BTreeMap<String, ForumPost>> {
         let path = format!("/channels/{channel_id}/post-data");
-        let mut body = self
+        let body = self
             .post_read(&path, json!({"thread_ids": ids(thread_ids)}))
             .await?;
-        let posts = decode::<BTreeMap<String, Value>>(body["threads"].take())?;
-        Ok(posts
-            .into_iter()
-            .map(|(id, raw)| {
-                let post = ForumPost {
-                    owner: raw.get("owner").filter(|v| !v.is_null()).cloned(),
-                    first_message: raw
-                        .get("first_message")
-                        .filter(|v| !v.is_null())
-                        .cloned()
-                        .map(ReadObject::new),
-                    raw,
-                };
-                (id, post)
-            })
-            .collect())
+        decode_forum_posts(&body)
     }
 
     pub async fn media_post_preview(&self, thread_id: u64) -> Result<Value> {
@@ -355,6 +412,38 @@ impl Rest<'_> {
     async fn fetch_threads(&self, path: &str, query: &Query) -> Result<ThreadPage> {
         ThreadPage::decode(self.get(path, query).await?)
     }
+}
+
+fn thread_members_query(with_member: Option<bool>, page: &UserPage) -> Result<Query> {
+    let paginated = page.after.is_some() || page.limit.is_some();
+    ensure!(
+        !paginated || with_member != Some(false),
+        "pagination requires with_member on Discord API v9"
+    );
+    Ok(page
+        .query()?
+        .set_opt("with_member", with_member.or(paginated.then_some(true))))
+}
+
+fn decode_forum_posts(body: &Value) -> Result<BTreeMap<String, ForumPost>> {
+    let posts = body["threads"]
+        .as_object()
+        .context("Discord omitted forum posts")?;
+    Ok(posts
+        .iter()
+        .map(|(id, raw)| {
+            let post = ForumPost {
+                owner: raw.get("owner").filter(|v| !v.is_null()).cloned(),
+                first_message: raw
+                    .get("first_message")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .map(ReadObject::new),
+                raw: raw.clone(),
+            };
+            (id.clone(), post)
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -378,6 +467,65 @@ mod tests {
     }
 
     #[test]
+    fn thread_filters_support_creation_time_seek_and_tag_matches() {
+        let query = ThreadSearchQuery {
+            name: Some("forum".into()),
+            archived: Some(false),
+            tags: vec![5, 6],
+            tag_setting: Some(TagSetting::MatchAll),
+            slop: Some(100),
+            sort_by: Some(ThreadSort::CreationTime),
+            sort_order: Some(SortOrder::Asc),
+            limit: Some(1),
+            before: Some(100),
+            after: Some(50),
+            ..ThreadSearchQuery::default()
+        }
+        .query()
+        .unwrap();
+        for (key, value) in [
+            ("name", "forum"),
+            ("archived", "false"),
+            ("tag_setting", "match_all"),
+            ("slop", "100"),
+            ("sort_by", "creation_time"),
+            ("sort_order", "asc"),
+            ("limit", "1"),
+            ("max_id", "100"),
+            ("min_id", "50"),
+        ] {
+            assert_eq!(query.value(key), Some(value));
+        }
+        assert_eq!(query.values("tag").count(), 2);
+        assert!(validate_search(&Query::new().set("offset", 9975)).is_ok());
+        assert!(validate_search(&Query::new().set("offset", 9976)).is_err());
+    }
+
+    #[test]
+    fn thread_members_enable_pagination_before_v11() {
+        let page = UserPage {
+            after: Some(42),
+            limit: Some(10),
+        };
+        let query = thread_members_query(None, &page).unwrap();
+        assert_eq!(query.value("after"), Some("42"));
+        assert_eq!(query.value("limit"), Some("10"));
+        assert_eq!(query.value("with_member"), Some("true"));
+        assert!(thread_members_query(Some(false), &page).is_err());
+    }
+
+    #[test]
+    fn post_data_keeps_first_message_and_nullable_owner() {
+        let body = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/channel-post-data.json"
+        ))
+        .unwrap();
+        let posts = decode_forum_posts(&body).unwrap();
+        assert!(posts.values().any(|post| post.first_message.is_some()));
+        assert!(posts.values().any(|post| post.raw["owner"].is_null()));
+    }
+
+    #[test]
     fn archived_thread_cursor_uses_time_or_id_by_route() {
         let raw = serde_json::from_str(include_str!(
             "../../../tests/fixtures/discord/rest/d3b-archived-thread-page.json"
@@ -395,6 +543,14 @@ mod tests {
             Some("2030-01-01T12:00:00.000000+00:00")
         );
 
+        let private = ArchivedThreads::Private { before: None }
+            .next(&page)
+            .unwrap()
+            .unwrap();
+        let (path, private_query) = private.request(10, Some(50)).unwrap();
+        assert_eq!(path, "/channels/10/threads/archived/private");
+        assert_eq!(private_query.value("before"), query.value("before"));
+
         let joined = ArchivedThreads::JoinedPrivate { before: None }
             .next(&page)
             .unwrap()
@@ -402,5 +558,6 @@ mod tests {
         let (path, query) = joined.request(10, Some(100)).unwrap();
         assert_eq!(path, "/channels/10/users/@me/threads/archived/private");
         assert_eq!(query.value("before"), Some("1985523115622400006"));
+        assert!(joined.next(&page).is_err());
     }
 }

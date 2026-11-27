@@ -5,7 +5,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Query, ReadObject, bounded, decode, ids, limit, objects};
+use super::{Query, ReadObject, bounded, decode, ids, limit, objects, validate_id};
 use crate::{Discord, model::Guild};
 
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +75,29 @@ pub struct MemberSearch {
     pub after: Option<MemberCursor>,
 }
 
+impl MemberSearch {
+    fn body(&self) -> Result<Value> {
+        for cursor in [&self.before, &self.after].into_iter().flatten() {
+            validate_id(&cursor.user_id)?;
+        }
+        let fields = [
+            ("limit", json!(limit(self.limit, 1, 1000)?)),
+            ("sort", json!(self.sort.map(|sort| sort as u8))),
+            ("or_query", json!(self.or_query)),
+            ("and_query", json!(self.and_query)),
+            ("before", json!(self.before)),
+            ("after", json!(self.after)),
+        ];
+        Ok(Value::Object(
+            fields
+                .into_iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        ))
+    }
+}
+
 #[derive(Deserialize)]
 pub struct MemberSearchPage {
     pub guild_id: String,
@@ -103,6 +126,7 @@ pub enum GuildResource {
     NewMemberWelcome,
     NewMemberActions,
     VanityInvite,
+    /// The settings read. Fetching widget.json can create an invite.
     WidgetSettings,
     Integrations,
 }
@@ -132,11 +156,44 @@ impl Discord {
             .map(|g| g.model)
             .collect())
     }
+
+    /// The account's guilds, with explicit paging and optional approximate counts.
+    pub async fn guild_overview_page(
+        &self,
+        page_size: Option<u8>,
+        before: Option<u64>,
+        after: Option<u64>,
+        with_counts: Option<bool>,
+    ) -> Result<Vec<ReadObject<Guild>>> {
+        let params = GuildPage {
+            limit: page_size,
+            before,
+            after,
+            with_counts,
+        };
+        self.rest().guild_page(&params).await
+    }
 }
 
 impl Rest<'_> {
     pub async fn guild_page(&self, params: &GuildPage) -> Result<Vec<ReadObject<Guild>>> {
         objects(self.get("/users/@me/guilds", &params.query()?).await?)
+    }
+
+    pub async fn guild_details(
+        &self,
+        guild_id: u64,
+        with_counts: Option<bool>,
+    ) -> Result<ReadObject<Guild>> {
+        self.guild(guild_id, GuildView::Full { with_counts }).await
+    }
+
+    pub async fn basic_guild(&self, guild_id: u64) -> Result<ReadObject<Guild>> {
+        self.guild(guild_id, GuildView::Basic).await
+    }
+
+    pub async fn guild_preview(&self, guild_id: u64) -> Result<ReadObject<Guild>> {
+        self.guild(guild_id, GuildView::Preview).await
     }
 
     pub async fn guild(&self, guild_id: u64, view: GuildView) -> Result<ReadObject<Guild>> {
@@ -189,21 +246,8 @@ impl Rest<'_> {
         guild_id: u64,
         query: &MemberSearch,
     ) -> Result<MemberSearchPage> {
-        let mut body = json!({});
-        for (key, value) in [
-            ("limit", json!(limit(query.limit, 1, 1000)?)),
-            ("sort", json!(query.sort.map(|sort| sort as u8))),
-            ("or_query", json!(query.or_query)),
-            ("and_query", json!(query.and_query)),
-            ("before", json!(query.before)),
-            ("after", json!(query.after)),
-        ] {
-            if !value.is_null() {
-                body[key] = value;
-            }
-        }
         decode(
-            self.post_read(&format!("/guilds/{guild_id}/members-search"), body)
+            self.post_read(&format!("/guilds/{guild_id}/members-search"), query.body()?)
                 .await?,
         )
     }
@@ -339,6 +383,11 @@ impl Rest<'_> {
         .await
     }
 
+    pub async fn guild_integrations(&self, guild_id: u64) -> Result<Value> {
+        self.guild_resource(guild_id, GuildResource::Integrations)
+            .await
+    }
+
     pub async fn guild_prune_count(
         &self,
         guild_id: u64,
@@ -358,5 +407,50 @@ impl Rest<'_> {
                 .await?,
         )?;
         Ok(result.pruned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guild_pages_allow_counts_and_both_bounds() {
+        let query = GuildPage {
+            limit: Some(200),
+            before: Some(80),
+            after: Some(20),
+            with_counts: Some(true),
+        }
+        .query()
+        .unwrap();
+        assert_eq!(query.value("with_counts"), Some("true"));
+        assert_eq!(query.value("before"), Some("80"));
+        assert_eq!(query.value("after"), Some("20"));
+    }
+
+    #[test]
+    fn moderator_member_search_preserves_filters_and_cursor() {
+        let request = MemberSearch {
+            limit: Some(200),
+            sort: Some(MemberSort::JoinedAtAsc),
+            and_query: json!({"role_ids": {"and_query": ["42"]}})
+                .as_object()
+                .cloned(),
+            after: Some(MemberCursor {
+                user_id: "99".into(),
+                guild_joined_at: 1_893_456_000_000,
+            }),
+            ..MemberSearch::default()
+        };
+        assert_eq!(
+            request.body().unwrap(),
+            json!({
+                "limit": 200,
+                "sort": 2,
+                "and_query": {"role_ids": {"and_query": ["42"]}},
+                "after": {"user_id": "99", "guild_joined_at": 1_893_456_000_000_i64}
+            })
+        );
     }
 }

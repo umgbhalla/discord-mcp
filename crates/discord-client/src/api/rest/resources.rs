@@ -1,7 +1,7 @@
 use super::Rest;
 use std::collections::BTreeMap;
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -172,20 +172,28 @@ impl Rest<'_> {
     }
 
     pub async fn invite_friend_members(&self, code: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct FriendMembers {
+            friend_member_ids: Box<[String]>,
+        }
         validate_invite_code(code)?;
-        let mut body = self
-            .get(&format!("/invites/{code}/friend-members"), &Query::new())
-            .await?;
-        decode(body["friend_member_ids"].take())
+        let result: FriendMembers = decode(
+            self.get(&format!("/invites/{code}/friend-members"), &Query::new())
+                .await?,
+        )?;
+        Ok(result.friend_member_ids.into_vec())
     }
 
+    /// Returns webhook metadata with execution credentials removed.
     pub async fn webhooks(&self, scope: WebhookScope) -> Result<Value> {
         let path = match scope {
             WebhookScope::Guild(id) => format!("/guilds/{id}/webhooks"),
             WebhookScope::Channel(id) => format!("/channels/{id}/webhooks"),
             WebhookScope::Single(id) => format!("/webhooks/{id}"),
         };
-        self.get(&path, &Query::new()).await
+        let mut body = self.get(&path, &Query::new()).await?;
+        redact_webhook_credentials(&mut body)?;
+        Ok(body)
     }
 
     pub async fn expressions(&self, resource: ExpressionRead) -> Result<Value> {
@@ -310,6 +318,27 @@ impl Rest<'_> {
     }
 }
 
+fn redact_webhook_credentials(body: &mut Value) -> Result<()> {
+    fn redact(object: &mut Map<String, Value>) {
+        object.remove("token");
+        object.remove("url");
+    }
+    match body {
+        Value::Object(webhook) => redact(webhook),
+        Value::Array(webhooks) => {
+            for webhook in webhooks {
+                redact(
+                    webhook
+                        .as_object_mut()
+                        .context("expected a webhook object")?,
+                );
+            }
+        }
+        _ => bail!("unexpected Discord webhook response"),
+    }
+    Ok(())
+}
+
 fn validate_invite_code(code: &str) -> Result<()> {
     ensure!(
         !code.is_empty()
@@ -319,4 +348,27 @@ fn validate_invite_code(code: &str) -> Result<()> {
         "invite code must contain only letters, digits, '-' or '_'"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn webhook_reads_keep_metadata_without_execution_credentials() {
+        let expected = json!({"id": "10", "name": "build", "application_id": null});
+        let mut webhook = json!({
+            "id": "10",
+            "name": "build",
+            "application_id": null,
+            "token": "example",
+            "url": "https://fixture.invalid/webhooks/10/example"
+        });
+        let mut list = json!([webhook]);
+        redact_webhook_credentials(&mut webhook).unwrap();
+        redact_webhook_credentials(&mut list).unwrap();
+        assert_eq!(webhook, expected);
+        assert_eq!(list, json!([expected]));
+    }
 }

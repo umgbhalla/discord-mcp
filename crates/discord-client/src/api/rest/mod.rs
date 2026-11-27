@@ -57,11 +57,19 @@ impl Query {
             .fold(self, |query, value| query.set(key, value))
     }
 
-    fn value(&self, key: &str) -> Option<&str> {
+    fn pairs(&self) -> &[(&'static str, String)] {
+        &self.0
+    }
+
+    fn values(&self, key: &'static str) -> impl Iterator<Item = &str> + Clone {
         self.0
             .iter()
-            .find(|(k, _)| *k == key)
+            .filter(move |(k, _)| *k == key)
             .map(|(_, value)| value.as_str())
+    }
+
+    fn value(&self, key: &'static str) -> Option<&str> {
+        self.values(key).next()
     }
 }
 
@@ -109,10 +117,14 @@ pub enum RestError {
 }
 
 fn read_response(path: &str, raw: Raw) -> Result<Value> {
+    let retry_after = raw
+        .retry_after
+        .or_else(|| raw.body["retry_after"].as_f64())
+        .filter(|delay| delay.is_finite() && *delay >= 0.0);
     match raw.status {
         202 => Err(RestError::Indexing {
             path: path.to_owned(),
-            retry_after: raw.retry_after,
+            retry_after,
             code: raw.body["code"].as_u64(),
             documents_indexed: raw.body["documents_indexed"].as_u64(),
             message: raw.body["message"].as_str().map(str::to_owned),
@@ -120,7 +132,7 @@ fn read_response(path: &str, raw: Raw) -> Result<Value> {
         .into()),
         429 => Err(RestError::RateLimited {
             path: path.to_owned(),
-            retry_after: raw.retry_after,
+            retry_after,
             global: raw.body["global"].as_bool(),
         }
         .into()),
@@ -198,7 +210,7 @@ impl Discord {
         self.gateway.set_online(true);
         let result = self
             .transport
-            .call(method, path, &query.0, body, &token)
+            .call(method, path, query.pairs(), body, &token)
             .await;
         if matches!(
             result.as_ref().map_err(|e| e.downcast_ref()),
@@ -237,7 +249,7 @@ impl Rest<'_> {
         self.gateway.set_online(true);
         let raw = self
             .transport
-            .call_once(method, path, &query.0, body, &token)
+            .call_once(method, path, query.pairs(), body, &token)
             .await?;
         if rejected_credential(raw.status, &raw.body) {
             self.credentials.reject(&token);
@@ -269,13 +281,12 @@ mod tests {
     fn retryable_responses_surface_the_delay_and_keep_zero_for_indexing() {
         let response = |status, fixture: &str| {
             let body: Value = serde_json::from_str(fixture).unwrap();
-            let retry_after = body["retry_after"].as_f64();
             read_response(
                 "/fixture",
                 Raw {
                     status,
                     body,
-                    retry_after,
+                    retry_after: None,
                     message: None,
                 },
             )
