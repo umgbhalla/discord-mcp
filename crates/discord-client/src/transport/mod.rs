@@ -398,6 +398,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn preserves_credentials_on_mfa_and_redacts_suspension_details() {
+        let challenge = json!({"code":60003, "mfa":{"ticket":"fixture-ticket"}});
+        assert!(!rejected_credential(401, &challenge));
+        assert!(rejected_credential(401, &json!({"message":"Unauthorized"})));
+        let text = api_error(
+            StatusCode::FORBIDDEN,
+            "/users/@me",
+            &json!({"suspended_user_token":"fixture-secret"}),
+            b"",
+        );
+        assert!(text.contains("suspended"));
+        assert!(!text.contains("fixture-secret"));
+        assert!(rate_limit_error("/gateway", Some(1.25)).contains("retry_after 1.25s"));
+    }
+
+    #[test]
     fn describes_form_errors() {
         let body = json!({
             "code": 50035,
