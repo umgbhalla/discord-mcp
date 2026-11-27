@@ -686,3 +686,33 @@ fn throttled_job_stays_queued_until_its_cooldown() {
         "the throttled job runs again after the cooldown"
     );
 }
+
+/// L6: under `serve`, every local client shares one store, so concurrent
+/// clients sending the same reply request reserve it exactly once.
+#[test]
+fn concurrent_clients_reserve_one_reply() {
+    let store = std::sync::Arc::new(memory());
+    baseline(&store);
+    let handles: Vec<_> = (0..8)
+        .map(|client| {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                store
+                    .reserve_reply("shared", 100, 500, "f", &format!("n{client}"), 0)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let new = outcomes
+        .iter()
+        .filter(|o| matches!(o, Reserved::New { .. }))
+        .count();
+    assert_eq!(new, 1, "exactly one client may send");
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| matches!(o, Reserved::New { .. } | Reserved::Existing(_))),
+        "the others see the reserved attempt"
+    );
+}

@@ -256,7 +256,7 @@ Critical subsets only; the rest is in the breadth tail below.
 | L3 | `inbox` CLI beside a running instance: `info` and `export` read through WAL without the lease, `delete` refused while running | L1 | done | Unit test `export_and_delete_only_the_selected_idle_account` (live writer: inspect and export succeed, delete refused); HOSTS Q2 updated from listener calls to WAL readers | `session/local_inbox.rs`, HOSTS Q2 |
 | L4 | Transport-neutral protocol script run against the Worker and `serve`; `serverInfo.title` names the host | L1 | partial | `parity` journey PASS: all 16 hosted tools exist on native `serve` with identical input/output schemas and annotations; remaining: `serverInfo.title` naming the host | `cloudflare/emulation/journeys/protocol.ts`, HOSTS Q4 |
 | L5 | launchd plist and systemd user unit with restart delay ≥ `DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS` | L2 | partial | Units in `contrib/headless/` (systemd `Restart=on-failure`, `RestartSec=60`; launchd `KeepAlive` on failure, `ThrottleInterval` 60); plist passes `plutil -lint`; a kill-and-restart run was not done because it installs an agent on the owner's machine | HOSTS Q3 |
-| L6 | Reply journal across headless clients | L1 | todo | Two clients sending the same reply produce one Discord send | `store/replies.rs`, HOSTS Q11 |
+| L6 | Reply journal across headless clients | L1 | done | `concurrent_clients_reserve_one_reply`: 8 concurrent clients on the one `serve` store reserve the same reply request once (one `New`, the rest see it); retries stay `ambiguous`, never re-sent (`replies_are_journaled_once_and_reconciled_by_echo`) | `store/replies.rs`, HOSTS Q11 |
 
 ## Side tracks
 
