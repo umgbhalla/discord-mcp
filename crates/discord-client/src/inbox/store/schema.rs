@@ -67,3 +67,17 @@ pub(super) const V1: &[&str] = &[
         updated_at INTEGER NOT NULL
     )",
 ];
+
+pub(super) const V2: &[&str] = &[
+    "CREATE TABLE sync_checkpoint (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), session INTEGER NOT NULL,
+        sequence TEXT NOT NULL, gateway TEXT
+    )",
+    "CREATE TABLE preload_job (
+        channel_id TEXT PRIMARY KEY, session INTEGER NOT NULL, priority INTEGER NOT NULL,
+        due INTEGER NOT NULL DEFAULT 0, lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0
+    )",
+    "CREATE INDEX preload_due ON preload_job(session, priority, due)",
+    "CREATE INDEX mention_activity ON mention(message_id DESC,channel_id)",
+    "CREATE INDEX latest_message ON message(channel_id,message_id DESC) WHERE deleted=0 AND partial=0",
+];

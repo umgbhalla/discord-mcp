@@ -18,6 +18,7 @@ mod read_state;
 mod replies;
 mod schema;
 
+use crate::gateway_protocol::SessionCheckpoint;
 use crate::inbox::{
     reduce::Op,
     sql::{Backend, Db, key},
@@ -77,7 +78,35 @@ impl<B: Backend> Store<B> {
     /// session the operations come from; a `Baseline` starts a new one, and
     /// the session in effect afterwards is returned.
     pub fn apply(&self, session: i64, ops: &[Op]) -> Result<i64> {
+        self.commit(session, ops, None, None)
+    }
+
+    /// Commit the projection and the exact gateway cursor together. An absent
+    /// resume URL still permits sequence deduplication in the live session.
+    pub fn commit(
+        &self,
+        session: i64,
+        ops: &[Op],
+        seq: Option<u64>,
+        gateway: Option<&SessionCheckpoint>,
+    ) -> Result<i64> {
         self.tx(|db| {
+            let baseline = matches!(ops.first(), Some(Op::Baseline { .. }));
+            if !baseline && session != checkpoint::meta(db, "session")? {
+                bail!("inbox session was replaced");
+            }
+            if let Some(seq) = seq {
+                if let Some(candidate) = gateway {
+                    anyhow::ensure!(candidate.sequence() == seq, "gateway checkpoint sequence mismatch");
+                    let owner = db.query("SELECT account_id FROM owner", &[])?;
+                    anyhow::ensure!(owner.first().is_some_and(|r| r[0].id() == candidate.account_id()), "gateway checkpoint account mismatch");
+                }
+                if !baseline && let Some(row) = db.query("SELECT sequence FROM sync_checkpoint WHERE singleton=1 AND session=?1",&[session.into()])?.first() {
+                    let last = row[0].id();
+                    if seq <= last { return Ok(session); }
+                    anyhow::ensure!(last.checked_add(1) == Some(seq), "inbox dispatch sequence gap");
+                }
+            }
             let revision = bump(db)?;
             let mut session = session;
             for (n, op) in ops.iter().enumerate() {
@@ -90,6 +119,12 @@ impl<B: Backend> Store<B> {
                 }
                 let _ = n;
                 session = apply_op(db, session, revision, op)?;
+            }
+            if let Some(seq) = seq {
+                db.query("INSERT OR REPLACE INTO sync_checkpoint(singleton,session,sequence,gateway) VALUES(1,?1,?2,?3)",
+                    &[session.into(), key(seq), gateway.map(serde_json::to_string).transpose()?.into()])?;
+            } else if baseline {
+                db.query("DELETE FROM sync_checkpoint", &[])?;
             }
             Ok(session)
         })

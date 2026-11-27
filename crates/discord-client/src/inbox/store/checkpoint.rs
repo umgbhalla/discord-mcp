@@ -13,6 +13,17 @@ pub struct Fence {
 }
 
 impl<B: Backend> Store<B> {
+    pub fn gateway_checkpoint(&self) -> Result<Option<crate::gateway_protocol::SessionCheckpoint>> {
+        self.tx(|db| {
+            let rows = db.query("SELECT gateway FROM sync_checkpoint WHERE singleton=1", &[])?;
+            Ok(rows
+                .first()
+                .and_then(|r| r[0].text())
+                .map(serde_json::from_str)
+                .transpose()?)
+        })
+    }
+
     pub fn revision(&self) -> Result<i64> {
         self.tx(|db| meta(db, "revision"))
     }

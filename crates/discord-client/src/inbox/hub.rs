@@ -49,23 +49,37 @@ impl Inbox {
 
     /// Commits one gateway dispatch; see [`Tracker::dispatch`].
     pub fn dispatch(&self, seq: Option<u64>, ops: &[Op]) {
+        if let Err(error) = self.dispatch_checkpoint(seq, ops, None) {
+            tracing::warn!(target: "discord_mcp::inbox", "{error}");
+        }
+    }
+
+    pub fn dispatch_checkpoint(
+        &self,
+        seq: Option<u64>,
+        ops: &[Op],
+        checkpoint: Option<&crate::gateway_protocol::SessionCheckpoint>,
+    ) -> anyhow::Result<()> {
         let Some(dir) = self
             .dir
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         else {
-            return;
+            return Ok(());
         };
-        let outcome = self.tracker.dispatch(seq, ops, |account_id| {
-            Store::new(NativeDb::open(&dir, account_id)?, account_id)
-        });
+        let outcome = self
+            .tracker
+            .dispatch_checkpoint(seq, ops, checkpoint, |account_id| {
+                Store::new(NativeDb::open(&dir, account_id)?, account_id)
+            });
         if let Some(failure) = outcome.failure {
-            tracing::warn!(target: "discord_mcp::inbox", "{failure}");
+            anyhow::bail!("{failure}");
         }
         if outcome.new_session {
             self.preload.notify_one();
         }
+        Ok(())
     }
 
     pub fn resumed(&self) {

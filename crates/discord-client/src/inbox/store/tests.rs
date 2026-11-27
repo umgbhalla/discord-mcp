@@ -276,3 +276,49 @@ fn cursors_bind_to_their_query_and_expire() {
     assert_eq!(store.cursor("c1", "history|101", 10).unwrap(), None);
     assert_eq!(store.cursor("c1", "history|100", 2_000).unwrap(), None);
 }
+
+#[test]
+fn checkpoint_commits_even_empty_dispatches_and_rolls_back_on_failure() {
+    use crate::gateway_protocol::GatewaySession;
+    let store = memory();
+    let mut gateway = GatewaySession::default();
+    let data =
+        json!({"user":{"id":"1"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg"});
+    let mut session = 0;
+    gateway
+        .dispatch("READY", &data, 5, 4, 1, |c| {
+            session = store.commit(
+                0,
+                &[
+                    Op::Baseline {
+                        account_id: "1".into(),
+                    },
+                    scope(100, true),
+                ],
+                Some(5),
+                c,
+            )?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .unwrap();
+    let commit = |seq, ops: &[Op]| store.commit(session, ops, Some(seq), None);
+    assert_eq!(
+        store.gateway_checkpoint().unwrap(),
+        gateway.checkpoint().cloned()
+    );
+    store
+        .fail_after_ops
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    assert!(commit(6, &[message(600, "hi")]).is_err());
+    assert!(commit(7, &[]).is_err());
+    assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 5);
+    gateway
+        .dispatch("UNKNOWN", &json!({}), 6, 4, 1, |c| {
+            store.commit(session, &[], Some(6), c).map(drop)
+        })
+        .unwrap();
+    assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 6);
+    let rev = store.revision().unwrap();
+    commit(6, &[]).unwrap();
+    assert_eq!(rev, store.revision().unwrap());
+}

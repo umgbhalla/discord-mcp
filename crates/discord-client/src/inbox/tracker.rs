@@ -118,28 +118,37 @@ impl<B: Backend> Tracker<B> {
         ops: &[Op],
         open: impl FnOnce(u64) -> Result<Store<B>>,
     ) -> Dispatched {
+        self.dispatch_checkpoint(seq, ops, None, open)
+    }
+
+    pub fn dispatch_checkpoint(
+        &self,
+        seq: Option<u64>,
+        ops: &[Op],
+        checkpoint: Option<&crate::gateway_protocol::SessionCheckpoint>,
+        open: impl FnOnce(u64) -> Result<Store<B>>,
+    ) -> Dispatched {
         let mut current = self.current();
         let baseline = match ops.first() {
             Some(Op::Baseline { account_id }) => Some(account_id.parse::<u64>().unwrap_or(0)),
             _ => None,
         };
         let mut outcome = Dispatched::default();
-        if baseline.is_some() {
-            current.last_seq = None;
-        }
-        if let Some(seq) = seq {
+        if baseline.is_none()
+            && let Some(seq) = seq
+        {
             match current.last_seq {
                 Some(last) if seq <= last => return outcome,
-                Some(last) if seq > last + 1 => {
+                Some(last) if last.checked_add(1) != Some(seq) => {
                     current.healthy = false;
                     outcome.failure = Some(format!("gateway sequence gap {last} -> {seq}"));
+                    return outcome;
                 }
                 _ => {}
             }
-            current.last_seq = Some(seq);
         }
         if let Some(account_id) = baseline
-            && current.account_id != Some(account_id)
+            && (current.account_id != Some(account_id) || current.store.is_none())
         {
             current.store = None;
             current.session = 0;
@@ -152,17 +161,18 @@ impl<B: Backend> Tracker<B> {
                 Err(e) => current.unavailable = Some(format!("{e:#}")),
             }
         }
-        let Some(store) = current.store.clone().filter(|_| !ops.is_empty()) else {
+        let Some(store) = current.store.clone() else {
             return outcome;
         };
-        match store.apply(current.session, ops) {
+        match store.commit(current.session, ops, seq, checkpoint) {
             Ok(session) if baseline.is_some() => {
+                current.last_seq = seq;
                 current.session = session;
                 current.healthy = true;
                 current.preloaded = false;
                 outcome.new_session = true;
             }
-            Ok(_) => {}
+            Ok(_) => current.last_seq = seq.or(current.last_seq),
             Err(e) => {
                 current.healthy = false;
                 outcome.failure = Some(format!("inbox commit failed: {e:#}"));
