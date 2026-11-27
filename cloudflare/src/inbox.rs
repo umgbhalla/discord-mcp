@@ -29,19 +29,14 @@ use discord_client::{
     snowflake_at,
 };
 use discord_mcp_server::contract;
-use futures::{
-    StreamExt,
-    future::{Either, select},
-};
+use futures::future::{Either, select};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wasm_bindgen::{JsCast, JsValue, closure::ScopedClosure};
 use worker::{
-    Date, Delay, DurableObject, Env, Request, Response, Result, SqlStorage, SqlStorageValue, State,
-    Storage, WebsocketEvent, durable_object, wasm_bindgen_futures::spawn_local,
+    Delay, DurableObject, Env, Request, Response, Result, SqlStorage, SqlStorageValue, State,
+    durable_object, wasm_bindgen_futures::spawn_local,
 };
-
-const PRELOAD_PAUSE: Duration = Duration::from_millis(300);
 /// The account object is on demand: active after a request, idle after.
 const POLICY: Policy = Policy::ON_DEMAND;
 /// Durable record of the last request, so a woken object knows whether
@@ -149,7 +144,7 @@ impl Db for DoTx<'_> {
 /// Everything the object shares between requests and its gateway task.
 struct Account {
     network: DiscordNetwork,
-    scheduler: Storage,
+    scheduler: crate::platform::DoAlarm,
     scheduling: futures::lock::Mutex<()>,
     armed: Cell<Option<i64>>,
     recorded: Cell<i64>,
@@ -290,7 +285,7 @@ impl AccountInbox {
         let storage = self.state.storage();
         let account = Rc::new(Account {
             network: DiscordNetwork::from_env(&self.env)?,
-            scheduler: self.state.storage(),
+            scheduler: crate::platform::DoAlarm(self.state.storage()),
             scheduling: futures::lock::Mutex::new(()),
             armed: Cell::new(None),
             recorded: Cell::new(0),
@@ -618,47 +613,63 @@ impl Account {
     }
 }
 
-impl Host for Account {
-    type Backend = DoDb;
-
-    fn view(&self) -> View<DoDb> {
-        self.tracker.view()
-    }
-
-    fn now_ms(&self) -> i64 {
-        Date::now().as_millis() as i64
-    }
-
-    fn random_id(&self) -> String {
-        let bytes = js_sys::Uint8Array::new_with_length(16);
-        let crypto = js_sys::Reflect::get(&js_sys::global(), &"crypto".into()).ok();
-        let filled = crypto.and_then(|crypto| {
-            let fill = js_sys::Reflect::get(&crypto, &"getRandomValues".into()).ok()?;
-            fill.dyn_into::<js_sys::Function>()
-                .ok()?
-                .call1(&crypto, &bytes)
-                .ok()
-        });
-        assert!(filled.is_some(), "crypto.getRandomValues is unavailable");
-        bytes.to_vec().iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    async fn fetch(&self, path: &str, query: Vec<(&'static str, String)>) -> anyhow::Result<Raw> {
+impl discord_client::platform::Http for Account {
+    /// The hosted account is read-only: only GET reaches Discord.
+    async fn send(&self, request: discord_client::platform::Request) -> anyhow::Result<Raw> {
+        anyhow::ensure!(
+            request.method == discord_client::platform::Method::Get,
+            "the hosted account only reads from Discord"
+        );
         self.network
-            .get(&self.token, path, &query)
+            .get(&self.token, &request.path, &request.query)
             .await
             .map_err(anyhow::Error::msg)
     }
+}
 
-    async fn guild_of(&self, channel_id: u64) -> anyhow::Result<Option<u64>> {
-        let raw = Host::fetch(self, &format!("/channels/{channel_id}"), Vec::new()).await?;
-        Ok(raw.body["guild_id"].as_str().and_then(|g| g.parse().ok()))
+impl discord_client::platform::CredentialSource for Account {
+    fn current(&self) -> anyhow::Result<Option<Credential>> {
+        Ok(Some(Credential {
+            token: self.token.clone(),
+            digest: token_digest(&self.token),
+        }))
     }
+}
 
-    async fn pause(&self) {
-        Delay::from(PRELOAD_PAUSE).await;
+impl discord_client::platform::Platform for Account {
+    type Http = Account;
+    type Gateway = DiscordNetwork;
+    type Clock = crate::platform::WorkerClock;
+    type Scheduler = crate::platform::DoAlarm;
+    type Credentials = Account;
+
+    fn http(&self) -> &Account {
+        self
     }
+    fn gateway(&self) -> &DiscordNetwork {
+        &self.network
+    }
+    fn clock(&self) -> &crate::platform::WorkerClock {
+        &crate::platform::WorkerClock
+    }
+    fn scheduler(&self) -> &crate::platform::DoAlarm {
+        &self.scheduler
+    }
+    fn credentials(&self) -> &Account {
+        self
+    }
+}
 
+impl discord_client::engine::Runtime for Account {
+    type Platform = Account;
+    type Backend = DoDb;
+
+    fn platform(&self) -> &Account {
+        self
+    }
+    fn view(&self) -> View<DoDb> {
+        self.tracker.view()
+    }
     fn set_preloaded(&self, session: i64) {
         self.tracker.set_preloaded(session);
     }
@@ -684,18 +695,19 @@ async fn run_gateway(account: Rc<Account>) {
 /// heartbeat, apply every dispatch, and close once no request has arrived for
 /// the active window.
 async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
+    use discord_client::platform::{Frame, GatewayConnector, GatewaySocket};
     let resume = account
         .gateway_session
         .borrow()
         .resume_origin()
         .map(str::to_owned);
     let resume_host = resume.is_some() && !account.fixture;
-    let ws = account
+    let url = resume.filter(|_| !account.fixture).unwrap_or_default();
+    let mut socket = account
         .network
-        .connect_gateway(resume.as_deref().filter(|_| !account.fixture))
-        .await?;
-    let mut events = ws.events().map_err(|e| e.to_string())?;
-    ws.accept().map_err(|e| e.to_string())?;
+        .connect(&url)
+        .await
+        .map_err(|e| e.to_string())?;
     let identity = Identity {
         token: account.token.clone(),
         properties: crate::unread::hosted_properties(),
@@ -712,50 +724,56 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
     let mut supervisor = GatewaySupervisor::default();
     loop {
         if account.idle() {
-            let _ = ws.close(Some(1000), Some("idle"));
+            let _ = socket.send(Frame::Close(Some((1000, "idle".into())))).await;
             return Ok(());
         }
         let wait = driver
             .next_deadline()
             .map_or(20_000, |at| at.saturating_sub(account.now_ms()).max(0));
-        let next = events.next();
-        let timer = Delay::from(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
-        futures::pin_mut!(next, timer);
-        let actions = match select(next, timer).await {
-            Either::Right(_) => {
-                driver.on_timer(account.now_ms(), &mut account.gateway_session.borrow_mut())
-            }
-            Either::Left((Some(Ok(WebsocketEvent::Close(close))), _)) => {
-                use discord_client::gateway_protocol::{CloseAction, close_action};
-                match close_action(close.code()) {
-                    CloseAction::RejectCredential | CloseAction::Stop | CloseAction::Throttle => {
-                        account.terminal.set(true);
-                    }
-                    CloseAction::Identify => account.invalidate()?,
-                    CloseAction::Resume => {}
+        let actions = {
+            let next = socket.recv();
+            let timer = Delay::from(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
+            futures::pin_mut!(next, timer);
+            match select(next, timer).await {
+                Either::Right(_) => {
+                    driver.on_timer(account.now_ms(), &mut account.gateway_session.borrow_mut())
                 }
-                return Err(format!("Discord closed the gateway ({})", close.code()));
-            }
-            Either::Left((None, _)) => return Err("Discord closed the gateway".into()),
-            Either::Left((Some(Err(e)), _)) => return Err(e.to_string()),
-            Either::Left((Some(Ok(WebsocketEvent::Message(message))), _)) => {
-                let Some(text) = message.text() else {
-                    continue;
-                };
-                driver.on_text(
+                Either::Left((None, _)) => return Err("Discord closed the gateway".into()),
+                Either::Left((Some(Err(e)), _)) => return Err(e.to_string()),
+                Either::Left((Some(Ok(Frame::Close(close))), _)) => {
+                    use discord_client::gateway_protocol::{CloseAction, close_action};
+                    let code = close.map_or(1005, |(code, _)| code);
+                    match close_action(code) {
+                        CloseAction::RejectCredential
+                        | CloseAction::Stop
+                        | CloseAction::Throttle => {
+                            account.terminal.set(true);
+                        }
+                        CloseAction::Identify => account.invalidate()?,
+                        CloseAction::Resume => {}
+                    }
+                    return Err(format!("Discord closed the gateway ({code})"));
+                }
+                Either::Left((Some(Ok(Frame::Binary(_))), _)) => continue,
+                Either::Left((Some(Ok(Frame::Text(text))), _)) => driver.on_text(
                     &text,
                     account.now_ms(),
                     &mut account.gateway_session.borrow_mut(),
                     &mut supervisor,
                     js_sys::Math::random(),
-                )
+                ),
             }
         };
         for action in actions {
             match action {
-                Action::Send(packet) => ws.send(&packet).map_err(|e| e.to_string())?,
+                Action::Send(packet) => socket
+                    .send(Frame::Text(packet.to_string()))
+                    .await
+                    .map_err(|e| e.to_string())?,
                 Action::Close(code) => {
-                    let _ = ws.close(Some(code), Some("gateway ended"));
+                    let _ = socket
+                        .send(Frame::Close(Some((code, "gateway ended".into()))))
+                        .await;
                 }
                 Action::Disconnected => account.tracker.disconnected(),
                 Action::InvalidateCheckpoint => account.invalidate()?,
@@ -763,7 +781,9 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 Action::Dispatch { event, seq, data } => {
                     driver.dispatched(account.now_ms());
                     if let Err(reason) = account.dispatch(seq, &event, &data) {
-                        let _ = ws.close(Some(1000), Some("dispatch rejected"));
+                        let _ = socket
+                            .send(Frame::Close(Some((1000, "dispatch rejected".into()))))
+                            .await;
                         return Err(reason);
                     }
                 }

@@ -4,6 +4,7 @@ mod discord;
 mod inbox;
 mod modern;
 mod params;
+mod platform;
 mod protocol;
 mod unread;
 pub mod webhook;

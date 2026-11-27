@@ -121,14 +121,17 @@ pub struct WakeSlot {
 }
 
 impl Scheduler for WakeSlot {
-    fn arm(&self, deadline_ms: i64) -> Result<()> {
+    fn arm(&self, deadline_ms: i64) -> impl std::future::Future<Output = Result<()>> {
         let mut slot = self.deadline.lock().unwrap_or_else(PoisonError::into_inner);
         *slot = Some(slot.map_or(deadline_ms, |current| current.min(deadline_ms)));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 
-    fn armed(&self) -> Result<Option<i64>> {
-        Ok(*self.deadline.lock().unwrap_or_else(PoisonError::into_inner))
+    fn armed(&self) -> impl std::future::Future<Output = Result<Option<i64>>> {
+        std::future::ready(Ok(*self
+            .deadline
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)))
     }
 }
 
@@ -163,10 +166,16 @@ mod tests {
     #[test]
     fn wake_slot_keeps_the_earliest_deadline_and_fires_once() {
         let slot = WakeSlot::default();
-        slot.arm(5_000).unwrap();
-        slot.arm(2_000).unwrap();
-        slot.arm(9_000).unwrap();
-        assert_eq!(slot.armed().unwrap(), Some(2_000));
+        let ready = |f: std::pin::Pin<&mut dyn std::future::Future<Output = Result<()>>>| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            matches!(f.poll(&mut cx), std::task::Poll::Ready(Ok(())))
+        };
+        for deadline in [5_000, 2_000, 9_000] {
+            assert!(ready(std::pin::pin!(slot.arm(deadline))));
+        }
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let armed = std::pin::pin!(slot.armed()).poll(&mut cx);
+        assert!(matches!(armed, std::task::Poll::Ready(Ok(Some(2_000)))));
         assert_eq!(slot.take_due(1_999), None);
         assert_eq!(slot.take_due(2_000), Some(2_000));
         assert_eq!(

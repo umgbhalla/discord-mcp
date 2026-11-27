@@ -105,9 +105,9 @@ pub trait Clock {
 /// one, and a duplicate or early wake must be harmless to the engine.
 pub trait Scheduler {
     /// Ensure a wake at or before `deadline_ms` (Unix milliseconds).
-    fn arm(&self, deadline_ms: i64) -> Result<()>;
+    fn arm(&self, deadline_ms: i64) -> impl Future<Output = Result<()>>;
     /// The pending wake, if any.
-    fn armed(&self) -> Result<Option<i64>>;
+    fn armed(&self) -> impl Future<Output = Result<Option<i64>>>;
 }
 
 /// The account credential as the host currently holds it.
@@ -270,12 +270,12 @@ mod tests {
     }
 
     impl Scheduler for Fake {
-        fn arm(&self, deadline_ms: i64) -> Result<()> {
+        async fn arm(&self, deadline_ms: i64) -> Result<()> {
             let earliest = self.wake.get().map_or(deadline_ms, |w| w.min(deadline_ms));
             self.wake.set(Some(earliest));
             Ok(())
         }
-        fn armed(&self) -> Result<Option<i64>> {
+        async fn armed(&self) -> Result<Option<i64>> {
             Ok(self.wake.get())
         }
     }
@@ -306,10 +306,14 @@ mod tests {
         );
         assert!(ready(socket.recv()).is_none());
 
-        fake.arm(5_000).unwrap();
-        fake.arm(9_000).unwrap();
-        fake.arm(3_000).unwrap();
-        assert_eq!(fake.armed().unwrap(), Some(3_000), "earliest deadline wins");
+        ready(fake.arm(5_000)).unwrap();
+        ready(fake.arm(9_000)).unwrap();
+        ready(fake.arm(3_000)).unwrap();
+        assert_eq!(
+            ready(fake.armed()).unwrap(),
+            Some(3_000),
+            "earliest deadline wins"
+        );
 
         assert!(fake.current().unwrap().is_none());
         *fake.token.borrow_mut() = "secret".into();
