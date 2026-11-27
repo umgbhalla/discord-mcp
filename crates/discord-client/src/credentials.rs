@@ -166,6 +166,15 @@ impl Credentials {
         (*generation == expected).then(apply)
     }
 
+    /// A pending read may wake on READY for a replacement account. Only
+    /// return its data to the caller that started it under the same login.
+    pub async fn read_for_login<T>(&self, read: impl Future<Output = Result<T>>) -> Result<T> {
+        let expected = *self.generation();
+        let value = read.await?;
+        self.with_generation(expected, || value)
+            .context("Discord login changed during the request")
+    }
+
     pub fn begin_login(&self) -> Result<u64> {
         self.login_account()?;
         Ok(*self.generation())
@@ -291,6 +300,20 @@ mod tests {
         *creds.generation() += 1;
         assert!(creds.save_login(login, "late".into()).is_err());
         assert_eq!(creds.current().as_deref(), Some("old"));
+    }
+
+    #[tokio::test]
+    async fn a_waiting_read_cannot_return_data_for_a_replacement_login() {
+        let creds = Credentials::fixture("first");
+        let result = creds
+            .read_for_login(async {
+                creds.reject("first");
+                creds.token.send_replace(Some("second".to_owned()));
+                Ok("second account data")
+            })
+            .await;
+        assert!(result.unwrap_err().to_string().contains("login changed"));
+        assert_eq!(creds.read_for_login(async { Ok(42) }).await.unwrap(), 42);
     }
 
     #[test]

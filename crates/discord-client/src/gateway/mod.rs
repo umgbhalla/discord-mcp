@@ -338,15 +338,12 @@ impl crate::Discord {
         filter: MemberFilter<'_>,
         presences: bool,
     ) -> Result<Vec<Value>> {
-        let (generation, _) = self.credentials.snapshot();
-        self.connect_gateway()?;
-        let chunks = self
-            .gateway
-            .member_chunks(guilds, filter, presences)
-            .await?;
         self.credentials
-            .with_generation(generation, || chunks)
-            .context("login changed during the member request")
+            .read_for_login(async {
+                self.connect_gateway()?;
+                self.gateway.member_chunks(guilds, filter, presences).await
+            })
+            .await
     }
 }
 

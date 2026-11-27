@@ -102,13 +102,21 @@ impl Discord {
     }
 
     pub async fn unread(&self, include_muted: bool) -> Result<Vec<Unread>> {
-        self.connect_gateway()?;
-        self.gateway.unread(include_muted).await
+        self.credentials
+            .read_for_login(async {
+                self.connect_gateway()?;
+                self.gateway.unread(include_muted).await
+            })
+            .await
     }
 
     pub async fn find_users(&self, query: &str, guild_id: Option<&str>) -> Result<Vec<FoundUser>> {
-        self.connect_gateway()?;
-        self.gateway.find_users(query, guild_id).await
+        self.credentials
+            .read_for_login(async {
+                self.connect_gateway()?;
+                self.gateway.find_users(query, guild_id).await
+            })
+            .await
     }
 
     pub async fn resolve_mentions(&self, texts: Vec<&mut String>) {
