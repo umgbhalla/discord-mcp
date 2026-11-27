@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use wreq::{
     Method, StatusCode,
-    header::{HeaderMap, HeaderValue, RETRY_AFTER},
+    header::{HeaderMap, HeaderValue, RETRY_AFTER, SEC_WEBSOCKET_EXTENSIONS},
 };
 
 use self::browser::Identity;
@@ -95,29 +95,7 @@ impl Transport {
             request = request.json(body);
         }
         tracing::debug!(target: "discord_mcp::http", "{method} {path}");
-        let response = request.send().await?;
-        let status = response.status().as_u16();
-        let retry_after = response
-            .headers()
-            .get(RETRY_AFTER)
-            .and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
-        let bytes = response.bytes().await?;
-        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-        let retry_after = body["retry_after"].as_f64().or(retry_after);
-        let message = (status >= 400).then(|| {
-            let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                rate_limit_error(path, retry_after)
-            } else {
-                api_error(status, path, &body, &bytes)
-            }
-        });
-        Ok(Raw {
-            status,
-            body,
-            retry_after,
-            message,
-        })
+        raw_response(request.send().await?, path).await
     }
 
     pub async fn upload(&self, url: &str, bytes: Vec<u8>, name: &str) -> Result<()> {
@@ -183,10 +161,12 @@ impl Transport {
         Ok(origin)
     }
 
-    /// Opens a websocket the way Chrome does from the web app.
+    /// Opens a socket using the frame codecs supported by the reader.
     pub async fn websocket(&self, url: &str) -> Result<wreq::ws::WebSocket> {
         self.identity().await;
-        let (headers, order) = browser::websocket_headers();
+        let (mut headers, order) = browser::websocket_headers();
+        // Gateway compression is negotiated in the URL or IDENTIFY payload.
+        headers.remove(SEC_WEBSOCKET_EXTENSIONS);
         let response = self
             .http
             .websocket(url)
@@ -202,9 +182,8 @@ impl Transport {
                 .and_then(|h| h.to_str().ok()?.parse().ok());
             return Err(GatewayRateLimit(rate_limit_error("WebSocket upgrade", retry)).into());
         }
-        // We offer permessage-deflate like Chrome does, but can't decode it.
-        if response.headers().contains_key("sec-websocket-extensions") {
-            bail!("{url} accepted permessage-deflate, which this client can't decode");
+        if response.headers().contains_key(SEC_WEBSOCKET_EXTENSIONS) {
+            bail!("Discord selected an unsolicited WebSocket extension");
         }
         Ok(response.into_websocket().await?)
     }
@@ -314,11 +293,88 @@ impl Transport {
         let user = self
             .call(Method::GET, "/users/@me", &[], None, token)
             .await?;
+        if user["bot"].as_bool() == Some(true) {
+            bail!("this login needs a Discord user account");
+        }
         user["username"]
             .opt_string()
             .filter(|s| !s.is_empty())
             .context("Discord returned no username for the credential")
     }
+}
+
+/// Authentication secrets travel only to the fixed API origin. This client
+/// has no ambient credentials, cookie jar, redirect following or retry loop.
+pub(crate) struct LoginHttp {
+    http: wreq::Client,
+    api: String,
+}
+
+impl LoginHttp {
+    pub fn new() -> Result<Self> {
+        Ok(Self {
+            api: API.to_owned(),
+            http: wreq::Client::builder()
+                .redirect(wreq::redirect::Policy::none())
+                .retry(wreq::retry::Policy::never())
+                .timeout(Duration::from_secs(30))
+                .build()?,
+        })
+    }
+
+    pub async fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        let raw = self.post_once(path, body, None, None).await?;
+        if !(200..300).contains(&raw.status) {
+            bail!(
+                "{}",
+                raw.message
+                    .unwrap_or_else(|| format!("Discord login failed (HTTP {})", raw.status))
+            );
+        }
+        Ok(raw.body)
+    }
+
+    pub async fn post_once(
+        &self,
+        path: &str,
+        body: &Value,
+        credential: Option<&str>,
+        mfa: Option<&str>,
+    ) -> Result<Raw> {
+        let mut request = self.http.post(format!("{}{path}", self.api)).json(body);
+        if let Some(token) = credential {
+            request = request.header(wreq::header::AUTHORIZATION, token);
+        }
+        if let Some(token) = mfa {
+            request = request.header("X-Discord-MFA-Authorization", token);
+        }
+        raw_response(request.send().await?, path).await
+    }
+}
+
+async fn raw_response(response: wreq::Response, path: &str) -> Result<Raw> {
+    let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse::<f64>().ok());
+    let bytes = response.bytes().await?;
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    let retry_after = body["retry_after"].as_f64().or(retry_after);
+    let message = (status >= 400).then(|| {
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        if status == StatusCode::TOO_MANY_REQUESTS {
+            rate_limit_error(path, retry_after)
+        } else {
+            api_error(status, path, &body, &bytes)
+        }
+    });
+    Ok(Raw {
+        status,
+        body,
+        retry_after,
+        message,
+    })
 }
 
 fn rate_limit_error(path: &str, retry_after: Option<f64>) -> String {
@@ -360,6 +416,9 @@ fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> Stri
     let mut text = format!("Discord API {} on {path}: ", status.as_u16());
     match value["message"].as_str() {
         Some(message) => text.push_str(message),
+        None if path.starts_with("/auth/") || path.starts_with("/mfa/") => {
+            text.push_str("authentication request failed");
+        }
         None => text.extend(String::from_utf8_lossy(body).chars().take(300)),
     }
     if let Some(code) = value["code"].as_u64() {
@@ -396,6 +455,58 @@ fn field_errors(errors: &Value, path: &str, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn login_posts_one_request_and_reports_the_rate_limit() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = LoginHttp {
+            api: format!("http://{}", listener.local_addr().unwrap()),
+            ..LoginHttp::new().unwrap()
+        };
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut size = None;
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /auth/login HTTP/1.1"));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let header = line.to_ascii_lowercase();
+                assert!(!header.starts_with("authorization:"));
+                if let Some(value) = header.strip_prefix("content-length:") {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"login":"fixture","password":"fixture-password"})
+            );
+            reader.get_mut().write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1.25\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        };
+        let body = json!({"login":"fixture","password":"fixture-password"});
+        let ((), result) = tokio::join!(server, http.post("/auth/login", &body));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("retry_after 1.25s")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), listener.accept())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn preserves_credentials_on_mfa_and_redacts_suspension_details() {

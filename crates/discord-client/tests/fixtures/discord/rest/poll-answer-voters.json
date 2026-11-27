@@ -1,0 +1,20 @@
+{
+  "users": [
+    {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    {
+      "id": "1985523115622400011",
+      "username": "reader",
+      "global_name": "Reader",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    }
+  ]
+}

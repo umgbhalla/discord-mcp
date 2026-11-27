@@ -27,11 +27,12 @@ new_sqlite_classes = ["AccountInbox"]
 # Also set DISCORD_ACCOUNT_ID to the account the DISCORD_TOKEN belongs to.
 INBOX_ENABLED = "false"
 
-# Select "binding" only for a scoped egress proxy that serves Discord REST
-# and streams Gateway upgrades. The public route is the default.
+# Select "binding" for a scoped egress proxy that serves Discord REST and
+# streams Gateway upgrades. The shared transport fails if the binding is absent.
 DISCORD_NETWORK_ROUTE = "public"
 
-# Local fixture mode requires both loopback URLs:
+# Select DISCORD_NETWORK_ROUTE = "fixture" before setting both loopback URLs.
+# The public route rejects these overrides.
 # DISCORD_API_ORIGIN = "http://127.0.0.1:8790/api/v9"
 # DISCORD_GATEWAY_URL = "ws://127.0.0.1:8790/gateway"
 

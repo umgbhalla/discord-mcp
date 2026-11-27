@@ -2,7 +2,7 @@
 //! Persist a checkpoint with the projection changes for the same dispatch.
 //! Restore it only after loading those projections and verifying their owner.
 
-use std::time::Duration;
+use std::{num::NonZeroU32, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,12 +58,19 @@ pub enum Sequence {
     Fenced,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct DispatchOwner {
+    account_id: u64,
+    credential: u64,
+    writer: u64,
+}
+
 /// Tracks the last accepted sequence even when READY omitted the resume URL.
 #[derive(Default)]
 pub struct GatewaySession {
     checkpoint: Option<SessionCheckpoint>,
     sequence: Option<u64>,
-    fence: Option<(u64, u64)>,
+    fence: Option<DispatchOwner>,
 }
 
 impl GatewaySession {
@@ -79,6 +86,7 @@ impl GatewaySession {
         if account_id == 0
             || saved.account_id != account_id
             || saved.credential_generation != credential_generation
+            || writer_generation <= saved.writer_generation
             || saved.session_id.is_empty()
             || gateway_origin(&saved.resume_gateway_url).is_none()
         {
@@ -88,24 +96,19 @@ impl GatewaySession {
         Some(Self {
             sequence: Some(saved.sequence),
             checkpoint: Some(saved),
-            fence: Some((credential_generation, writer_generation)),
+            fence: Some(DispatchOwner {
+                account_id,
+                credential: credential_generation,
+                writer: writer_generation,
+            }),
         })
     }
 
-    fn baseline(
-        data: &Value,
-        sequence: u64,
-        credential_generation: u64,
-        writer_generation: u64,
-    ) -> Option<SessionCheckpoint> {
+    fn baseline(data: &Value, sequence: u64, owner: DispatchOwner) -> Option<SessionCheckpoint> {
         Some(SessionCheckpoint {
-            account_id: data["user"]["id"]
-                .as_str()?
-                .parse::<u64>()
-                .ok()
-                .filter(|id| *id != 0)?,
-            credential_generation,
-            writer_generation,
+            account_id: owner.account_id,
+            credential_generation: owner.credential,
+            writer_generation: owner.writer,
             session_id: data["session_id"]
                 .as_str()
                 .filter(|s| !s.is_empty())?
@@ -141,9 +144,13 @@ impl GatewaySession {
     }
 
     pub fn replayed_ready(&self, data: &Value, next: u64) -> bool {
-        self.checkpoint.as_ref().is_some_and(|c| {
-            data["session_id"].as_str() == Some(c.session_id.as_str()) && next <= c.sequence
-        })
+        // A missing resume URL only disables RESUME. It must not disable
+        // sequence checks on the active socket. Fresh IDENTIFY clears the cursor.
+        self.sequence.is_some_and(|last| next <= last)
+            && self
+                .checkpoint
+                .as_ref()
+                .is_none_or(|c| data["session_id"].as_str() == Some(c.session_id.as_str()))
     }
 
     /// The host commits its projection changes and this candidate checkpoint
@@ -157,7 +164,25 @@ impl GatewaySession {
         writer_generation: u64,
         persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
     ) -> Result<Sequence, E> {
-        let fence = (credential_generation, writer_generation);
+        let account_id = if event == "READY" {
+            let Some(id) = data["user"]["id"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+            else {
+                return Ok(Sequence::Fenced);
+            };
+            id
+        } else if let Some(owner) = self.fence {
+            owner.account_id
+        } else {
+            return Ok(Sequence::Gap);
+        };
+        let fence = DispatchOwner {
+            account_id,
+            credential: credential_generation,
+            writer: writer_generation,
+        };
         if self.fence.is_some_and(|active| active != fence) {
             return Ok(Sequence::Fenced);
         }
@@ -165,7 +190,7 @@ impl GatewaySession {
             if self.replayed_ready(data, next) {
                 return Ok(Sequence::Duplicate);
             }
-            Self::baseline(data, next, credential_generation, writer_generation)
+            Self::baseline(data, next, fence)
         } else {
             let disposition = self.classify(next);
             if disposition != Sequence::Apply {
@@ -206,6 +231,114 @@ pub fn close_action(code: u16) -> CloseAction {
         4008 | 4015 => CloseAction::Throttle,
         4010..=4014 | 4016 => CloseAction::Stop,
         _ => CloseAction::Resume,
+    }
+}
+
+/// The host reports the reason a socket ended, including errors before HELLO.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConnectionEnd {
+    Reconnect,
+    ReconnectNow,
+    InvalidSession(bool),
+    Malformed,
+    Stopped,
+    Closed(u16),
+    Halt(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovery {
+    RetryAfter(Duration),
+    RejectCredential,
+    Stopped,
+    Halt(String),
+}
+
+/// Chooses the next handshake, reconnect delay, or terminal outcome. A host
+/// supplies its committed session cursor when a socket disconnects.
+pub struct GatewaySupervisor {
+    failures: u32,
+    max_backoff: NonZeroU32,
+}
+
+impl Default for GatewaySupervisor {
+    fn default() -> Self {
+        Self::new(NonZeroU32::new(60).unwrap())
+    }
+}
+
+impl GatewaySupervisor {
+    pub fn new(max_backoff: NonZeroU32) -> Self {
+        Self {
+            failures: 0,
+            max_backoff,
+        }
+    }
+
+    /// An open socket can retry its handshake after `INVALID_SESSION`. Count
+    /// those attempts against the same backoff as replacement sockets.
+    pub fn invalid_session_delay(
+        &mut self,
+        session: &mut GatewaySession,
+        resumable: bool,
+        jitter: f64,
+    ) -> Duration {
+        session.invalid_session(resumable);
+        let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
+        let backoff = capped_delay(self.failures, jitter, maximum);
+        self.failures = self.failures.saturating_add(1);
+        let protocol_wait = Duration::from_secs_f64(1.0 + 4.0 * jitter.clamp(0.0, 1.0));
+        backoff.max(protocol_wait)
+    }
+
+    pub fn disconnected(
+        &mut self,
+        session: &mut GatewaySession,
+        end: ConnectionEnd,
+        uptime: Duration,
+        jitter: f64,
+    ) -> Recovery {
+        let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
+        if uptime >= maximum {
+            self.failures = 0;
+        }
+        let backoff = capped_delay(self.failures, jitter, maximum);
+        let delay = match end {
+            ConnectionEnd::Closed(code) => match close_action(code) {
+                CloseAction::Resume => backoff,
+                CloseAction::Identify => {
+                    *session = GatewaySession::default();
+                    backoff
+                }
+                CloseAction::Throttle => maximum.max(Duration::from_secs(60)),
+                CloseAction::RejectCredential => {
+                    *session = GatewaySession::default();
+                    return Recovery::RejectCredential;
+                }
+                CloseAction::Stop => {
+                    *session = GatewaySession::default();
+                    return Recovery::Halt(format!("Discord closed the Gateway with code {code}"));
+                }
+            },
+            ConnectionEnd::Malformed => {
+                *session = GatewaySession::default();
+                backoff
+            }
+            ConnectionEnd::InvalidSession(resumable) => {
+                return Recovery::RetryAfter(
+                    self.invalid_session_delay(session, resumable, jitter),
+                );
+            }
+            ConnectionEnd::ReconnectNow if self.failures == 0 => Duration::ZERO,
+            ConnectionEnd::ReconnectNow | ConnectionEnd::Reconnect => backoff,
+            ConnectionEnd::Stopped => {
+                *session = GatewaySession::default();
+                return Recovery::Stopped;
+            }
+            ConnectionEnd::Halt(reason) => return Recovery::Halt(reason),
+        };
+        self.failures = self.failures.saturating_add(1);
+        Recovery::RetryAfter(delay)
     }
 }
 
@@ -253,9 +386,12 @@ impl Heartbeats {
 }
 
 pub fn reconnect_delay(failures: u32, jitter: f64) -> Duration {
-    let base = Duration::from_secs(1 << failures.min(6));
-    base.mul_f64(0.5 + jitter.clamp(0.0, 1.0))
-        .min(Duration::from_secs(60))
+    capped_delay(failures, jitter, Duration::from_secs(60))
+}
+
+fn capped_delay(failures: u32, jitter: f64, maximum: Duration) -> Duration {
+    let base = Duration::from_secs(1 << failures.min(33));
+    base.mul_f64(0.5 + jitter.clamp(0.0, 1.0)).min(maximum)
 }
 
 #[cfg(test)]
@@ -266,6 +402,15 @@ mod tests {
     fn replay_after_restart_checks_owner_and_sequence() {
         let mut session = GatewaySession::default();
         session.dispatch("READY", &json!({"user":{"id":"42"},"session_id":"s","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"}), 5, 3, 1, |_| Ok::<_, ()>(())).unwrap();
+        let wrong_owner = session.dispatch(
+            "READY",
+            &json!({"user":{"id":"43"},"session_id":"s"}),
+            5,
+            3,
+            1,
+            |_| -> Result<(), ()> { panic!("foreign READY reached the projection") },
+        );
+        assert_eq!(wrong_owner, Ok(Sequence::Fenced));
         let failure = session.dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |_| Err("rollback"));
         assert_eq!(failure, Err("rollback"));
         assert_eq!(session.sequence(), Some(5));
@@ -279,6 +424,7 @@ mod tests {
         let load = || serde_json::from_slice(&saved).unwrap();
         assert!(GatewaySession::restore(load(), 43, 3, 2).is_none());
         assert!(GatewaySession::restore(load(), 42, 4, 2).is_none());
+        assert!(GatewaySession::restore(load(), 42, 3, 1).is_none());
         let mut restored = GatewaySession::restore(load(), 42, 3, 2).unwrap();
         for (credential, writer) in [(2, 2), (3, 1)] {
             let outcome = restored.dispatch(
@@ -310,6 +456,26 @@ mod tests {
     }
 
     #[test]
+    fn a_replayed_ready_cannot_rewind_a_session_without_a_resume_url() {
+        let mut session = GatewaySession::default();
+        let ready = json!({"user":{"id":"42"},"session_id":"s"});
+        session
+            .dispatch("READY", &ready, 7, 1, 1, |_| Ok::<_, ()>(()))
+            .unwrap();
+        session
+            .dispatch("MESSAGE_CREATE", &Value::Null, 8, 1, 1, |_| Ok::<_, ()>(()))
+            .unwrap();
+        assert!(session.resume_origin().is_none());
+        let replay = session.dispatch("READY", &ready, 7, 1, 1, |_| -> Result<(), ()> {
+            panic!("a replay reached the reducer")
+        });
+        assert_eq!(replay, Ok(Sequence::Duplicate));
+        assert_eq!(session.sequence(), Some(8));
+        session.invalid_session(false);
+        assert!(!session.replayed_ready(&ready, 7));
+    }
+
+    #[test]
     fn close_codes_choose_the_next_handshake() {
         for code in [1005, 1006, 4000, 4001, 4002, 4005] {
             assert_eq!(close_action(code), CloseAction::Resume);
@@ -324,6 +490,72 @@ mod tests {
             assert_eq!(close_action(code), CloseAction::Stop);
         }
         assert_eq!(close_action(4004), CloseAction::RejectCredential);
+    }
+
+    #[test]
+    fn disconnect_policy_preserves_only_eligible_replay_cursors() {
+        let mut host = GatewaySupervisor::default();
+        let mut session = GatewaySession::default();
+        session.dispatch("READY", &json!({"user":{"id":"3"},"session_id":"fixture","resume_gateway_url":"wss://gateway.discord.gg"}), 9, 1, 1, |_| Ok::<_,()>(())).unwrap();
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::ReconnectNow,
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RetryAfter(Duration::ZERO)
+        );
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::InvalidSession(true),
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RetryAfter(Duration::from_secs(3))
+        );
+        assert_eq!(session.sequence(), Some(9));
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::Closed(4008),
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RetryAfter(Duration::from_secs(60))
+        );
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::Closed(4004),
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RejectCredential
+        );
+        assert!(session.checkpoint().is_none());
+    }
+
+    #[test]
+    fn invalid_handshakes_share_backoff_across_sockets() {
+        let mut host = GatewaySupervisor::new(NonZeroU32::new(8).unwrap());
+        let mut session = GatewaySession::default();
+        for expected in [3, 3, 4, 8, 8] {
+            assert_eq!(
+                host.invalid_session_delay(&mut session, false, 0.5),
+                Duration::from_secs(expected)
+            );
+        }
+        assert_eq!(
+            host.disconnected(
+                &mut session,
+                ConnectionEnd::ReconnectNow,
+                Duration::ZERO,
+                0.5
+            ),
+            Recovery::RetryAfter(Duration::from_secs(8))
+        );
     }
 
     #[test]

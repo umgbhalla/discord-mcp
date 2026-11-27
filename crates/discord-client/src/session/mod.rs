@@ -5,8 +5,9 @@
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use qrcode::{QrCode, render::svg, render::unicode};
+use rsa::rand_core::{OsRng, RngCore};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -14,6 +15,8 @@ use tokio::{
     time::Instant,
 };
 
+mod manage;
+mod password;
 mod remote_auth;
 
 use crate::{
@@ -21,47 +24,54 @@ use crate::{
     transport::Transport,
 };
 
-/// Validates the token, persists it, and makes it live. Returns the username.
-pub(crate) async fn with_token(
-    transport: &Transport,
-    credentials: &Credentials,
-    token: &str,
-) -> Result<String> {
-    credentials.allow_login()?;
-    let token = credentials::clean(token)?;
-    finish(transport, credentials, token).await
-}
+impl crate::Discord {
+    /// Open the destination profile before a CLI prompts for any secrets.
+    pub fn for_keychain_login(profile: Option<&str>) -> Result<Self> {
+        let client = Self::from_profile(profile)?;
+        client.credentials.begin_login()?;
+        Ok(client)
+    }
 
-async fn finish(transport: &Transport, credentials: &Credentials, token: String) -> Result<String> {
-    let username = transport
-        .validate_token(&token)
-        .await
-        .context("could not verify the new token")?;
-    credentials.save_login(token)?;
-    Ok(username)
-}
+    /// Validates a supplied token and saves it to the selected profile.
+    pub async fn login_with_token(&self, token: &str) -> Result<String> {
+        let generation = self.credentials.begin_login()?;
+        let token = credentials::clean(token)?;
+        self.credentials
+            .finish_login(&self.transport, generation, token)
+            .await
+    }
 
-pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
-    credentials.allow_login()?;
-    let token = remote_auth::login(transport, |step| match step {
-        remote_auth::Step::Code(link, deadline) => {
-            let qr = QrCode::new(&link).expect("short URL fits in a QR code");
-            let img = qr
-                .render::<unicode::Dense1x2>()
-                .dark_color(unicode::Dense1x2::Light)
-                .light_color(unicode::Dense1x2::Dark)
-                .build();
-            eprintln!(
-                "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
-                expiry_text(deadline)
-            );
-        }
-        remote_auth::Step::Scanned(name) => {
-            eprintln!("Scanned by {name}. Confirm on your phone...");
-        }
-    })
-    .await?;
-    finish(transport, credentials, token).await
+    pub async fn start_login(&self) -> Result<LoginSession> {
+        LoginSession::start(self.transport.clone(), self.credentials.clone()).await
+    }
+
+    pub async fn login_terminal(&self) -> Result<String> {
+        let generation = self.credentials.begin_login()?;
+        let token = remote_auth::login(&self.transport, |step| match step {
+            remote_auth::Step::Code(link, deadline) => {
+                let qr = QrCode::new(&link).expect("short URL fits in a QR code");
+                let img = qr
+                    .render::<unicode::Dense1x2>()
+                    .dark_color(unicode::Dense1x2::Light)
+                    .light_color(unicode::Dense1x2::Dark)
+                    .build();
+                eprintln!(
+                    "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
+                    expiry_text(Some(deadline))
+                );
+            }
+            remote_auth::Step::Scanned(name, deadline) => {
+                eprintln!(
+                    "Scanned by {name}. Confirm on your phone. {}",
+                    expiry_text(Some(deadline))
+                );
+            }
+        })
+        .await?;
+        self.credentials
+            .finish_login(&self.transport, generation, token)
+            .await
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -85,25 +95,37 @@ pub struct LoginSession {
 }
 
 impl LoginSession {
-    pub(crate) async fn start(
-        transport: Arc<Transport>,
-        credentials: Arc<Credentials>,
-    ) -> Result<Self> {
-        credentials.allow_login()?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}/", listener.local_addr()?);
+    async fn start(transport: Arc<Transport>, credentials: Arc<Credentials>) -> Result<Self> {
+        let generation = credentials.begin_login()?;
+        let port = match std::env::var("DISCORD_MCP_LOGIN_PORT") {
+            Ok(port) => port
+                .parse::<u16>()
+                .context("DISCORD_MCP_LOGIN_PORT must be a TCP port number")?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(e) => return Err(e).context("invalid DISCORD_MCP_LOGIN_PORT"),
+        };
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let path = format!("/login/{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
+        let url = format!("http://{}{path}", listener.local_addr()?);
         let (tx, rx) = watch::channel((LoginStatus::Starting, None));
 
         tokio::spawn(async move {
             let result = remote_auth::login(&transport, |step| {
                 tx.send_replace(match step {
-                    remote_auth::Step::Code(link, deadline) => (LoginStatus::Code(link), deadline),
-                    remote_auth::Step::Scanned(name) => (LoginStatus::Scanned(name), None),
+                    remote_auth::Step::Code(link, deadline) => {
+                        (LoginStatus::Code(link), Some(deadline))
+                    }
+                    remote_auth::Step::Scanned(name, deadline) => {
+                        (LoginStatus::Scanned(name), Some(deadline))
+                    }
                 });
             })
             .await;
             let status = match result {
-                Ok(token) => match finish(&transport, &credentials, token).await {
+                Ok(token) => match credentials
+                    .finish_login(&transport, generation, token)
+                    .await
+                {
                     Ok(name) => LoginStatus::Done(name),
                     Err(e) => LoginStatus::Failed(format!("{e:#}")),
                 },
@@ -111,7 +133,7 @@ impl LoginSession {
             };
             tx.send_replace((status, None));
         });
-        tokio::spawn(serve_page(listener, rx.clone()));
+        tokio::spawn(serve_page(listener, path, rx.clone()));
         Ok(Self { url, status: rx })
     }
 
@@ -135,6 +157,7 @@ impl LoginSession {
 /// browser can show the outcome.
 async fn serve_page(
     listener: TcpListener,
+    path: String,
     status: watch::Receiver<(LoginStatus, Option<Instant>)>,
 ) {
     let mut done = status.clone();
@@ -148,19 +171,43 @@ async fn serve_page(
             () = &mut shutdown => return,
             conn = listener.accept() => {
                 let Ok((mut sock, _)) = conn else { continue };
-                let body = { let (state, deadline) = &*status.borrow(); page(state, *deadline) };
+                let path = path.clone();
+                let status = status.clone();
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let _ = sock.read(&mut buf).await;
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                        let mut header = [0; 4096];
+                        let mut len = 0;
+                        while len < header.len() {
+                            let n = sock.read(&mut header[len..]).await?;
+                            if n == 0 { return Ok::<(), std::io::Error>(()); }
+                            len += n;
+                            if header[..len].windows(4).any(|s| s == b"\r\n\r\n") { break; }
+                        }
+                        let line = std::str::from_utf8(&header[..len]).ok().and_then(|request| request.lines().next());
+                        let (code, body) = if line.is_some_and(|line| login_request(line, &path)) {
+                            let (state, deadline) = &*status.borrow();
+                            ("200 OK", page(state, *deadline))
+                        } else {
+                            ("404 Not Found", "Not found".to_owned())
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {code}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        sock.write_all(resp.as_bytes()).await
+                    }).await;
                 });
             }
         }
     }
+}
+
+fn login_request(line: &str, path: &str) -> bool {
+    let mut words = line.split_ascii_whitespace();
+    words.next() == Some("GET")
+        && words.next() == Some(path)
+        && matches!(words.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        && words.next().is_none()
 }
 
 fn expiry_text(deadline: Option<Instant>) -> String {
@@ -190,8 +237,9 @@ fn page(status: &LoginStatus, deadline: Option<Instant>) -> String {
         }
         LoginStatus::Scanned(name) => (
             format!(
-                "<p>Scanned by <b>{}</b>. Confirm the login on your phone.</p>",
-                html_escape(name)
+                "<p>Scanned by <b>{}</b>. Confirm the login on your phone.</p><p class=dim>{}</p>",
+                html_escape(name),
+                expiry_text(deadline)
             ),
             true,
         ),
@@ -227,63 +275,34 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
-impl crate::Discord {
-    /// Revokes the active session. An environment override never changes the keyring.
-    pub async fn revoke_login(&self) -> Result<()> {
-        self.logout_sessions(None).await
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    pub async fn auth_sessions(&self) -> Result<String> {
-        let result = self.get("/auth/sessions", &crate::Query::new()).await?;
-        let sessions = result["user_sessions"]
-            .as_array()
-            .context("Discord returned no session list")?;
-        Ok(serde_json::to_string_pretty(sessions)?)
-    }
-
-    pub async fn revoke_sessions(&self, hashes: &[&str]) -> Result<()> {
-        if !(1..=64).contains(&hashes.len()) || hashes.iter().any(|s| s.trim().is_empty()) {
-            bail!("supply between 1 and 64 non-empty session hashes from discord-mcp sessions");
+    #[tokio::test]
+    async fn only_the_issued_loopback_url_displays_the_login() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (_status, rx) = watch::channel((
+            LoginStatus::Scanned("fixture".into()),
+            Some(Instant::now() + Duration::from_secs(30)),
+        ));
+        let task = tokio::spawn(serve_page(listener, "/login/example".into(), rx));
+        for (path, code) in [("/", "404"), ("/login/example", "200")] {
+            let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+            socket
+                .write_all(format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            let mut text = String::new();
+            socket.read_to_string(&mut text).await.unwrap();
+            assert!(text.starts_with(&format!("HTTP/1.1 {code}")));
+            assert_eq!(text.contains("fixture"), code == "200");
+            assert_eq!(text.contains("Code expires"), code == "200");
         }
-        self.logout_sessions(Some(hashes)).await
-    }
-
-    async fn logout_sessions(&self, hashes: Option<&[&str]>) -> Result<()> {
-        let token = self
-            .credentials
-            .current()
-            .ok_or(crate::AuthError::NotLoggedIn)?;
-        let (path, body) = match hashes {
-            Some(ids) => (
-                "/auth/sessions/logout",
-                serde_json::json!({"session_id_hashes":ids}),
-            ),
-            None => ("/auth/logout", serde_json::json!({})),
-        };
-        let response = self
-            .transport
-            .call_once(wreq::Method::POST, path, &[], Some(&body), &token)
-            .await?;
-        let rejected = crate::transport::rejected_credential(response.status, &response.body);
-        if rejected && hashes.is_some() {
-            self.credentials.reject(&token);
-            return Err(crate::AuthError::Rejected.into());
-        }
-        if !rejected && !(200..300).contains(&response.status) {
-            bail!(
-                "{}",
-                response
-                    .message
-                    .unwrap_or_else(|| format!("session logout failed (HTTP {})", response.status))
-            );
-        }
-        if hashes.is_none() {
-            self.credentials
-                .revoke(&token)
-                .context("Discord session revoked, but the stored token could not be removed")?;
-        }
-        Ok(())
+        task.abort();
     }
 }
