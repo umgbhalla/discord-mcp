@@ -13,24 +13,33 @@ const ENV_VAR: &str = "DISCORD_TOKEN";
 const SERVICE: &str = "discord-mcp";
 const ACCOUNT: &str = "token";
 
-fn entry() -> Result<Entry> {
-    let account = match std::env::var("DISCORD_MCP_PROFILE") {
-        Ok(name) if !name.is_empty() && name != "default" => {
-            if name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-            {
-                bail!(
-                    "DISCORD_MCP_PROFILE must be up to 64 ASCII letters, digits, dots, underscores or hyphens"
-                );
-            }
-            format!("{ACCOUNT}:{name}")
-        }
-        Err(std::env::VarError::NotUnicode(_)) => bail!("invalid DISCORD_MCP_PROFILE"),
-        _ => ACCOUNT.to_owned(),
+fn profile_account(profile: Option<&str>) -> Result<String> {
+    let env;
+    let name = if let Some(name) = profile {
+        name
+    } else {
+        env = match std::env::var("DISCORD_MCP_PROFILE") {
+            Ok(name) => name,
+            Err(std::env::VarError::NotPresent) => String::new(),
+            Err(e) => return Err(e).context("invalid DISCORD_MCP_PROFILE"),
+        };
+        &env
     };
-    Entry::new(SERVICE, &account).context("could not open the OS credential store")
+    if name.is_empty() || name == "default" {
+        return Ok(ACCOUNT.to_owned());
+    }
+    if name.len() > 64
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+    {
+        bail!("profile names must be up to 64 ASCII letters, digits, dots, underscores or hyphens");
+    }
+    Ok(format!("{ACCOUNT}:{name}"))
+}
+
+fn entry(account: &str) -> Result<Entry> {
+    Entry::new(SERVICE, account).context("could not open the OS credential store")
 }
 
 fn env_token() -> Result<Option<String>> {
@@ -43,22 +52,30 @@ fn env_token() -> Result<Option<String>> {
     }
 }
 
-fn load_saved_token() -> Result<Option<String>> {
-    match entry()?.get_password() {
+fn load_saved_token(account: &str) -> Result<Option<String>> {
+    match entry(account)?.get_password() {
         Ok(token) => Ok(Some(token)),
         Err(Error::NoEntry) => Ok(None),
         Err(e) => Err(e).context("could not read the token from the OS credential store"),
     }
 }
 
-fn store(token: &str) -> Result<()> {
-    entry()?
+fn store(account: &str, token: &str) -> Result<()> {
+    entry(account)?
         .set_password(token)
         .context("could not save the token to the OS credential store")
 }
 
 pub fn clear_saved_login() -> Result<()> {
-    match entry()?.delete_credential() {
+    clear_profile_login(None)
+}
+
+pub fn clear_profile_login(profile: Option<&str>) -> Result<()> {
+    clear(&profile_account(profile)?)
+}
+
+fn clear(account: &str) -> Result<()> {
+    match entry(account)?.delete_credential() {
         Ok(()) | Err(Error::NoEntry) => Ok(()),
         Err(e) => Err(e).context("could not remove the token from the OS credential store"),
     }
@@ -80,24 +97,31 @@ pub(crate) fn clean(token: &str) -> Result<String> {
 
 pub(crate) struct Credentials {
     token: watch::Sender<Option<String>>,
-    from_env: bool,
+    keychain_account: Option<String>,
     generation: Mutex<u64>,
     invalidate_gateway: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Credentials {
-    pub fn load(invalidate_gateway: impl Fn() + Send + Sync + 'static) -> Result<Self> {
-        let (from_env, token) = match env_token() {
-            Ok(Some(token)) => (true, Some(token)),
-            Ok(None) => (false, load_saved_token()?),
+    pub fn load(
+        profile: Option<&str>,
+        invalidate_gateway: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Self> {
+        let (keychain_account, token) = match env_token() {
+            Ok(Some(token)) => (None, Some(token)),
+            Ok(None) => {
+                let account = profile_account(profile)?;
+                let token = load_saved_token(&account)?;
+                (Some(account), token)
+            }
             Err(error) => {
                 tracing::warn!(target: "discord_mcp::login", "{error:#}; replace or unset DISCORD_TOKEN");
-                (true, None)
+                (None, None)
             }
         };
         Ok(Self {
             token: watch::Sender::new(token),
-            from_env,
+            keychain_account,
             generation: Mutex::new(0),
             invalidate_gateway: Box::new(invalidate_gateway),
         })
@@ -107,7 +131,7 @@ impl Credentials {
     pub fn fixture(token: &str) -> Self {
         Self {
             token: watch::Sender::new(Some(token.to_owned())),
-            from_env: true,
+            keychain_account: None,
             generation: Mutex::new(0),
             invalidate_gateway: Box::new(|| {}),
         }
@@ -143,19 +167,23 @@ impl Credentials {
     }
 
     pub fn begin_login(&self) -> Result<u64> {
-        if self.from_env {
-            bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
-        }
+        self.login_account()?;
         Ok(*self.generation())
     }
 
+    fn login_account(&self) -> Result<&str> {
+        self.keychain_account
+            .as_deref()
+            .context("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.")
+    }
+
     pub fn save_login(&self, expected: u64, token: String) -> Result<()> {
-        self.begin_login()?;
+        let account = self.login_account()?;
         let mut generation = self.generation();
         if *generation != expected {
             bail!("login changed while waiting for Discord; start a new login");
         }
-        store(&token)?;
+        store(account, &token)?;
         *generation += 1;
         (self.invalidate_gateway)();
         self.token.send_replace(Some(token));
@@ -171,8 +199,8 @@ impl Credentials {
         if clean(token).as_deref().ok() != Some(token) {
             return false;
         }
-        if !self.from_env
-            && let Err(e) = refresh_saved(previous, token)
+        if let Some(account) = &self.keychain_account
+            && let Err(e) = refresh_saved(account, previous, token)
         {
             tracing::warn!(target: "discord_mcp::gateway", "refreshed login is in memory only: {e:#}");
         }
@@ -209,23 +237,23 @@ impl Credentials {
         *generation += 1;
         (self.invalidate_gateway)();
         self.token.send_replace(None);
-        if !self.from_env {
-            remove_if_saved(token)?;
+        if let Some(account) = &self.keychain_account {
+            remove_if_saved(account, token)?;
         }
         Ok(())
     }
 }
 
-fn refresh_saved(previous: &str, token: &str) -> Result<()> {
-    if load_saved_token()?.as_deref() == Some(previous) {
-        store(token)?;
+fn refresh_saved(account: &str, previous: &str, token: &str) -> Result<()> {
+    if load_saved_token(account)?.as_deref() == Some(previous) {
+        store(account, token)?;
     }
     Ok(())
 }
 
-fn remove_if_saved(token: &str) -> Result<()> {
-    if load_saved_token()?.as_deref() == Some(token) {
-        clear_saved_login()?;
+fn remove_if_saved(account: &str, token: &str) -> Result<()> {
+    if load_saved_token(account)?.as_deref() == Some(token) {
+        clear(account)?;
     }
     Ok(())
 }
@@ -235,9 +263,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_profiles_keep_default_compatibility() {
+        assert_eq!(profile_account(Some("default")).unwrap(), "token");
+        assert_eq!(profile_account(Some("office")).unwrap(), "token:office");
+        assert!(profile_account(Some("a/b")).is_err());
+    }
+
+    #[test]
     fn an_old_login_cannot_replace_the_current_profile() {
         let mut creds = Credentials::fixture("old");
-        creds.from_env = false;
+        creds.keychain_account = Some("fixture".to_owned());
         let login = creds.begin_login().unwrap();
         *creds.generation() += 1;
         assert!(creds.save_login(login, "late".into()).is_err());

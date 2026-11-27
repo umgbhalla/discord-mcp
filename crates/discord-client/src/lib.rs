@@ -30,7 +30,7 @@ use anyhow::Result;
 #[cfg(feature = "native")]
 pub use api::Query;
 #[cfg(feature = "native")]
-pub use credentials::clear_saved_login;
+pub use credentials::{clear_profile_login, clear_saved_login};
 #[cfg(feature = "native")]
 pub use gateway::MemberFilter;
 pub use inbox::{FoundUser, Unread};
@@ -69,11 +69,19 @@ impl Drop for Discord {
 #[cfg(feature = "native")]
 impl Discord {
     pub fn from_saved_login() -> Result<Self> {
+        Self::from_profile(None)
+    }
+
+    /// Each native client keeps the selected keychain profile for its lifetime.
+    /// A provisioned environment token takes precedence over profile selection.
+    pub fn from_profile(profile: Option<&str>) -> Result<Self> {
         let inbox = Arc::new(Inbox::new());
         let gateway = Arc::new(Gateway::new(inbox.clone()));
         let observer = gateway.clone();
         Ok(Self {
-            credentials: Arc::new(Credentials::load(move || observer.credentials_changed())?),
+            credentials: Arc::new(Credentials::load(profile, move || {
+                observer.credentials_changed()
+            })?),
             transport: Arc::new(Transport::new()?),
             gateway,
             inbox,

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use discord_client::{Discord, clear_saved_login, data_dir, is_auth_error};
+use discord_client::{Discord, clear_profile_login, data_dir, is_auth_error};
 use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -31,7 +31,8 @@ Usage:
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
 Set DISCORD_MCP_LOGIN_PORT to use a fixed loopback port for SSH forwarding of the QR page.
-DISCORD_MCP_PROFILE selects a named keychain login (default: default).
+Use --profile NAME before the command to select a keychain login.
+DISCORD_MCP_PROFILE sets its default (otherwise default).
 DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
 DISCORD_MCP_GATEWAY_TIMEOUT_SECS sets the handshake and READY wait (default 20).
 DISCORD_MCP_MENTION_WAIT_SECS sets the mention resolution wait (default 5).
@@ -56,9 +57,15 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    match args.as_slice() {
+    let (profile, args) = match args.as_slice() {
+        ["--profile", name, args @ ..] if !name.is_empty() => (Some(*name), args),
+        ["--profile", ..] => bail!("--profile requires a name"),
+        args => (None, args),
+    };
+    let client = || Discord::from_profile(profile);
+    match args {
         [] => {
-            let discord = Arc::new(Discord::from_saved_login()?);
+            let discord = Arc::new(client()?);
             let inbox = InboxTools {
                 reads: env_flag("DISCORD_MCP_INBOX"),
                 reply: env_flag("DISCORD_MCP_INBOX_REPLY"),
@@ -75,20 +82,18 @@ async fn main() -> Result<()> {
                 .await?;
         }
         ["login"] => {
-            let username = Discord::from_saved_login()?.login_terminal().await?;
+            let username = client()?.login_terminal().await?;
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
             let token = prompt("Discord token", true)?;
-            let username = Discord::from_saved_login()?
-                .login_with_token(&token)
-                .await?;
+            let username = client()?.login_with_token(&token).await?;
             println!("Logged in as {username}.");
         }
         ["login", "--password"] => {
             let login = prompt("Email or phone number", false)?;
             let password = prompt("Discord password", true)?;
-            let username = Discord::from_saved_login()?
+            let username = client()?
                 .login_with_password(&login, &password, prompt)
                 .await?;
             println!("Logged in as {username}.");
@@ -97,42 +102,33 @@ async fn main() -> Result<()> {
             if std::io::stdout().is_terminal() {
                 bail!("pipe the single-use handoff to the receiving client");
             }
-            println!(
-                "{}",
-                Discord::from_saved_login()?.create_login_handoff().await?
-            );
+            println!("{}", client()?.create_login_handoff().await?);
         }
         ["login", "--handoff"] => {
             let handoff = prompt("Login handoff", true)?;
-            let username = Discord::from_saved_login()?
-                .login_with_handoff(&handoff)
-                .await?;
+            let username = client()?.login_with_handoff(&handoff).await?;
             println!("Logged in as {username}.");
         }
         ["login", "--one-time"] => {
             let ticket = prompt("One-time login ticket", true)?;
-            let username = Discord::from_saved_login()?
-                .login_with_ticket(&ticket)
-                .await?;
+            let username = client()?.login_with_ticket(&ticket).await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {
-            clear_saved_login()?;
+            clear_profile_login(profile)?;
             println!("Stored token removed. A DISCORD_TOKEN override stays active until unset.");
         }
         ["logout", "--revoke"] => {
-            Discord::from_saved_login()?.revoke_login().await?;
+            client()?.revoke_login().await?;
             println!("Session revoked. Unset DISCORD_TOKEN if it supplied the credential.");
         }
-        ["sessions"] => println!("{}", Discord::from_saved_login()?.auth_sessions().await?),
+        ["sessions"] => println!("{}", client()?.auth_sessions().await?),
         ["sessions", "logout", hashes @ ..] => {
-            Discord::from_saved_login()?
-                .revoke_sessions_with_mfa(hashes, prompt)
-                .await?;
+            client()?.revoke_sessions_with_mfa(hashes, prompt).await?;
             println!("Revoked {} sessions.", hashes.len());
         }
         ["-V" | "--version"] => println!("discord-mcp {}", env!("CARGO_PKG_VERSION")),
-        ["status"] => match Discord::from_saved_login()?.whoami().await {
+        ["status"] => match client()?.whoami().await {
             Ok(user) => println!("Logged in as {} (id {}).", user.username, user.id),
             Err(e) if is_auth_error(&e) => {
                 println!("Not logged in: {e}. Use discord-mcp login or replace DISCORD_TOKEN.")
