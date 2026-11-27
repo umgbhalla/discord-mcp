@@ -110,6 +110,8 @@ export class Journey {
       "--yes", "wrangler@4.168.0", "dev", "--config", this.config, "--local",
       "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0",
       "--persist-to", this.state, "--show-interactive-dev-session=false",
+      // Endpoint overrides are refused unless the fixture route is selected.
+      "--var", "DISCORD_NETWORK_ROUTE:fixture",
       "--var", "INBOX_ENABLED:true", "--var", "DISCORD_ACCOUNT_ID:1",
       "--var", `DISCORD_TOKEN:${accountToken}`, "--var", `MCP_ACCESS_TOKEN:${mcpToken}`,
       "--var", `DISCORD_API_ORIGIN:http://127.0.0.1:${this.discord.port}/api/v9`,
