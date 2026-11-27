@@ -757,7 +757,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             return Ok(Some(End::Reconnect));
                         }
                         Err(e) => {
-                            tracing::warn!(target: "discord_mcp::gateway", "could not restore committed inbox state: {e:#}")
+                            tracing::warn!(target: "discord_mcp::gateway", "could not restore committed inbox state: {e:#}");
                         }
                         _ => (),
                     }
