@@ -161,6 +161,7 @@ struct Account {
     connected: Cell<bool>,
     preloading: Cell<bool>,
     last_request: Cell<i64>,
+    job_window_until: Cell<i64>,
     gateway_session: RefCell<GatewaySession>,
     generations: Cell<(u64, u64)>,
     terminal: Cell<bool>,
@@ -222,8 +223,17 @@ impl DurableObject for AccountInbox {
             account.last_request.set(last);
             account.recorded.set(last);
         }
-        if account.idle() || account.terminal.get() {
+        if account.terminal.get() {
             return Response::ok("idle");
+        }
+        if account.idle() {
+            let now = account.now_ms();
+            if account.job_deadline()?.is_none_or(|at| at > now) {
+                account.ensure_wake(false).await?;
+                return Response::ok("idle");
+            }
+            // Verify the account before using a persisted job after idle.
+            account.job_window_until.set(now + RECOVERY_MS);
         }
         account.ensure_wake(false).await?;
         if !account.connected.get() {
@@ -273,6 +283,7 @@ impl AccountInbox {
             connected: Cell::new(false),
             preloading: Cell::new(false),
             last_request: Cell::new(0),
+            job_window_until: Cell::new(0),
             gateway_session: RefCell::default(),
             generations: Cell::new((0, 0)),
             terminal: Cell::new(false),
@@ -400,23 +411,25 @@ impl Account {
         if request && self.armed.get().is_some_and(|at| at > now) {
             return Ok(());
         }
-        let view = self.tracker.view();
-        let idle = last.saturating_add(ACTIVE_WINDOW_MS);
-        let due = if !view.healthy || self.preloading.get() {
-            now + RECOVERY_MS
-        } else if let Some(store) = view.live_store() {
-            match store
-                .next_job_due(view.session)
-                .map_err(|e| worker::Error::RustError(e.to_string()))?
-            {
-                Some(at) if at <= now => now + RECOVERY_MS,
-                Some(at) => at,
-                None => idle,
-            }
+        let active_until = last
+            .saturating_add(ACTIVE_WINDOW_MS)
+            .max(self.job_window_until.get());
+        let deadline = if now >= active_until {
+            let Some(due) = self.job_deadline()? else {
+                return Ok(());
+            };
+            if due <= now { now + RECOVERY_MS } else { due }
         } else {
-            now + RECOVERY_MS
+            let view = self.tracker.view();
+            let due = if !view.healthy || self.preloading.get() {
+                now + RECOVERY_MS
+            } else {
+                self.job_deadline()?.map_or(active_until, |at| {
+                    if at <= now { now + RECOVERY_MS } else { at }
+                })
+            };
+            active_until.min(due)
         };
-        let deadline = due.min(idle).max(now + 1);
         let armed = match self.armed.get() {
             Some(at) => Some(at),
             None => self.scheduler.get_alarm().await?,
@@ -428,6 +441,17 @@ impl Account {
             self.armed.set(Some(deadline));
         }
         Ok(())
+    }
+
+    fn job_deadline(&self) -> Result<Option<i64>> {
+        self.tracker
+            .view()
+            .store
+            .as_deref()
+            .map(Store::pending_job_deadline)
+            .transpose()
+            .map(Option::flatten)
+            .map_err(|e| worker::Error::RustError(e.to_string()))
     }
 
     fn start_gateway(self: &Rc<Self>) {
@@ -462,9 +486,8 @@ impl Account {
                 worker::console_warn!("inbox preload stopped: {e:#}");
             }
             account.preloading.set(false);
-            if !account.idle() {
-                let _ = account.ensure_wake(false).await;
-            }
+            account.job_window_until.set(0);
+            let _ = account.ensure_wake(false).await;
         });
     }
 
@@ -483,7 +506,9 @@ impl Account {
     }
 
     fn idle(&self) -> bool {
-        self.now_ms() - self.last_request.get() >= ACTIVE_WINDOW_MS
+        let now = self.now_ms();
+        now >= self.last_request.get().saturating_add(ACTIVE_WINDOW_MS)
+            && now >= self.job_window_until.get()
     }
 
     fn dispatch(
@@ -599,7 +624,7 @@ async fn run_gateway(account: Rc<Account>) {
     account.tracker.disconnected();
     account.connected.set(false);
     account.notify_ready();
-    if !account.idle() && !account.terminal.get() {
+    if !account.terminal.get() {
         let _ = account.ensure_wake(false).await;
     }
 }

@@ -46,16 +46,22 @@ pub(super) fn seed(db: &mut dyn super::Db, session: i64) -> Result<()> {
 
 impl<B: Backend> Store<B> {
     pub fn next_job_due(&self, session: i64) -> Result<Option<i64>> {
+        self.job_deadline(Some(session))
+    }
+
+    /// The active database session can still have due work after an eviction
+    /// that lost the socket or when there is no resumable checkpoint.
+    pub fn pending_job_deadline(&self) -> Result<Option<i64>> {
+        self.job_deadline(None)
+    }
+
+    fn job_deadline(&self, session: Option<i64>) -> Result<Option<i64>> {
         self.tx(|db| {
-            let rows = db.query(
-                "SELECT min(max(due,lease_until)) FROM preload_job WHERE session=?1",
-                &[session.into()],
-            )?;
-            let deadline = super::checkpoint::meta(db, "preload_after")?;
-            Ok(rows
-                .first()
-                .and_then(|r| r[0].opt_int())
-                .map(|at| at.max(deadline)))
+            let rows = db.query("SELECT max(min(max(due,lease_until)),
+                coalesce((SELECT value FROM meta WHERE key='preload_after'),0))
+                FROM preload_job WHERE session=coalesce(?1,(SELECT value FROM meta WHERE key='session'))",
+                &[session.into()])?;
+            Ok(rows.first().and_then(|r| r[0].opt_int()))
         })
     }
 
@@ -96,6 +102,9 @@ impl<B: Backend> Store<B> {
         const ACCESS: &str = "SELECT acl_generation FROM scope WHERE channel_id=?1 AND session=?2
             AND visible AND history AND acl_revision<=?3";
         self.tx(|db| {
+            if !self.owns_writer(db)? {
+                return Ok(());
+            }
             let claimed = db.query(
                 FINISH,
                 &[
