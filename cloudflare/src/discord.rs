@@ -1,23 +1,356 @@
-use std::{cmp::Reverse, collections::HashSet};
+use std::{cmp::Reverse, collections::HashSet, future::Future, time::Duration};
 
 use chrono::{DateTime, NaiveDate};
+use futures::{
+    StreamExt,
+    future::{Either, select},
+    pin_mut,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
-use worker::{Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Url};
+use wasm_bindgen::prelude::wasm_bindgen;
+use worker::{
+    AbortController, AbortSignal, Delay, Env, Fetch, Fetcher, Headers, Method, Request,
+    RequestInit, RequestRedirect, Response, Url, WebSocket, web_sys,
+};
 
 pub(crate) use discord_client as model;
 use discord_client::ValueExt;
-use model::{Dm, Guild, Message, SearchResult, Thread};
+use model::{Dm, Guild, Message, SearchResult, Thread, inbox::read::Raw};
 
 type Result<T> = std::result::Result<T, String>;
 
 const API: &str = "https://discord.com/api/v9";
+const GATEWAY: &str = "wss://gateway.discord.gg/";
+const REST_BUDGET: Duration = Duration::from_secs(5);
+const UPGRADE_BUDGET: Duration = Duration::from_secs(5);
+const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STATUS_BYTES: usize = 64 * 1024;
+
+#[wasm_bindgen(raw_module = "cloudflare:workers")]
+extern "C" {
+    #[wasm_bindgen(thread_local_v2, js_name = env)]
+    static WORKER_ENV: Env;
+}
+
+pub(crate) struct DiscordNetwork {
+    api: Url,
+    gateway: Url,
+    binding: Option<Fetcher>,
+    fixture: bool,
+}
+
+impl DiscordNetwork {
+    pub(crate) fn from_env(env: &Env) -> Result<Self> {
+        let value = js_sys::Reflect::get(env.as_ref(), &"DISCORD_NETWORK_ROUTE".into())
+            .map_err(|_| "Could not read DISCORD_NETWORK_ROUTE")?;
+        let mode = if value.is_undefined() {
+            "public".to_owned()
+        } else {
+            value
+                .as_string()
+                .ok_or("DISCORD_NETWORK_ROUTE must be a string")?
+        };
+        let (api, gateway, binding, fixture) = match mode.as_str() {
+            "public" => (API.to_owned(), GATEWAY.to_owned(), None, false),
+            "binding" => {
+                let binding = env.service("DISCORD_EGRESS").map_err(
+                    |_| "Discord network route 'binding' requires a DISCORD_EGRESS service binding",
+                )?;
+                (API.to_owned(), GATEWAY.to_owned(), Some(binding), false)
+            }
+            "fixture" => (
+                fixture_var(env, "DISCORD_API_ORIGIN")?,
+                fixture_var(env, "DISCORD_GATEWAY_URL")?,
+                None,
+                true,
+            ),
+            _ => return Err("DISCORD_NETWORK_ROUTE must be public, binding, or fixture".into()),
+        };
+        let api = Url::parse(&api).map_err(|_| "Invalid DISCORD_API_ORIGIN URL")?;
+        let gateway = Url::parse(&gateway).map_err(|_| "Invalid DISCORD_GATEWAY_URL")?;
+        if fixture && (!loopback_url(&api, "http") || !loopback_url(&gateway, "ws")) {
+            return Err(
+                "Discord fixture URLs must use HTTP and WS on loopback IP addresses".into(),
+            );
+        }
+        Ok(Self {
+            api,
+            gateway,
+            binding,
+            fixture,
+        })
+    }
+
+    pub(crate) async fn get(
+        &self,
+        token: &str,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<Raw> {
+        let mut url = self.api.clone();
+        url.set_path(&format!("{}{path}", self.api.path().trim_end_matches('/')));
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let headers = Headers::new();
+        headers
+            .set("Authorization", token)
+            .map_err(|_| "Invalid Discord authorization header")?;
+        headers
+            .set("Accept", "application/json")
+            .map_err(|_| "Could not set Discord request headers")?;
+        let controller = AbortController::default();
+        let signal = controller.signal();
+        let operation = async {
+            let mut response = self.request(&url, headers, &signal).await?;
+            let status = response.status_code();
+            let (retry_after, body) = match status {
+                200 => (None, read_json(&mut response, MAX_JSON_BYTES).await?),
+                202 | 429 => status_body(&mut response).await,
+                _ => (None, Value::Null),
+            };
+            Ok(Raw {
+                status,
+                retry_after,
+                message: (status >= 400).then(|| status_message(status)),
+                body,
+            })
+        };
+        // The fetch and consumption of its body share one wall-time budget.
+        // Abort also closes unused error bodies after the response status is known.
+        let result = within_budget(operation, REST_BUDGET, "Discord REST request timed out").await;
+        controller.abort();
+        result
+    }
+
+    async fn request(&self, url: &Url, headers: Headers, signal: &AbortSignal) -> Result<Response> {
+        let mut init = RequestInit::new();
+        init.with_method(Method::Get)
+            .with_headers(headers)
+            .with_redirect(RequestRedirect::Manual);
+        let web_init: web_sys::RequestInit = (&init).into();
+        web_init.set_signal(Some(signal));
+        let request: Request = web_sys::Request::new_with_str_and_init(url.as_str(), &web_init)
+            .map_err(|_| "Could not create Discord request")?
+            .into();
+        if let Some(binding) = &self.binding {
+            return binding
+                .fetch_request(request)
+                .await
+                .map_err(|_| "Could not reach Discord via DISCORD_EGRESS".into());
+        }
+        Fetch::Request(request)
+            .send_with_signal(signal)
+            .await
+            .map_err(|_| "Could not reach Discord".into())
+    }
+
+    // The account/session owner registers its event listener before calling accept().
+    #[allow(
+        dead_code,
+        reason = "AccountInbox connector exercised by the network emulation target"
+    )]
+    pub(crate) async fn connect_gateway(&self, resume_url: Option<&str>) -> Result<WebSocket> {
+        let mut url = if let Some(resume_url) = resume_url {
+            let url = Url::parse(resume_url).map_err(|_| "Invalid Discord Gateway resume URL")?;
+            if !self.valid_resume_url(&url) {
+                return Err("Invalid Discord Gateway resume URL".into());
+            }
+            url
+        } else {
+            self.gateway.clone()
+        };
+        let scheme = if url.scheme() == "wss" {
+            "https"
+        } else {
+            "http"
+        };
+        url.set_scheme(scheme)
+            .map_err(|()| "Invalid Discord Gateway scheme")?;
+        url.query_pairs_mut()
+            .clear()
+            .append_pair("encoding", "json")
+            .append_pair("v", "9");
+
+        let headers = Headers::new();
+        headers
+            .set("Upgrade", "websocket")
+            .map_err(|_| "Could not set Gateway upgrade header")?;
+        let controller = AbortController::default();
+        let signal = controller.signal();
+        let operation = async {
+            let mut response = self.request(&url, headers, &signal).await?;
+            let status = response.status_code();
+            if status == 101 {
+                return response
+                    .websocket()
+                    .ok_or_else(|| "Discord Gateway upgrade returned no WebSocket".into());
+            }
+            if status == 429 {
+                let (retry_after, _) = status_body(&mut response).await;
+                return Err(rate_limit(retry_after));
+            }
+            Err(status_message(status))
+        };
+        let result = within_budget(
+            operation,
+            UPGRADE_BUDGET,
+            "Discord Gateway upgrade timed out",
+        )
+        .await;
+        if result.is_err() {
+            controller.abort();
+        }
+        result
+    }
+
+    fn valid_resume_url(&self, url: &Url) -> bool {
+        if !clean_url(url) || url.path() != self.gateway.path() {
+            return false;
+        }
+        if self.fixture {
+            return url.scheme() == "ws" && url.origin() == self.gateway.origin();
+        }
+        url.scheme() == "wss"
+            && url.port().is_none()
+            && url.host_str().is_some_and(|host| {
+                host == "gateway.discord.gg"
+                    || host
+                        .strip_prefix("gateway-")
+                        .and_then(|host| host.strip_suffix(".discord.gg"))
+                        .is_some_and(|region| !region.is_empty() && !region.contains('.'))
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    dead_code,
+    reason = "AccountInbox close policy exercised by the network emulation target"
+)]
+pub(crate) enum GatewayClose {
+    Reauthenticate,
+    Identify,
+    Resume,
+    BackOff,
+    Stop,
+}
+
+#[allow(
+    dead_code,
+    reason = "AccountInbox close policy exercised by the network emulation target"
+)]
+pub(crate) fn gateway_close(code: u16) -> GatewayClose {
+    match code {
+        4004 => GatewayClose::Reauthenticate,
+        1000 | 1001 | 4003 | 4007 | 4009 => GatewayClose::Identify,
+        4008 | 4015 => GatewayClose::BackOff,
+        4010..=4014 => GatewayClose::Stop,
+        _ => GatewayClose::Resume,
+    }
+}
+
+fn fixture_var(env: &Env, name: &str) -> Result<String> {
+    env.var(name)
+        .map(|value| value.to_string())
+        .map_err(|_| format!("Discord fixture route requires {name}"))
+}
+
+fn clean_url(url: &Url) -> bool {
+    url.username().is_empty() && url.password().is_none() && url.fragment().is_none()
+}
+
+fn loopback_url(url: &Url, scheme: &str) -> bool {
+    clean_url(url)
+        && url.query().is_none()
+        && url.scheme() == scheme
+        && url.host_str().is_some_and(|host| {
+            host == "[::1]"
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        })
+}
+
+async fn within_budget<T>(
+    operation: impl Future<Output = Result<T>>,
+    budget: Duration,
+    timeout: &'static str,
+) -> Result<T> {
+    let timer = Delay::from(budget);
+    pin_mut!(operation, timer);
+    match select(operation, timer).await {
+        Either::Left((result, _)) => result,
+        Either::Right(_) => Err(timeout.into()),
+    }
+}
+
+async fn read_json(response: &mut Response, limit: usize) -> Result<Value> {
+    let mut body = response
+        .stream()
+        .map_err(|_| "Discord returned no JSON body")?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = body.next().await {
+        let chunk = chunk.map_err(|_| "Discord response connection interrupted")?;
+        if chunk.len() > limit - bytes.len() {
+            return Err("Discord response exceeded the size limit".into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "Discord returned invalid JSON".into())
+}
+
+async fn status_body(response: &mut Response) -> (Option<f64>, Value) {
+    let header = response
+        .headers()
+        .get("Retry-After")
+        .ok()
+        .flatten()
+        .and_then(|value| retry_seconds(value.parse().ok()));
+    if header.is_some() {
+        return (header, Value::Null);
+    }
+    let body = within_budget(
+        read_json(response, MAX_STATUS_BYTES),
+        Duration::from_millis(500),
+        "Discord status body timed out",
+    )
+    .await
+    .unwrap_or(Value::Null);
+    (retry_seconds(body["retry_after"].as_f64()), body)
+}
+
+fn retry_seconds(seconds: Option<f64>) -> Option<f64> {
+    seconds.filter(|value| value.is_finite() && *value >= 0.0)
+}
+
+fn rate_limit(retry_after: Option<f64>) -> String {
+    retry_after.map_or_else(
+        || "Discord rate limit exceeded (HTTP 429)".into(),
+        |seconds| format!("Discord rate limit exceeded (HTTP 429). Retry after {seconds} seconds."),
+    )
+}
+
+fn status_message(status: u16) -> String {
+    match status {
+        401 => {
+            "Discord rejected the account token (HTTP 401). Re-authenticate the Discord account."
+                .into()
+        }
+        403 => "Discord denied access to this resource (HTTP 403)".into(),
+        404 => "Discord could not find this resource (HTTP 404)".into(),
+        500..=599 => format!("Discord upstream unavailable (HTTP {status})"),
+        _ => format!("Discord request failed (HTTP {status})"),
+    }
+}
 
 pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
     if !args.is_object() {
         return Err("Discord tool arguments must be an object".into());
     }
-    let auth = Discord { token };
+    let network = WORKER_ENV.with(DiscordNetwork::from_env)?;
+    let auth = Discord { token, network };
     match name {
         "discord_get_account" => serialize(model::User::from(&auth.get("/users/@me", &[]).await?)),
         "discord_get_message" => {
@@ -35,69 +368,31 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
         "discord_recent_mentions" => auth.mentions(args).await,
         "discord_list_threads" => auth.threads(args).await,
         "discord_find_user" => auth.find_user(args).await,
-        "discord_unread" => crate::unread::unread(token, args).await,
+        "discord_unread" if auth.network.binding.is_none() && !auth.network.fixture => {
+            crate::unread::unread(token, args).await
+        }
+        "discord_unread" => {
+            Err("The selected Discord network route is unavailable for this Gateway read".into())
+        }
         _ => Err("Unknown Discord read tool".into()),
     }
 }
 
 struct Discord<'a> {
     token: &'a str,
+    network: DiscordNetwork,
 }
 
 impl Discord<'_> {
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let mut url = Url::parse(&format!("{API}{path}"))
-            .map_err(|_| "Invalid Discord request URL".to_owned())?;
-        if !query.is_empty() {
-            url.query_pairs_mut()
-                .extend_pairs(query.iter().map(|(k, v)| (*k, v)));
-        }
-        let headers = Headers::new();
-        headers
-            .set("Authorization", self.token)
-            .map_err(|_| "Invalid Discord authorization header".to_owned())?;
-        headers
-            .set("Accept", "application/json")
-            .map_err(|_| "Could not set Discord request headers".to_owned())?;
-        let mut init = RequestInit::new();
-        init.with_method(Method::Get)
-            .with_headers(headers)
-            .with_redirect(RequestRedirect::Manual);
-        let request = Request::new_with_init(url.as_str(), &init)
-            .map_err(|_| "Could not create Discord request".to_owned())?;
-        let mut response = Fetch::Request(request)
-            .send()
-            .await
-            .map_err(|_| "Could not reach Discord".to_owned())?;
-        match response.status_code() {
-            200 => response
-                .json()
-                .await
-                .map_err(|_| "Discord returned invalid JSON".to_owned()),
+        let response = self.network.get(self.token, path, query).await?;
+        match response.status {
+            200 => Ok(response.body),
             202 => {
                 Err("Discord is still indexing these messages. Retry the search shortly.".into())
             }
-            401 => Err("Discord rejected the account token (HTTP 401)".into()),
-            403 => Err("Discord denied access to this resource (HTTP 403)".into()),
-            404 => Err("Discord could not find this resource (HTTP 404)".into()),
-            429 => {
-                let retry = response
-                    .headers()
-                    .get("Retry-After")
-                    .ok()
-                    .flatten()
-                    .and_then(|value| value.parse::<f64>().ok())
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
-                Err(retry.map_or_else(
-                    || "Discord rate limit exceeded (HTTP 429)".into(),
-                    |seconds| {
-                        format!(
-                            "Discord rate limit exceeded (HTTP 429). Retry after {seconds} seconds."
-                        )
-                    },
-                ))
-            }
-            status => Err(format!("Discord request failed (HTTP {status})")),
+            429 => Err(rate_limit(response.retry_after)),
+            status => Err(status_message(status)),
         }
     }
 

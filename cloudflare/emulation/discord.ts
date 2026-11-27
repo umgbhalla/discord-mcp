@@ -1,7 +1,21 @@
 // A fake Discord for local Worker emulation: a gateway that sends READY and
 // scripted dispatches, and REST pages for history, search and mentions.
 // Every request is logged so the transcript can prove what was (not) called.
+import { createServer } from "node:net";
+
+const port = Number(Bun.env.FIXTURE_PORT ?? 8790);
 const requests: string[] = [];
+let gatewayMode = "normal";
+type GatewayData = { mode: string };
+
+if (Bun.env.FIXTURE_RESET_PORT) {
+  createServer((socket) => {
+    socket.once("data", () => {
+      requests.push("TCP reset");
+      socket.resetAndDestroy();
+    });
+  }).listen(Number(Bun.env.FIXTURE_RESET_PORT), "127.0.0.1");
+}
 let searchCalls = 0;
 let connections = 0;
 const sockets = new Set<any>();
@@ -31,18 +45,59 @@ const message = (id: number, channel = "100") => ({
   content: `m${id}`, author: { id: "2", username: "bob" }, timestamp: "2026-11-27T00:00:00Z",
 });
 
-Bun.serve({
-  port: 8790,
-  fetch(req, server) {
+Bun.serve<GatewayData>({
+  hostname: "127.0.0.1",
+  port,
+  async fetch(req, server) {
     const url = new URL(req.url);
     requests.push(`${req.method} ${url.pathname}${url.search}`);
-    if (url.pathname === "/gateway" && server.upgrade(req)) return;
+    if (url.pathname === "/gateway") {
+      if (gatewayMode === "slow") {
+        await Bun.sleep(8000);
+        return new Response(null, { status: 503 });
+      }
+      if (gatewayMode === "429") {
+        return Response.json({ retry_after: 1.25 }, { status: 429 });
+      }
+      if (server.upgrade(req, { data: { mode: gatewayMode } })) return;
+    }
+    if (url.pathname === "/control/network/gateway") {
+      gatewayMode = url.searchParams.get("mode") ?? "normal";
+      return new Response("ok");
+    }
     if (url.pathname === "/control/requests") return Response.json(requests);
     if (url.pathname === "/control/oversized") { script = "oversized"; return new Response("ok"); }
     if (url.pathname === "/control/normal") { script = "normal"; return new Response("ok"); }
     if (url.pathname === "/control/drop") { for (const ws of sockets) ws.close(4000, "fixture drop"); sockets.clear(); return new Response("ok"); }
     const auth = req.headers.get("authorization");
     if (auth !== "fixture-token") return new Response("{}", { status: 401 });
+    if (url.pathname === "/network/redirect-leak") return Response.json({ redirected: true });
+    const oneMessage = url.pathname.match(/^\/api\/v9\/channels\/100\/messages\/(\d+)$/);
+    if (oneMessage) {
+      const id = Number(oneMessage[1]);
+      switch (id) {
+        case 101: await Bun.sleep(8000); break;
+        case 102:
+        case 106:
+          return new Response(new ReadableStream({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+              await Bun.sleep(id === 102 ? 8000 : 40);
+              if (id === 102) { controller.enqueue(new TextEncoder().encode("}")); controller.close(); }
+              else controller.error(new Error("fixture connection interrupted"));
+            },
+          }), { headers: { "Content-Type": "application/json" } });
+        case 103: return Response.json({ retry_after: 1.25, global: false }, { status: 429 });
+        case 104: return new Response(null, { status: 429, headers: { "Retry-After": "2.5" } });
+        case 105: return Response.json({ message: "fixture unavailable" }, { status: 503 });
+        case 107: return Response.json({ message: "401: Unauthorized" }, { status: 401 });
+        case 108: return Response.redirect(new URL("/network/redirect-leak", url), 302);
+        case 109: return new Response("x".repeat(8 * 1024 * 1024 + 1));
+        case 111: return Response.json({ code: 110000, retry_after: 2 }, { status: 202 });
+        case 112: return new Response("<html>Too many requests</html>", { status: 429 });
+      }
+      return Response.json(message(id));
+    }
     if (url.pathname === "/api/v9/users/@me/mentions") return Response.json([]);
     const history = url.pathname.match(/^\/api\/v9\/channels\/(\d+)\/messages$/);
     if (history) {
@@ -67,10 +122,16 @@ Bun.serve({
       connections += 1;
       sockets.add(ws);
       ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45000 } }));
+      const code = Number(ws.data.mode);
+      if (Number.isInteger(code)) ws.close(code, "fixture close");
     },
     message(ws, raw) {
       const packet = JSON.parse(String(raw));
       requests.push(`WS op ${packet.op}`);
+      if (packet.op === 6 && ws.data.mode === "resume" && packet.d?.session_id === "fixture-session") {
+        ws.send(JSON.stringify({ op: 0, s: 3, t: "RESUMED", d: {} }));
+        ws.close(1000, "fixture resumed");
+      }
       if (packet.op !== 2) return;
       ws.send(JSON.stringify({ op: 0, s: 1, t: "READY", d: ready() }));
       ws.send(JSON.stringify({ op: 0, s: 2, t: "MESSAGE_CREATE", d: { ...message(501), content: "deploy now" } }));
@@ -86,4 +147,4 @@ Bun.serve({
     },
   },
 });
-console.log(`fixture listening on 8790 (connections tracked: ${connections})`);
+console.log(`fixture listening on ${port} (connections tracked: ${connections})`);

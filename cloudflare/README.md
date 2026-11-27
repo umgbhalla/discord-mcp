@@ -67,6 +67,62 @@ the object at a fixture server instead of Discord. `INBOX_TEST_REJECT_MESSAGE_ID
 makes storing that message ID fail, so you can observe the rollback. Leave all
 three unset in deployments.
 
+## Network
+
+HTTPS clients reach the Worker at `/mcp`. The `AccountReads` Durable Object
+makes an upstream request on a legacy REST cache miss. The default
+`DISCORD_NETWORK_ROUTE=public` uses Discord's HTTPS REST endpoint. Public
+Gateway connections use WebSocket upgrades over HTTPS. A Gateway socket
+opened by a Durable Object stays active until the session closes.
+[Workers Fetch](https://developers.cloudflare.com/workers/runtime-apis/fetch/) ·
+[Durable Object WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
+
+The shared transport gives each REST exchange five seconds for headers and
+body. Successful JSON bodies are capped at 8 MiB. An HTTP 429 reports
+`Retry-After` or the JSON `retry_after` in seconds. HTTP 401 asks the operator
+to re-authenticate the Discord account. HTTP 5xx reports upstream
+unavailability. The transport makes one attempt, uses manual redirects, and
+gives Gateway upgrades their own five-second budget. Gateway faults after an
+upgrade belong to the session owner.
+[Discord rate limits](https://docs.discord.food/topics/rate-limits) ·
+[Gateway close codes](https://docs.discord.food/gateway/opcodes-and-close-codes)
+
+For controlled egress, set `DISCORD_NETWORK_ROUTE=binding` and bind
+`DISCORD_EGRESS` to an approved proxy Worker. The proxy receives GET requests
+for Discord REST paths or Gateway upgrades on their Discord URLs. Scope the
+proxy to these targets, authenticate its private origin if it has one, stream
+the upgrade in both directions, and reserve HTTP 401 for Discord account
+rejection. Missing bindings and proxy failures return errors without public
+fallback. This binding currently applies to legacy REST. Leave the hosted inbox
+disabled for a binding-only deployment until `AccountInbox` uses the shared
+transport. Legacy `discord_unread` rejects the binding route pending its Gateway
+integration. The transport connector itself is exercised by an emulation-only
+Durable Object.
+[Workers HTTP service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/)
+
+Run `emulation/run.sh network` with Bun, Python 3, Node.js, and `worker-build`
+installed. The harness uses local Wrangler 4.168.0, isolated ports and storage,
+and fixture credentials. It checks direct loopback and service-bound REST,
+request counts, failure mapping, and Gateway upgrade, close, and Resume
+transport. The fixture route requires both loopback endpoint variables shown
+in `wrangler.toml`. Tests use the production MCP REST handler and a separate
+emulation-only Gateway probe.
+
+Local emulation on 2026-11-27 measured 20 uncached `discord_get_message`
+calls per route after one warm-up call. Each sample includes local MCP, the
+`AccountReads` object, and one fixture GET.
+
+| Emulated REST route | p50 | p95 |
+| --- | ---: | ---: |
+| Direct loopback | 12.0 ms | 21.6 ms |
+| Local service binding | 8.4 ms | 14.2 ms |
+
+Slow direct REST headers and body, a slow bound REST response, and a slow
+Gateway upgrade each returned the deadline error in 5.01–5.02 seconds. The
+bound TCP reset returned in 13.2 ms, and the bound Gateway Resume exchange
+completed in 20.9 ms. The run passed all 28 scenarios. Hosted latency and
+live Discord behavior remain unverified.
+
 ## Protocol versions
 
 Clients that `initialize` with 2025-11-25 or 2025-06-18 keep the existing

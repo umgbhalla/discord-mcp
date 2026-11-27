@@ -26,3 +26,16 @@ new_sqlite_classes = ["AccountInbox"]
 # Lists discord_inbox, discord_inbox_history and discord_inbox_search.
 # Also set DISCORD_ACCOUNT_ID to the account the DISCORD_TOKEN belongs to.
 INBOX_ENABLED = "false"
+
+# Select "binding" only for a scoped egress proxy that serves Discord REST
+# and streams Gateway upgrades. The public route is the default.
+DISCORD_NETWORK_ROUTE = "public"
+
+# Local fixture mode requires both loopback URLs:
+# DISCORD_API_ORIGIN = "http://127.0.0.1:8790/api/v9"
+# DISCORD_GATEWAY_URL = "ws://127.0.0.1:8790/gateway"
+
+# Required when DISCORD_NETWORK_ROUTE = "binding":
+# [[services]]
+# binding = "DISCORD_EGRESS"
+# service = "discord-egress"
