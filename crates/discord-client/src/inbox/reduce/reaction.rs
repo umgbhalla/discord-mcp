@@ -79,7 +79,7 @@ impl Reaction {
             Self::RemoveAll => list.clear(),
             Self::RemoveEmoji { emoji } => list.retain(|r| !same_emoji(&r["emoji"], emoji)),
             Self::AddBurst { emoji, me, colors } => {
-                change_count(list, emoji, true, 1, *me, true, Some(colors))
+                change_count(list, emoji, true, 1, *me, true, Some(colors));
             }
             Self::AddMany(groups) => {
                 for (emoji, count, me) in groups {

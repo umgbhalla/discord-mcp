@@ -23,6 +23,14 @@ pub fn page_size(requested: Option<usize>) -> usize {
 
 // ---- queries ----
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewLength {
+    #[default]
+    Short,
+    Full,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct InboxQuery {
     /// Include muted servers and channels (muted ones with mentions are always shown).
@@ -34,6 +42,9 @@ pub struct InboxQuery {
     /// Include message requests and spam requests as explicitly classified rows.
     #[serde(default)]
     pub include_requests: bool,
+    /// Return the full preview text instead of limiting it to 120 characters.
+    #[serde(default)]
+    pub preview_length: PreviewLength,
     /// Items per page, 1-100, default 25.
     pub limit: Option<usize>,
     /// `next_cursor` of the previous page. The other fields must match the first request.

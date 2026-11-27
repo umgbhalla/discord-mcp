@@ -55,6 +55,10 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     let limit = page_size(query.limit);
     let now = crate::snowflake::from_unix_ms(host.now_ms());
     let mut binding = format!("inbox|{}", query.include_muted);
+    let full_preview = query.preview_length == crate::inbox::model::PreviewLength::Full;
+    if full_preview {
+        binding.push_str("|full_preview");
+    }
     if query.include_requests {
         binding.push_str("|requests");
     }
@@ -96,7 +100,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     let end = manifest.offset.saturating_add(limit).min(total);
     let items = if let Some(rows) = first_rows {
         rows.into_iter()
-            .map(|row| item(&manifest.keys[row.position], row))
+            .map(|row| item(&manifest.keys[row.position], row, full_preview))
             .collect()
     } else if let Some(stored) = &manifest.stored {
         store
@@ -109,7 +113,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
                 limit,
             )?
             .into_iter()
-            .map(|(key, row)| item(&RowKey::from(key), row))
+            .map(|(key, row)| item(&RowKey::from(key), row, full_preview))
             .collect()
     } else {
         let keys = &manifest.keys[manifest.offset..end];
@@ -131,7 +135,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
                 now,
             )?
             .into_iter()
-            .map(|row| item(&keys[row.position], row))
+            .map(|row| item(&keys[row.position], row, full_preview))
             .collect()
     };
     let mut feature_read_states = if query.include_feature_states {
@@ -204,7 +208,7 @@ impl From<ManifestKey> for RowKey {
     }
 }
 
-fn item(key: &RowKey, row: InboxRow) -> InboxItem {
+fn item(key: &RowKey, row: InboxRow, full_preview: bool) -> InboxItem {
     let scope = row.scope;
     InboxItem {
         kind: key.kind,
@@ -227,18 +231,18 @@ fn item(key: &RowKey, row: InboxRow) -> InboxItem {
         last_viewed: row.last_viewed,
         mention_count: row.read.mention_count,
         muted: scope.muted,
-        preview: row.body.as_ref().map(preview),
+        preview: row.body.as_ref().map(|b| preview(b, full_preview)),
         origin: Source::Cache,
     }
 }
 
-fn preview(body: &Value) -> String {
-    let message = Message::from(body); // N120, M313-M314
-    let text: String = message.content.chars().take(120).collect();
-    let ellipsis = if message.content.chars().count() > 120 {
-        "..."
-    } else {
-        ""
-    };
-    format!("{}: {text}{ellipsis}", message.author)
+fn preview(body: &Value, full: bool) -> String {
+    let message = Message::from(body);
+    if full {
+        return format!("{}: {}", message.author, message.content);
+    }
+    let mut chars = message.content.chars();
+    let text: String = chars.by_ref().take(120).collect();
+    let suffix = if chars.next().is_some() { "..." } else { "" };
+    format!("{}: {text}{suffix}", message.author)
 }

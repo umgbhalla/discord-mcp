@@ -804,3 +804,24 @@ fn vote_and_debounced_reaction_dispatches_update_cached_results_once() {
         (Some(true), Some(true))
     );
 }
+
+#[test]
+fn full_preview_projects_the_forwarded_text_with_mentions_and_author() {
+    let (host, mut state) = connected();
+    let text = format!("{} <@2>", "é".repeat(130));
+    host.dispatch(Some(2),&state.apply("MESSAGE_CREATE",&json!({"id":"801","channel_id":"200",
+        "author":{"username":"bob","global_name":"B","id":"2"},"content":"outer",
+        "message_snapshots":[{"message":{"content":text,"mentions":[{"id":"2","username":"bob"}],"embeds":[{"description":"omit"}]}}]}),NOW));
+    let small = inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(small.items[0].preview.as_deref().unwrap().ends_with("..."));
+    let full = inbox(
+        &host,
+        &InboxQuery {
+            preview_length: crate::inbox::model::PreviewLength::Full,
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    let expected = format!("B (@bob): {} @bob", "é".repeat(130));
+    assert_eq!(full.items[0].preview.as_deref(), Some(expected.as_str()));
+}

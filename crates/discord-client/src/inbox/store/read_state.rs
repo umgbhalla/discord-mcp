@@ -78,7 +78,15 @@ const CANDIDATES:&str="channels AS (
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?4
                 ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions
                   ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?4)";
-const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.name, s.last_message_id, s.visible, s.history, s.can_send, s.muted, s.session, s.acl_generation, r.last_acked_id, r.mention_count, w.position, g.body,
+const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.name, s.last_message_id, s.visible, s.history, s.can_send, s.muted, s.session, s.acl_generation, r.last_acked_id, r.mention_count, w.position,
+                      CASE WHEN g.body IS NOT NULL THEN json_object(
+                        'author',json_object('username',g.body->>'$.author.username','global_name',g.body->>'$.author.global_name'),
+                        'content',CASE WHEN json_type(g.body,'$.message_snapshots[0].message')='object'
+                            THEN g.body->>'$.message_snapshots[0].message.content' ELSE g.body->>'content' END,
+                        'mentions',json(CASE WHEN json_type(g.body,'$.message_snapshots[0].message')='object'
+                            THEN g.body->'$.message_snapshots[0].message.mentions' ELSE g.body->'mentions' END),
+                        'sticker_items',json(CASE WHEN json_type(g.body,'$.message_snapshots[0].message')='object'
+                            THEN g.body->'$.message_snapshots[0].message.sticker_items' ELSE g.body->'sticker_items' END)) END,
                       s.muted AND (s.mute_until IS NULL OR s.mute_until>?3) AS muted_now, r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1) AS pins_unread, s.metadata
                     FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
                     LEFT JOIN read_state r ON r.channel_id=s.channel_id

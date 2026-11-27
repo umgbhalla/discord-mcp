@@ -28,7 +28,7 @@ pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
 }
 
 pub(super) fn render(mut result: Vec<discord_client::inbox::Unread>, args: &Value) -> Value {
-    let limit = args["limit"].as_u64().unwrap_or(30).min(1000) as usize;
+    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(30)).unwrap_or(usize::MAX);
     result.truncate(limit);
     json!({"unread": result})
 }
