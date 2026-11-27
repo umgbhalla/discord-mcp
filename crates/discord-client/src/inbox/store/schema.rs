@@ -113,3 +113,9 @@ pub(super) const V9: &[&str] = &[
 pub(super) const V10: &[&str] = &["ALTER TABLE sync_checkpoint ADD COLUMN last_sync_ms INTEGER"];
 
 pub(super) const V11: &[&str] = &["ALTER TABLE scope ADD COLUMN metadata TEXT"];
+
+pub(super) const V12: &[&str] = &[
+    "CREATE TABLE mention_roles(guild_id TEXT PRIMARY KEY,roles TEXT NOT NULL)",
+    "CREATE TABLE excluded_author(user_id TEXT PRIMARY KEY)",
+    "CREATE TABLE dismissed_mention(message_id TEXT PRIMARY KEY)",
+];

@@ -119,11 +119,10 @@ impl State {
                 .is_some_and(|c| self.is_muted(channel_id, c, now));
             return message["type"] != RECIPIENT_REMOVE && (mentions_me || !muted);
         };
-        let settings = self.settings.get(guild_id);
-        let everyone =
-            message["mention_everyone"] == true && !settings.is_some_and(|s| s.suppress_everyone);
+        let (suppress_everyone, suppress_roles) = self.suppression(channel_id, guild_id);
+        let everyone = message["mention_everyone"] == true && !suppress_everyone;
         let my_roles = self.my_roles.get(guild_id);
-        let role = !settings.is_some_and(|s| s.suppress_roles)
+        let role = !suppress_roles
             && message["mention_roles"].items().any(|r| {
                 my_roles.is_some_and(|mine| mine.contains(r.as_str().unwrap_or_default()))
             });

@@ -111,6 +111,19 @@ impl State {
         self.guilds.get(guild).and_then(|g| g.default_notifications)
     }
 
+    pub(super) fn suppression(&self, id: &str, guild: &str) -> (bool, bool) {
+        let Some(s) = self.settings.get(guild) else {
+            return (false, false);
+        };
+        let channel = s.overrides.get(id);
+        let flag =
+            |key: &str, default: bool| channel.and_then(|v| v[key].as_bool()).unwrap_or(default);
+        (
+            flag("suppress_everyone", s.suppress_everyone),
+            flag("suppress_roles", s.suppress_roles),
+        )
+    }
+
     pub(super) fn unread_policy(&self, id: &str, c: &ChannelInfo) -> (bool, bool) {
         let setting = self.settings.get(c.guild_id.as_deref().unwrap_or(""));
         let flags = setting.and_then(|s| s.raw["flags"].as_u64()).unwrap_or(0);

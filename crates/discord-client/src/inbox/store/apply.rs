@@ -43,6 +43,8 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
         }
         Op::Baseline { .. } => {
             db.query("DELETE FROM read_state", &[])?;
+            db.query("DELETE FROM mention_roles", &[])?;
+            db.query("DELETE FROM excluded_author", &[])?;
             return increment(db, "session");
         }
         Op::Scope(scope) => upsert_scope(db, session, revision, scope)?,
@@ -54,17 +56,39 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
         }
+        Op::MentionRoles { guild_id, roles } => {
+            db.query(
+                "INSERT OR REPLACE INTO mention_roles(guild_id,roles) VALUES(?1,?2)",
+                &[key(*guild_id), serde_json::to_string(roles)?.into()],
+            )?;
+        }
+        Op::FilterAuthor { user_id, excluded } => {
+            let sql = if *excluded {
+                "INSERT OR IGNORE INTO excluded_author VALUES(?1)"
+            } else {
+                "DELETE FROM excluded_author WHERE user_id=?1"
+            };
+            db.query(sql, &[key(*user_id)])?;
+        }
         Op::Feature(state) => {
             db.query("INSERT OR REPLACE INTO feature_read_state(resource_id,kind,session,body) VALUES(?1,?2,?3,?4)",
                 &[key(state.resource_id.parse()?),i64::from(state.read_state_type).into(),session.into(),serde_json::to_string(state)?.into()])?;
         }
         Op::MentionGone { message_id } => {
             db.query(
+                "INSERT OR IGNORE INTO dismissed_mention VALUES(?1)",
+                &[key(*message_id)],
+            )?;
+            db.query(
                 "DELETE FROM mention WHERE message_id=?1",
                 &[key(*message_id)],
             )?;
         }
         Op::GuildGone { guild_id } => {
+            db.query(
+                "DELETE FROM mention_roles WHERE guild_id=?1",
+                &[key(*guild_id)],
+            )?;
             db.query(
                 "DELETE FROM feature_read_state WHERE resource_id=?1 AND kind IN (1,3,4)",
                 &[key(*guild_id)],

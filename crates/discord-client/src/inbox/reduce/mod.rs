@@ -52,6 +52,14 @@ pub enum Op {
         guild_id: u64,
     },
     Feature(crate::inbox::model::FeatureReadState),
+    MentionRoles {
+        guild_id: u64,
+        roles: Vec<String>,
+    },
+    FilterAuthor {
+        user_id: u64,
+        excluded: bool,
+    },
     MentionGone {
         message_id: u64,
     },
@@ -284,6 +292,56 @@ impl State {
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "READY_SUPPLEMENTAL"
         ) {
             ops.extend(self.refresh_requests());
+        }
+        if event == "READY" || event == "READY_SUPPLEMENTAL" {
+            for (id, roles) in &self.my_roles {
+                if let Ok(guild_id) = id.parse() {
+                    ops.push(Op::MentionRoles {
+                        guild_id,
+                        roles: roles.iter().cloned().collect(),
+                    });
+                }
+            }
+        } else if matches!(
+            event,
+            "GUILD_MEMBER_UPDATE"
+                | "GUILD_CREATE"
+                | "GUILD_ROLE_DELETE"
+                | "PASSIVE_UPDATE_V1"
+                | "PASSIVE_UPDATE_V2"
+        ) {
+            let guild = if event == "GUILD_CREATE" {
+                &data["id"]
+            } else {
+                &data["guild_id"]
+            };
+            if let Some(id) = guild.as_str()
+                && let Some(roles) = self.my_roles.get(id)
+            {
+                ops.push(Op::MentionRoles {
+                    guild_id: guild.snowflake(),
+                    roles: roles.iter().cloned().collect(),
+                });
+            }
+        }
+        if event == "READY" {
+            for id in self.blocked.union(&self.ignored) {
+                if let Ok(user_id) = id.parse() {
+                    ops.push(Op::FilterAuthor {
+                        user_id,
+                        excluded: true,
+                    });
+                }
+            }
+        } else if matches!(
+            event,
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" | "RELATIONSHIP_REMOVE"
+        ) && let Some(id) = data["id"].as_str()
+        {
+            ops.push(Op::FilterAuthor {
+                user_id: data["id"].snowflake(),
+                excluded: self.blocked.contains(id) || self.ignored.contains(id),
+            });
         }
         for op in &ops {
             if let Op::Scope(scope) = op

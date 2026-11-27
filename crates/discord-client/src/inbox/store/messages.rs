@@ -177,10 +177,7 @@ pub(super) fn merge_page(
             revision,
         )?;
         if mentions {
-            db.query(
-                        "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
-                        &[key(channel_id), key(message_id), Arg::Int(revision)],
-                    )?;
+            add_preloaded_mention(db, channel_id, message_id, body, revision)?;
         }
     }
     if let Some(interval) = interval {
@@ -198,6 +195,39 @@ pub(super) fn merge_page(
         }
     }
     Ok(true)
+}
+
+/// Discord's mentions endpoint has already matched the account. Reapply
+/// current local suppression, role membership and read state before indexing.
+fn add_preloaded_mention(
+    db: &mut dyn Db,
+    channel: u64,
+    id: u64,
+    body: &Value,
+    revision: i64,
+) -> Result<()> {
+    const INSERT:&str="INSERT OR IGNORE INTO mention(channel_id,message_id,revision)
+        SELECT s.channel_id,?2,?3 FROM scope s LEFT JOIN read_state r USING(channel_id)
+        LEFT JOIN mention_roles mr ON mr.guild_id=s.guild_id
+        WHERE s.channel_id=?1 AND s.inbox_visible AND (r.last_acked_id IS NULL OR r.last_acked_id<?2)
+          AND NOT EXISTS(SELECT 1 FROM dismissed_mention WHERE message_id=?2)
+          AND NOT EXISTS(SELECT 1 FROM excluded_author WHERE user_id=?4)
+          AND (EXISTS(SELECT 1 FROM json_each(?5,'$.mentions') u JOIN owner o ON u.value->>'id'=ltrim(o.account_id,'0'))
+            OR (coalesce(?5->>'mention_everyone',0)=0 AND coalesce(json_array_length(?5,'$.mention_roles'),0)=0)
+            OR (?5->>'mention_everyone' AND NOT coalesce(s.metadata->>'suppress_everyone',0))
+            OR (NOT coalesce(s.metadata->>'suppress_roles',0) AND EXISTS
+                (SELECT 1 FROM json_each(?5,'$.mention_roles') roles JOIN json_each(mr.roles) own ON own.value=roles.value)))";
+    db.query(
+        INSERT,
+        &[
+            key(channel),
+            key(id),
+            revision.into(),
+            key(id_of(&body["author"]["id"])),
+            body.to_string().into(),
+        ],
+    )?;
+    Ok(())
 }
 
 pub(super) fn bodies(rows: &[Row]) -> Vec<Value> {

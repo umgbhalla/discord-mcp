@@ -440,3 +440,43 @@ fn populated_v1_migrates_after_an_interrupted_upgrade() {
         })
         .unwrap();
 }
+
+#[test]
+fn recent_mentions_respect_read_marker_suppression_and_dismissal() {
+    let store = memory();
+    let session = baseline(&store);
+    store
+        .tx(|db| {
+            db.query(
+                "UPDATE scope SET metadata=?1",
+                &[json!({"suppress_everyone":true}).to_string().into()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    store
+        .apply(
+            session,
+            &[
+                Op::MentionGone { message_id: 603 },
+                Op::MentionRoles {
+                    guild_id: 10,
+                    roles: vec!["8".into()],
+                },
+            ],
+        )
+        .unwrap();
+    let page = [
+        json!({"id":"600","mention_everyone":true}),
+        json!({"id":"601","mention_roles":["8"]}),
+        json!({"id":"602","mention_everyone":true,"mentions":[{"id":"1"}]}),
+        json!({"id":"603","mentions":[{"id":"1"}]}),
+    ];
+    store
+        .merge_page(100, fence_now(&store, session), &page, None, true)
+        .unwrap();
+    assert_eq!(
+        store.mentions(session, 10).unwrap(),
+        [(100, 602), (100, 601)]
+    );
+}

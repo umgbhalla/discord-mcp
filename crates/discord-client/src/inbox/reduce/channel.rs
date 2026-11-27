@@ -71,6 +71,15 @@ impl State {
         {
             metadata["guild_nsfw_level"] = level.into();
         }
+        if let Some(guild) = channel.guild_id.as_deref() {
+            let (everyone, roles) = self.suppression(id, guild);
+            if everyone {
+                metadata["suppress_everyone"] = true.into();
+            }
+            if roles {
+                metadata["suppress_roles"] = true.into();
+            }
+        }
         Some(ScopeRecord {
             metadata,
             channel_id: id.parse().ok()?,
