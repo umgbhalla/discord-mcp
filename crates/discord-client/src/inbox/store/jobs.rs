@@ -19,3 +19,94 @@ impl<B: Backend> Store<B> {
         })
     }
 }
+
+/// Channel zero requests the account's recent mentions. Positive channels
+/// request a single newest history page. A lease binds work to one wake.
+pub(crate) struct Job {
+    pub channel: u64,
+    pub session: i64,
+    pub token: String,
+    pub start_revision: i64,
+}
+
+pub(super) fn seed(db: &mut dyn super::Db, session: i64) -> Result<()> {
+    db.query("DELETE FROM preload_job", &[])?;
+    db.query(
+        "INSERT INTO preload_job(channel_id,session,priority) VALUES(?1,?2,0)",
+        &[super::key(0), session.into()],
+    )?;
+    db.query("INSERT INTO preload_job(channel_id,session,priority)
+        SELECT s.channel_id, s.session, row_number() OVER (ORDER BY (s.guild_id IS NULL OR r.mention_count>0) DESC,s.last_message_id DESC,s.channel_id)
+        FROM scope s JOIN read_state r USING(channel_id)
+        WHERE s.session=?1 AND s.visible AND s.history AND s.inbox_visible AND r.last_acked_id!='' AND s.last_message_id>r.last_acked_id
+          AND NOT EXISTS(SELECT 1 FROM coverage c WHERE c.channel_id=s.channel_id AND c.hi>=s.last_message_id AND c.lo<s.last_message_id)
+        ORDER BY 3 LIMIT 8", &[session.into()])?;
+    Ok(())
+}
+
+impl<B: Backend> Store<B> {
+    pub fn next_job_due(&self, session: i64) -> Result<Option<i64>> {
+        self.tx(|db| {
+            let rows = db.query(
+                "SELECT min(max(due,lease_until)) FROM preload_job WHERE session=?1",
+                &[session.into()],
+            )?;
+            let deadline = super::checkpoint::meta(db, "preload_after")?;
+            Ok(rows
+                .first()
+                .and_then(|r| r[0].opt_int())
+                .map(|at| at.max(deadline)))
+        })
+    }
+
+    pub(crate) fn claim_job(&self, session: i64, now: i64, token: &str) -> Result<Option<Job>> {
+        self.tx(|db| {
+            if now < super::checkpoint::meta(db,"preload_after")? { return Ok(None); }
+            let rows=db.query("UPDATE preload_job SET lease=?3,lease_until=?4 WHERE channel_id=(
+                SELECT channel_id FROM preload_job WHERE session=?1 AND due<=?2 AND lease_until<=?2 ORDER BY priority LIMIT 1
+            ) RETURNING channel_id",&[session.into(),now.into(),token.into(),now.saturating_add(60_000).into()])?;
+            let Some(row) = rows.first() else { return Ok(None); };
+            Ok(Some(Job {
+                channel:row[0].id(),
+                session,
+                token:token.to_owned(),
+                start_revision:super::checkpoint::meta(db,"revision")?,
+            }))
+        })
+    }
+
+    /// Complete the lease and all of its writes in the same transaction.
+    pub(crate) fn finish_job(
+        &self,
+        job: &Job,
+        pages: &[serde_json::Value],
+        interval: Option<crate::inbox::coverage::Interval>,
+        cooldown: Option<i64>,
+    ) -> Result<()> {
+        self.tx(|db| {
+            if db.query("DELETE FROM preload_job WHERE channel_id=?1 AND session=?2 AND lease=?3 RETURNING channel_id",
+                &[super::key(job.channel), job.session.into(), job.token.as_str().into()])?.is_empty() {return Ok(());}
+            if let Some(deadline)=cooldown {
+                let current=super::checkpoint::meta(db,"preload_after")?;
+                super::checkpoint::set_meta(db,"preload_after",deadline.max(current))?;
+            }
+            let mut channels=std::collections::BTreeMap::<u64,Vec<serde_json::Value>>::new();
+            for body in pages {
+                let id=super::messages::id_of(&body["channel_id"]);
+                if id!=0 && (job.channel==0 || id==job.channel) { channels.entry(id).or_default().push(body.clone()); }
+            }
+            if job.channel!=0 && interval.is_some() { channels.entry(job.channel).or_default(); }
+            for (id,bodies) in channels {
+                // Require unchanged access across the HTTP request, including a loss
+                // followed by a re-grant. Unrelated activity may advance scope.revision.
+                let row=db.query("SELECT acl_generation FROM scope WHERE channel_id=?1 AND session=?2 AND visible AND history AND acl_revision<=?3",
+                    &[super::key(id),job.session.into(),job.start_revision.into()])?;
+                if let Some(r)=row.first() {
+                    let fence=super::Fence{ session:job.session,acl_generation:r[0].int(),start_revision:job.start_revision };
+                    super::messages::merge_page(db,id,fence,&bodies,interval,job.channel==0)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}

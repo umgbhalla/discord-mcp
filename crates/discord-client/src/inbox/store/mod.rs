@@ -121,6 +121,7 @@ impl<B: Backend> Store<B> {
                 let _ = n;
                 session = apply_op(db, session, revision, op)?;
             }
+            if baseline { jobs::seed(db,session)?; }
             if let Some(seq) = seq {
                 db.query("INSERT OR REPLACE INTO sync_checkpoint(singleton,session,sequence,gateway) VALUES(1,?1,?2,?3)",
                     &[session.into(), key(seq), gateway.map(serde_json::to_string).transpose()?.into()])?;

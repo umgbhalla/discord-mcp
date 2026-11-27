@@ -84,3 +84,6 @@ pub(super) const V2: &[&str] = &[
 
 pub(super) const V3: &[&str] =
     &["ALTER TABLE scope ADD COLUMN inbox_visible INTEGER NOT NULL DEFAULT 1"];
+
+pub(super) const V4: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN acl_revision INTEGER NOT NULL DEFAULT 0"];

@@ -127,42 +127,61 @@ impl<B: Backend> Store<B> {
         interval: Option<Interval>,
         mentions: bool,
     ) -> Result<bool> {
-        self.tx(|db| {
-            let current = db.query(
+        self.tx(|db| merge_page(db, channel_id, fence, pages, interval, mentions))
+    }
+}
+
+pub(super) fn merge_page(
+    db: &mut dyn Db,
+    channel_id: u64,
+    fence: Fence,
+    pages: &[Value],
+    interval: Option<Interval>,
+    mentions: bool,
+) -> Result<bool> {
+    let current = db.query(
                 "SELECT session, acl_generation, visible AND history FROM scope WHERE channel_id = ?1 AND session=(SELECT value FROM meta WHERE key='session')",
                 &[key(channel_id)],
             )?;
-            let matches = current.first().is_some_and(|r| {
-                r[0].int() == fence.session && r[1].int() == fence.acl_generation && r[2].bool()
-            });
-            if !matches {
-                return Ok(false);
-            }
-            let revision = bump(db)?;
-            for body in pages {
-                let message_id = id_of(&body["id"]);
-                upsert_fetched(db, channel_id, message_id, body, fence.start_revision, revision)?;
-                if mentions {
-                    db.query(
+    let matches = current.first().is_some_and(|r| {
+        r[0].int() == fence.session && r[1].int() == fence.acl_generation && r[2].bool()
+    });
+    if !matches {
+        return Ok(false);
+    }
+    let revision = bump(db)?;
+    for body in pages {
+        let message_id = id_of(&body["id"]);
+        upsert_fetched(
+            db,
+            channel_id,
+            message_id,
+            body,
+            fence.start_revision,
+            revision,
+        )?;
+        if mentions {
+            db.query(
                         "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
                         &[key(channel_id), key(message_id), Arg::Int(revision)],
                     )?;
-                }
-            }
-            if let Some(interval) = interval {
-                let mut all = coverage_of(db, channel_id)?;
-                coverage::merge(&mut all, interval);
-                db.query("DELETE FROM coverage WHERE channel_id = ?1", &[key(channel_id)])?;
-                for i in all {
-                    db.query(
-                        "INSERT INTO coverage (channel_id, lo, hi, terminal) VALUES (?1, ?2, ?3, ?4)",
-                        &[key(channel_id), key(i.lo), key(i.hi), i.terminal.into()],
-                    )?;
-                }
-            }
-            Ok(true)
-        })
+        }
     }
+    if let Some(interval) = interval {
+        let mut all = coverage_of(db, channel_id)?;
+        coverage::merge(&mut all, interval);
+        db.query(
+            "DELETE FROM coverage WHERE channel_id = ?1",
+            &[key(channel_id)],
+        )?;
+        for i in all {
+            db.query(
+                "INSERT INTO coverage (channel_id, lo, hi, terminal) VALUES (?1, ?2, ?3, ?4)",
+                &[key(channel_id), key(i.lo), key(i.hi), i.terminal.into()],
+            )?;
+        }
+    }
+    Ok(true)
 }
 
 pub(super) fn bodies(rows: &[Row]) -> Vec<Value> {

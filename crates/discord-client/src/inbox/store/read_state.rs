@@ -220,14 +220,14 @@ pub(super) fn upsert_scope(
     }
     db.query(
         "INSERT INTO scope (channel_id, guild_id, guild_name, parent_id, kind, name, last_message_id,
-           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15)
+           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible,acl_revision)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13)
          ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id,
            guild_name = excluded.guild_name, parent_id = excluded.parent_id, kind = excluded.kind,
            name = excluded.name, last_message_id = max(scope.last_message_id, excluded.last_message_id),
            visible = excluded.visible, history = excluded.history, can_send = excluded.can_send,
            inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
-           acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
+           acl_revision=CASE WHEN ?14 OR scope.session!=excluded.session THEN excluded.revision ELSE scope.acl_revision END, acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
         &[
             key(channel_id),
             opt_key(scope.guild_id),

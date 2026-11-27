@@ -18,7 +18,7 @@ pub use search::{search, search_hits};
 
 use crate::inbox::model::{DomainError, ErrorCode, Freshness, Page};
 use crate::inbox::sql::Backend;
-use crate::inbox::store::{Fence, Store};
+use crate::inbox::store::Store;
 use crate::inbox::tracker::View;
 use crate::snowflake;
 use anyhow::Result;
@@ -79,24 +79,6 @@ fn still_readable<H: Host>(host: &H, channel_id: u64) -> Result<bool> {
     Ok(store
         .scope(channel_id)?
         .is_some_and(|s| view.verified(&s) && s.grants.view && s.grants.history))
-}
-
-fn fence_for<B: Backend>(
-    store: &Store<B>, // N81
-    view: &View<B>,
-    channel_id: u64,
-) -> Result<Option<Fence>> {
-    let Some(scope) = store.scope(channel_id)? else {
-        return Ok(None);
-    };
-    if !(view.verified(&scope) && scope.grants.view && scope.grants.history) {
-        return Ok(None);
-    }
-    Ok(Some(Fence {
-        session: view.session,
-        acl_generation: scope.acl_generation,
-        start_revision: store.revision()?,
-    }))
 }
 
 fn save_cursor<H: Host>(

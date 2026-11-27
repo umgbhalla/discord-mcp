@@ -323,3 +323,25 @@ fn checkpoint_commits_even_empty_dispatches_and_rolls_back_on_failure() {
     commit(6, &[]).unwrap();
     assert_eq!(rev, store.revision().unwrap());
 }
+
+#[test]
+fn expired_job_and_duplicate_completion_apply_once() {
+    let store = memory();
+    let session = baseline(&store);
+    let crash = store.claim_job(session, 10, "first").unwrap().unwrap();
+    assert!(
+        store
+            .claim_job(session, 11, "concurrent")
+            .unwrap()
+            .is_none()
+    );
+    let retry = store.claim_job(session, 70_000, "second").unwrap().unwrap();
+    let page = [json!({"id":"600","channel_id":"100","content":"mention"})];
+    store.finish_job(&crash, &page, None, None).unwrap();
+    assert!(store.message(100, 600).unwrap().is_none());
+    store.finish_job(&retry, &page, None, None).unwrap();
+    let rev = store.revision().unwrap();
+    store.finish_job(&retry, &page, None, None).unwrap();
+    assert_eq!(rev, store.revision().unwrap());
+    assert!(store.next_job_due(session).unwrap().is_none());
+}

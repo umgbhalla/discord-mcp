@@ -38,7 +38,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             purge(db, *channel_id)?;
             db.query(
                 "UPDATE scope SET visible = 0, history = 0, can_send = 0, session = ?2,
-                   acl_generation = acl_generation + 1, revision = ?3 WHERE channel_id = ?1",
+                   acl_generation = acl_generation + 1, acl_revision=?3, revision = ?3 WHERE channel_id = ?1",
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
         }
@@ -59,7 +59,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
         }
         Op::ScopeUncertain { guild_id } => {
             db.query(
-                "UPDATE scope SET session = 0, acl_generation=acl_generation+1, revision = ?2 WHERE guild_id = ?1",
+                "UPDATE scope SET session = 0, acl_generation=acl_generation+1, acl_revision=?2, revision = ?2 WHERE guild_id = ?1",
                 &[key(*guild_id), rev],
             )?;
         }
