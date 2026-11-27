@@ -1,0 +1,39 @@
+import { startSharedDiscord } from "./fixture";
+import { ms, runFixture } from "./harness";
+import coldStart from "./cold-start";
+import restart from "./restart";
+import rollback from "./rollback";
+import eviction from "./eviction";
+import protocol from "./protocol";
+import revokedAccess from "./revoked-access";
+
+const journeys = [
+  ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
+  ["eviction", eviction], ["protocol", protocol], ["revoked-access", revokedAccess],
+] as const;
+const names = process.argv.slice(2);
+if (names.some((name) => !journeys.some(([id]) => id === name))) {
+  throw new Error(`unknown journey; choose from ${journeys.map(([name]) => name).join(", ")}`);
+}
+const selected = journeys.filter(([name]) => names.length === 0 || names.includes(name));
+const suiteStart = performance.now();
+const fixture = await startSharedDiscord();
+let passed = 0;
+try {
+  for (const [name, run] of selected) {
+    const start = performance.now();
+    try {
+      const detail = await runFixture(fixture.url, run);
+      passed += 1;
+      console.log(`PASS ${name} (${ms(start)} ms) ${detail}`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.log(`FAIL ${name} (${ms(start)} ms) ${detail.replace(/\s+/g, " ").trim()}`);
+    }
+  }
+} finally {
+  await fixture.stop(true);
+}
+console.log(`Suite time ${ms(suiteStart)} ms`);
+console.log(`JOURNEYS ${passed}/${selected.length} PASS`);
+process.exitCode = passed === selected.length ? 0 : 1;

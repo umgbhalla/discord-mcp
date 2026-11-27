@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+import type { Server, ServerWebSocket } from "bun";
+
+export const channel = "100";
+export const dm = "200";
+export const privateText = "journey-private-501";
+export const historyPath = `/api/v9/channels/${channel}/messages`;
+const session = "journey-session";
+const permissions = String((1 << 10) | (1 << 11) | (1 << 16));
+
+export const accountToken = "fixture-token";
+export const mcpToken = "test-mcp-token";
+const message = (id: number, content: string) => ({
+  id: String(id), channel_id: channel, guild_id: "10", content,
+  author: { id: "2", username: "bob" }, timestamp: "2026-11-27T00:00:00Z",
+});
+
+interface GatewayPacket {
+  op: number;
+  d?: { token?: string; session_id?: string; seq?: number };
+}
+
+// The shared fixture binds a fixed port. Give it its own loopback port so
+// another lane's emulation can run at the same time.
+export async function startSharedDiscord() {
+  const serve = Bun.serve;
+  let fixture: Server<unknown> | undefined;
+  Bun.serve = ((options: Bun.Serve.Options<unknown>) => {
+    fixture = serve({ ...options, unix: undefined, hostname: "127.0.0.1", port: 0 });
+    return fixture;
+  }) as typeof Bun.serve;
+  try {
+    await import(new URL("../discord.ts", import.meta.url).href);
+    assert.ok(fixture, "shared Discord fixture did not start");
+    return fixture;
+  } finally {
+    Bun.serve = serve;
+  }
+}
+
+export function startDiscordProxy(upstream: URL) {
+  const calls: { method: string; path: string }[] = [];
+  const packets: GatewayPacket[] = [];
+  const sockets = new Set<ServerWebSocket<undefined>>();
+  let ready = true;
+  let releaseReady = () => {};
+  let readyGate = Promise.resolve();
+  let heldPath: string | undefined;
+  let releaseRest = () => {};
+  let restGate = Promise.resolve();
+  let searchIndexing = false;
+  let revoked = false;
+
+  const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
+  const dispatch = (ws: ServerWebSocket<undefined>, s: number, t: string, d: object) =>
+    send(ws, { op: 0, s, t, d });
+  const server = Bun.serve<undefined>({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req, server) {
+      const url = new URL(req.url);
+      calls.push({ method: req.method, path: url.pathname });
+      if (url.pathname === "/gateway" && server.upgrade(req, { data: undefined })) return;
+      if (req.method !== "GET" || /\/ack(?:\/|$)/.test(url.pathname)) {
+        return new Response("fixture permits passive reads only", { status: 405 });
+      }
+      if (url.pathname === heldPath) await restGate;
+      if (revoked && url.pathname === historyPath) {
+        return Response.json({ message: "Missing Access", code: 50001 }, { status: 403 });
+      }
+      if (searchIndexing && url.pathname === "/api/v9/guilds/10/messages/search") {
+        return Response.json({ code: 110000, retry_after: 2 }, { status: 202 });
+      }
+      return fetch(new URL(url.pathname + url.search, upstream), {
+        headers: req.headers,
+        redirect: "manual",
+      });
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+        send(ws, { op: 10, d: { heartbeat_interval: 45_000 } });
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+      async message(ws, raw) {
+        const packet: GatewayPacket = JSON.parse(String(raw));
+        packets.push(packet);
+        // Heartbeat ACK is Gateway housekeeping, not a message read receipt.
+        if (packet.op === 1) send(ws, { op: 11, d: null });
+        if (packet.op === 2 && packet.d?.token === accountToken) {
+          if (!ready) await readyGate;
+          dispatch(ws, 1, "READY", {
+            session_id: session,
+            resume_gateway_url: `ws://127.0.0.1:${server.port}/gateway`,
+            user: { id: "1", username: "me" },
+            users: [{ id: "2", username: "bob" }],
+            guilds: [{
+              id: "10", properties: { name: "G", owner_id: "9" },
+              roles: [{ id: "10", permissions }],
+              channels: [{ id: channel, name: "general", type: 0, last_message_id: "500" }],
+            }],
+            private_channels: [{ id: dm, type: 1, recipient_ids: ["2"], last_message_id: "700" }],
+            read_state: { entries: [
+              { id: channel, last_message_id: "400", mention_count: 1 },
+              { id: dm, last_message_id: "650", mention_count: 0 },
+            ] },
+          });
+          dispatch(ws, 2, "MESSAGE_CREATE", message(501, privateText));
+        }
+        if (packet.op === 6) {
+          if (packet.d?.token !== accountToken || packet.d.session_id !== session || packet.d.seq !== 2) {
+            send(ws, { op: 9, d: false });
+            return;
+          }
+          dispatch(ws, 3, "MESSAGE_CREATE", message(501, privateText));
+          dispatch(ws, 4, "MESSAGE_CREATE", message(502, "journey-after-resume"));
+          dispatch(ws, 5, "RESUMED", {});
+        }
+      },
+    },
+  });
+
+  return {
+    calls,
+    packets,
+    port: server.port,
+    holdReady() {
+      ready = false;
+      readyGate = new Promise((resolve) => { releaseReady = resolve; });
+    },
+    releaseReady() {
+      ready = true;
+      releaseReady();
+    },
+    holdRest(path: string) {
+      heldPath = path;
+      restGate = new Promise((resolve) => { releaseRest = resolve; });
+    },
+    releaseRest() {
+      heldPath = undefined;
+      releaseRest();
+    },
+    useCachedSearch() {
+      searchIndexing = true;
+    },
+    revoke() {
+      assert.equal(sockets.size, 1, "revocation requires the active Gateway");
+      revoked = true;
+      for (const ws of sockets) {
+        dispatch(ws, 3, "CHANNEL_UPDATE", {
+          id: channel, guild_id: "10", type: 0, name: "general", last_message_id: "501",
+          permission_overwrites: [{ id: "10", type: 0, allow: "0", deny: permissions }],
+        });
+      }
+    },
+    assertPassive() {
+      assert.ok(calls.every(({ method, path }) => method === "GET" && !/\/ack(?:\/|$)/.test(path)),
+        "Worker attempted a Discord write or message acknowledgement");
+    },
+    stop() {
+      releaseReady();
+      releaseRest();
+      return server.stop(true);
+    },
+  };
+}
