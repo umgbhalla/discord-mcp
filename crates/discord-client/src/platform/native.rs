@@ -13,28 +13,10 @@ use wreq::ws::{
 };
 
 use super::{
-    Clock, Credential, CredentialSource, Frame, GatewayConnector, GatewaySocket, Http, Method, Raw,
-    Request, Scheduler, token_digest,
+    Clock, Credential, CredentialSource, Frame, GatewayConnector, GatewaySocket, Scheduler,
+    token_digest,
 };
-use crate::{Discord, Query, credentials::Credentials, transport::Transport};
-
-impl Http for Discord {
-    async fn send(&self, request: Request) -> Result<Raw> {
-        let method = match request.method {
-            Method::Get => wreq::Method::GET,
-            Method::Post => wreq::Method::POST,
-            Method::Put => wreq::Method::PUT,
-            Method::Patch => wreq::Method::PATCH,
-            Method::Delete => wreq::Method::DELETE,
-        };
-        let query = request
-            .query
-            .into_iter()
-            .fold(Query::new(), |q, (key, value)| q.set(key, value));
-        self.call_once(method, &request.path, &query, request.body.as_ref())
-            .await
-    }
-}
+use crate::{Discord, credentials::Credentials, transport::Transport};
 
 /// Opens Gateway sockets through the shared native transport.
 pub struct NativeGateway {

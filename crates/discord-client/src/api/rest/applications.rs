@@ -34,7 +34,7 @@ pub struct CommandIndex {
     pub extra: Map<String, Value>,
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn application_command_index(
         &self,
         scope: CommandIndexScope,

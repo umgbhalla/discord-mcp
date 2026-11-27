@@ -269,7 +269,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn search_threads(
         &self,
         channel_id: u64,

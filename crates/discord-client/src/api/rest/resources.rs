@@ -152,7 +152,7 @@ pub struct VoiceRegion {
     pub extra: Map<String, Value>,
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn invite(&self, code: &str, params: &InviteQuery) -> Result<Value> {
         validate_invite_code(code)?;
         let query = Query::new()

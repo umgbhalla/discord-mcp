@@ -528,7 +528,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn search_messages(
         &self,
         scope: SearchScope,

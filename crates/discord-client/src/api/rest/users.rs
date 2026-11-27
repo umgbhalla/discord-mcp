@@ -156,7 +156,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn current_user(&self) -> Result<ReadObject<User>> {
         Ok(ReadObject::new(
             self.get("/users/@me", &Query::new()).await?,

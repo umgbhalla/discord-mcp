@@ -175,7 +175,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn guild_page(&self, params: &GuildPage) -> Result<Vec<ReadObject<Guild>>> {
         objects(self.get("/users/@me/guilds", &params.query()?).await?)
     }

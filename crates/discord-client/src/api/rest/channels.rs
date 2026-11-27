@@ -55,7 +55,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn private_channels(&self) -> Result<Vec<ReadObject<Dm>>> {
         objects(self.get("/users/@me/channels", &Query::new()).await?)
     }

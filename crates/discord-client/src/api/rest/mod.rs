@@ -10,8 +10,9 @@ pub mod threads;
 pub mod users;
 
 use crate::{
-    Credentials, Discord, Gateway, Transport,
+    Discord,
     inbox::read::Raw,
+    platform::{self, Http, Request},
     transport::{AuthError, rejected_credential},
 };
 use anyhow::{Context, Result, ensure};
@@ -57,7 +58,7 @@ impl Query {
             .fold(self, |query, value| query.set(key, value))
     }
 
-    fn pairs(&self) -> &[(&'static str, String)] {
+    pub(crate) fn pairs(&self) -> &[(&'static str, String)] {
         &self.0
     }
 
@@ -181,20 +182,20 @@ fn ids(ids: &[u64]) -> Vec<String> {
     ids.iter().map(u64::to_string).collect()
 }
 
-/// Read-only interface to Discord's REST API.
-pub struct Rest<'a> {
-    credentials: &'a Credentials,
-    gateway: &'a Gateway,
-    transport: &'a Transport,
+/// Read-only interface to Discord's REST API over any host's [`Http`] port.
+pub struct Rest<'a, H> {
+    http: &'a H,
+}
+
+impl<'a, H: Http> Rest<'a, H> {
+    pub fn new(http: &'a H) -> Self {
+        Self { http }
+    }
 }
 
 impl Discord {
-    pub fn rest(&self) -> Rest<'_> {
-        Rest {
-            credentials: &self.credentials,
-            gateway: &self.gateway,
-            transport: &self.transport,
-        }
+    pub fn rest(&self) -> Rest<'_, Discord> {
+        Rest::new(self)
     }
 
     /// An authenticated API call. Marks the session as in use, which keeps
@@ -229,22 +230,6 @@ impl Discord {
         query: &Query,
         body: Option<&Value>,
     ) -> Result<Raw> {
-        self.rest().request(method, path, query, body).await
-    }
-
-    pub(crate) async fn get(&self, path: &str, query: &Query) -> Result<Value> {
-        self.rest().get(path, query).await
-    }
-}
-
-impl Rest<'_> {
-    async fn request(
-        &self,
-        method: Method,
-        path: &str,
-        query: &Query,
-        body: Option<&Value>,
-    ) -> Result<Raw> {
         let token = self.credentials.current().ok_or(AuthError::NotLoggedIn)?;
         self.gateway.set_online(true);
         let raw = self
@@ -258,8 +243,52 @@ impl Rest<'_> {
         Ok(raw)
     }
 
+    pub(crate) async fn get(&self, path: &str, query: &Query) -> Result<Value> {
+        self.rest().get(path, query).await
+    }
+}
+
+/// The native host's REST port: one unretried call with the saved credential.
+impl Http for Discord {
+    async fn send(&self, request: Request) -> Result<Raw> {
+        let method = match request.method {
+            platform::Method::Get => Method::GET,
+            platform::Method::Post => Method::POST,
+            platform::Method::Put => Method::PUT,
+            platform::Method::Patch => Method::PATCH,
+            platform::Method::Delete => Method::DELETE,
+        };
+        let query = request
+            .query
+            .into_iter()
+            .fold(Query::new(), |q, (key, value)| q.set(key, value));
+        self.call_once(method, &request.path, &query, request.body.as_ref())
+            .await
+    }
+}
+
+impl<H: Http> Rest<'_, H> {
+    async fn request(
+        &self,
+        method: platform::Method,
+        path: &str,
+        query: &Query,
+        body: Option<Value>,
+    ) -> Result<Raw> {
+        self.http
+            .send(Request {
+                method,
+                path: path.to_owned(),
+                query: query.pairs().to_vec(),
+                body,
+            })
+            .await
+    }
+
     async fn get(&self, path: &str, query: &Query) -> Result<Value> {
-        let raw = self.request(Method::GET, path, query, None).await?;
+        let raw = self
+            .request(platform::Method::Get, path, query, None)
+            .await?;
         read_response(path, raw)
     }
 
@@ -267,7 +296,7 @@ impl Rest<'_> {
     async fn post_read(&self, path: &str, body: impl Serialize) -> Result<Value> {
         let body = serde_json::to_value(body)?;
         let raw = self
-            .request(Method::POST, path, &Query::new(), Some(&body))
+            .request(platform::Method::Post, path, &Query::new(), Some(body))
             .await?;
         read_response(path, raw)
     }

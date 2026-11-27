@@ -312,7 +312,7 @@ impl Discord {
     }
 }
 
-impl Rest<'_> {
+impl<H: crate::platform::Http> Rest<'_, H> {
     /// A history page in Discord's wire order.
     pub async fn message_page(
         &self,
