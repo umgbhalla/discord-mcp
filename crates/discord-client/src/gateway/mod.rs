@@ -31,7 +31,8 @@ pub use self::live::{FoundUser, Unread};
 use crate::{
     credentials::Credentials,
     gateway_protocol::{
-        CloseAction, GatewaySession, Heartbeats, Sequence, close_action, reconnect_delay,
+        ConnectionEnd as End, GatewaySession, GatewaySupervisor, Heartbeats, Recovery, Sequence,
+        reconnect_delay,
     },
     inbox::Inbox,
     transport::{GatewayRateLimit, Transport},
@@ -40,7 +41,6 @@ use crate::{
 /// Capability flags the web client identifies with (as yapfast and
 /// mautrix-discord use them).
 const CAPABILITIES: u64 = 1_734_653;
-const MAX_BACKOFF: Duration = Duration::from_secs(60);
 const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
 mod op {
@@ -60,21 +60,6 @@ struct Wants {
     token: watch::Receiver<Option<String>>,
     online: watch::Receiver<(bool, u64)>,
     commands: mpsc::Receiver<Value>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum End {
-    /// Connect again after a backoff, resuming if the session allows.
-    Reconnect,
-    /// Discord asked to reconnect: do it right away.
-    ReconnectNow,
-    /// Retrying soon won't help: wait the longest backoff.
-    Throttled,
-    /// The token changed or the user went offline: close without backoff.
-    Stopped,
-    /// A close frame, including one received before HELLO.
-    Closed(u16),
-    Halt(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -187,9 +172,8 @@ impl Gateway {
         credentials: Arc<Credentials>,
         mut wants: Wants,
     ) {
-        let mut session = GatewaySession::default();
+        let mut supervisor = GatewaySupervisor::default();
         let mut previous = None;
-        let mut failures = 0u32;
         let mut blocked = false;
         let mut writer = None;
         loop {
@@ -198,9 +182,8 @@ impl Gateway {
             let (generation, token) = credentials.snapshot();
             if previous != Some((generation, epoch)) {
                 previous = Some((generation, epoch));
-                session = GatewaySession::default();
+                supervisor = GatewaySupervisor::default();
                 writer = None;
-                failures = 0;
                 blocked = false;
                 self.live.reset();
                 if token.is_none() {
@@ -221,7 +204,7 @@ impl Gateway {
                 &credentials,
                 (&self.live, &self.inbox),
                 &token,
-                &mut session,
+                supervisor.session(),
                 &mut writer,
                 &mut wants,
                 (generation, epoch),
@@ -235,8 +218,7 @@ impl Gateway {
                 Err(e) if e.is::<ReconnectRequested>() => End::ReconnectNow,
                 Err(e) if e.is::<Malformed>() => {
                     tracing::warn!(target: "discord_mcp::gateway", "discarding malformed Gateway stream: {e:#}");
-                    session = GatewaySession::default();
-                    End::Reconnect
+                    End::Malformed
                 }
                 Err(e) if e.is::<GatewayRateLimit>() => End::Halt(e.to_string()),
                 Err(e) => {
@@ -244,42 +226,21 @@ impl Gateway {
                     End::Reconnect
                 }
             };
-            let end = match end {
-                End::Closed(code) => match close_action(code) {
-                    CloseAction::Resume => End::Reconnect,
-                    CloseAction::Throttle => End::Throttled,
-                    CloseAction::Identify => {
-                        session = GatewaySession::default();
-                        End::Reconnect
-                    }
-                    CloseAction::RejectCredential => {
-                        credentials.reject_generation(generation);
-                        continue;
-                    }
-                    CloseAction::Stop => {
-                        End::Halt(format!("Discord closed the Gateway with code {code}"))
-                    }
-                },
-                other => other,
-            };
-            if started.elapsed() >= MAX_BACKOFF {
-                failures = 0;
-            }
-            let delay = match end {
-                End::Halt(reason) => {
+            let delay = match supervisor.disconnected(end, started.elapsed(), jitter()) {
+                Recovery::RetryAfter(delay) => delay,
+                Recovery::Stopped => continue,
+                Recovery::RejectCredential => {
+                    credentials.reject_generation(generation);
+                    continue;
+                }
+                Recovery::Halt(reason) => {
                     tracing::warn!(target: "discord_mcp::gateway", "{reason}");
                     self.live.fail(reason);
                     writer = None;
                     blocked = true;
                     continue;
                 }
-                End::Stopped => continue,
-                End::ReconnectNow if failures == 0 => Duration::ZERO,
-                End::Reconnect | End::ReconnectNow => reconnect_delay(failures, jitter()),
-                End::Throttled => MAX_BACKOFF,
-                End::Closed(_) => unreachable!(),
             };
-            failures = failures.saturating_add(1);
             tokio::select! {
                 () = tokio::time::sleep(delay) => (),
                 _ = wants.token.changed() => (),
@@ -499,11 +460,11 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             self.inbox.disconnected();
                             let resumable = payload["d"].as_bool().context("INVALID_SESSION needs a boolean")?;
                             let was_resuming = session.resume_origin().is_some();
-                            session.invalid_session(resumable);
                             if was_resuming {
                                 self.close(4000).await;
-                                return Ok(End::Reconnect);
+                                return Ok(End::InvalidSession(resumable));
                             }
+                            session.invalid_session(resumable);
                             invalid = invalid.saturating_add(1);
                             let wait = reconnect_delay(invalid, jitter()).max(Duration::from_secs(1));
                             identify_at = Some(Instant::now() + wait);
@@ -545,15 +506,20 @@ impl<S: GatewaySocket> Connection<'_, S> {
             .context(Malformed)?;
         let data = &payload["d"];
         if event == "READY" {
-            if session.replayed_ready(data, seq) {
-                return Ok(None);
-            }
             let account = data["user"]["id"]
                 .as_str()
                 .and_then(|s| s.parse::<u64>().ok())
                 .filter(|id| *id != 0)
                 .context("READY needs an account ID")?;
-            if writer.as_ref().is_none_or(|w| w.account() != account) {
+            if writer.as_ref().is_some_and(|w| w.account() != account) {
+                return Ok(Some(End::Halt(
+                    "credential changed accounts during the Gateway session".to_owned(),
+                )));
+            }
+            if session.replayed_ready(data, seq) {
+                return Ok(None);
+            }
+            if writer.is_none() {
                 *writer = match writer::Writer::claim(account) {
                     Ok(lease) => Some(lease),
                     Err(e) => return Ok(Some(End::Halt(e.to_string()))),
@@ -744,6 +710,8 @@ mod tests {
         live.disconnected();
         let disk = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
         let saved: SessionCheckpoint = serde_json::from_slice(&disk).unwrap();
+        drop(writer.take());
+        writer = Some(writer::Writer::claim(123_421).unwrap());
         let mut session =
             GatewaySession::restore(saved, 123_421, 0, writer.as_ref().unwrap().generation())
                 .unwrap();
@@ -779,7 +747,7 @@ mod tests {
                 .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
                 .await
                 .unwrap(),
-            End::Reconnect
+            End::InvalidSession(true)
         );
         assert_eq!(session.sequence(), Some(10));
         connection.ws.events.push_back(json!({"op":9,"d":false}));
@@ -788,9 +756,11 @@ mod tests {
                 .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
                 .await
                 .unwrap(),
-            End::Reconnect
+            End::InvalidSession(false)
         );
-        assert!(session.resume_payload("fixture").is_none());
+        let mut host = GatewaySupervisor::from_session(session);
+        host.disconnected(End::InvalidSession(false), Duration::ZERO, 0.5);
+        assert!(host.session().resume_payload("fixture").is_none());
         drop(online);
     }
 }
