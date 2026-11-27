@@ -363,6 +363,9 @@ impl State {
                 .roles
                 .insert(role["id"].string(), perms::bits(&role["permissions"]));
         }
+        if let Some(mine) = self.my_roles.get_mut(guild_id) {
+            mine.retain(|id| access.roles.contains_key(id));
+        }
     }
 }
 

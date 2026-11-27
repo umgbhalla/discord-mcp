@@ -318,7 +318,7 @@ impl State {
             }
             "NOTIFICATION_SETTINGS_UPDATE" => self.on_notifications(data, now),
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
-            "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
+            "GUILD_MEMBER_ADD" | "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
             "GUILD_MEMBERS_CHUNK" => {
                 self.members_changed(&data["guild_id"].string(), &data["members"], now)
             }
@@ -368,7 +368,9 @@ impl State {
             }
         } else if matches!(
             event,
-            "GUILD_MEMBER_UPDATE"
+            "GUILD_MEMBER_ADD"
+                | "GUILD_MEMBER_UPDATE"
+                | "GUILD_UPDATE"
                 | "GUILD_MEMBERS_CHUNK"
                 | "GUILD_CREATE"
                 | "DELETED_ENTITY_IDS"
@@ -376,7 +378,7 @@ impl State {
                 | "PASSIVE_UPDATE_V1"
                 | "PASSIVE_UPDATE_V2"
         ) {
-            let guild = if event == "GUILD_CREATE" {
+            let guild = if matches!(event, "GUILD_CREATE" | "GUILD_UPDATE") {
                 &data["id"]
             } else {
                 &data["guild_id"]

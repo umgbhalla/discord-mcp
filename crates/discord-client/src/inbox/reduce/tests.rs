@@ -528,3 +528,21 @@ fn use_the_private_channel_version_only_after_supplemental_inventory() {
             .is_none()
     );
 }
+
+#[test]
+fn role_inventory_revokes_overwrites_and_mention_roles() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "GUILD_UPDATE",
+        &json!({"id":"10","roles":[
+        {"id":"10","name":"@everyone","permissions":"68608"}]}),
+        NOW,
+    );
+    assert!(!scope_of(&ops, 101).unwrap().access.unwrap().view);
+    assert!(ops.contains(&Op::MentionRoles {
+        guild_id: 10,
+        roles: vec![]
+    }));
+    assert_eq!(state.resolve_mentions("<@&77>"), "<@&77>");
+}
