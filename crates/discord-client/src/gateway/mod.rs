@@ -593,6 +593,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
         });
         match outcome.transpose()? {
             None => Ok(Some(End::Stopped)),
+            Some(Sequence::Fenced) => Ok(Some(End::Halt(
+                "Gateway writer lost its account lease".to_owned(),
+            ))),
             Some(Sequence::Gap) => {
                 *session = GatewaySession::default();
                 Ok(Some(End::Reconnect))

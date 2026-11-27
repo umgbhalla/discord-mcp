@@ -55,6 +55,7 @@ pub enum Sequence {
     Apply,
     Duplicate,
     Gap,
+    Fenced,
 }
 
 /// Tracks the last accepted sequence even when READY omitted the resume URL.
@@ -62,9 +63,13 @@ pub enum Sequence {
 pub struct GatewaySession {
     checkpoint: Option<SessionCheckpoint>,
     sequence: Option<u64>,
+    fence: Option<(u64, u64)>,
 }
 
 impl GatewaySession {
+    /// The host must claim the writer generation and rehydrate its matching
+    /// projections before replay. The credential generation belongs to the
+    /// verified account and survives process restarts.
     pub fn restore(
         mut saved: SessionCheckpoint,
         account_id: u64,
@@ -83,6 +88,7 @@ impl GatewaySession {
         Some(Self {
             sequence: Some(saved.sequence),
             checkpoint: Some(saved),
+            fence: Some((credential_generation, writer_generation)),
         })
     }
 
@@ -151,6 +157,10 @@ impl GatewaySession {
         writer_generation: u64,
         persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
     ) -> Result<Sequence, E> {
+        let fence = (credential_generation, writer_generation);
+        if self.fence.is_some_and(|active| active != fence) {
+            return Ok(Sequence::Fenced);
+        }
         let candidate = if event == "READY" {
             if self.replayed_ready(data, next) {
                 return Ok(Sequence::Duplicate);
@@ -169,6 +179,7 @@ impl GatewaySession {
         persist(candidate.as_ref())?;
         self.sequence = Some(next);
         self.checkpoint = candidate;
+        self.fence = Some(fence);
         Ok(Sequence::Apply)
     }
 
@@ -269,6 +280,17 @@ mod tests {
         assert!(GatewaySession::restore(load(), 43, 3, 2).is_none());
         assert!(GatewaySession::restore(load(), 42, 4, 2).is_none());
         let mut restored = GatewaySession::restore(load(), 42, 3, 2).unwrap();
+        for (credential, writer) in [(2, 2), (3, 1)] {
+            let outcome = restored.dispatch(
+                "MESSAGE_UPDATE",
+                &Value::Null,
+                7,
+                credential,
+                writer,
+                |_| -> Result<(), ()> { panic!("stale writer reached the store") },
+            );
+            assert_eq!(outcome, Ok(Sequence::Fenced));
+        }
         assert_eq!(restored.classify(6), Sequence::Duplicate);
         assert_eq!(restored.classify(7), Sequence::Apply);
         assert_eq!(restored.classify(8), Sequence::Gap);
