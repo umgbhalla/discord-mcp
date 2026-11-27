@@ -18,10 +18,14 @@ pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
     let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
     let mut reducer = discord_client::inbox::State::default();
     reducer.apply("READY", &ready, now);
+    Ok(render(&reducer, args, now))
+}
+
+pub(super) fn render(reducer: &discord_client::inbox::State, args: &Value, now: u64) -> Value {
     let mut result = reducer.unread(args["include_muted"].as_bool().unwrap_or(false), now);
     let limit = args["limit"].as_u64().unwrap_or(30).min(1000) as usize;
     result.truncate(limit);
-    Ok(json!({"unread": result}))
+    json!({"unread": result})
 }
 
 async fn snapshot(token: &str) -> Result<Value, String> {

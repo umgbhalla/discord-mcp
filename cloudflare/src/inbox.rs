@@ -164,6 +164,9 @@ struct Account {
     gateway_session: RefCell<GatewaySession>,
     generations: Cell<(u64, u64)>,
     terminal: Cell<bool>,
+    fixture: bool,
+    gateway_error: RefCell<Option<String>>,
+    ready_waiters: RefCell<Vec<futures::channel::oneshot::Sender<()>>>,
 }
 
 #[durable_object(alarm)]
@@ -273,6 +276,12 @@ impl AccountInbox {
             gateway_session: RefCell::default(),
             generations: Cell::new((0, 0)),
             terminal: Cell::new(false),
+            fixture: self
+                .env
+                .var("DISCORD_NETWORK_ROUTE")
+                .is_ok_and(|v| v.to_string() == "fixture"),
+            gateway_error: RefCell::default(),
+            ready_waiters: RefCell::default(),
         });
         let mut store = account.open(expected).map_err(|e| e.to_string())?;
         use sha2::{Digest, Sha256};
@@ -307,6 +316,32 @@ impl Account {
                 Coverage::unknown(name),
                 discord_client::rfc3339(self.now_ms()),
             ))?);
+        }
+        if name == "discord_unread" {
+            if !view.healthy && !self.terminal.get() {
+                let (tx, rx) = futures::channel::oneshot::channel();
+                {
+                    let mut waiters = self.ready_waiters.borrow_mut();
+                    waiters.retain(|waiter| !waiter.is_canceled());
+                    waiters.push(tx);
+                }
+                let timeout = Delay::from(Duration::from_secs(20));
+                futures::pin_mut!(rx, timeout);
+                let _ = select(rx, timeout).await;
+            }
+            anyhow::ensure!(
+                self.tracker.view().healthy,
+                "{}",
+                self.gateway_error
+                    .borrow()
+                    .as_deref()
+                    .unwrap_or("Gateway is not ready")
+            );
+            return Ok(crate::unread::render(
+                &self.reducer.borrow(),
+                &args,
+                snowflake_at(self.now_ms()),
+            ));
         }
         let page = match name {
             contract::INBOX => serde_json::to_value(read::inbox(
@@ -424,6 +459,12 @@ impl Account {
         });
     }
 
+    fn notify_ready(&self) {
+        for waiter in self.ready_waiters.take() {
+            let _ = waiter.send(());
+        }
+    }
+
     fn idle(&self) -> bool {
         self.now_ms() - self.last_request.get() >= ACTIVE_WINDOW_MS
     }
@@ -457,6 +498,9 @@ impl Account {
             if let Some(reason) = out.failure.or_else(|| self.tracker.view().unavailable) {
                 return Err(reason);
             }
+            if out.new_session || event == "RESUMED" {
+                self.notify_ready();
+            }
             if out.new_session {
                 self.spawn_preload();
             }
@@ -469,6 +513,7 @@ impl Account {
         match outcome {
             Ok(Sequence::Apply | Sequence::Duplicate) => Ok(()),
             Err(reason) => {
+                self.reducer.replace(Reducer::default());
                 session.invalid_session(false);
                 Err(reason)
             }
@@ -528,10 +573,15 @@ impl Host for Account {
 
 async fn run_gateway(account: Rc<Account>) {
     if let Err(error) = gateway(&account).await {
+        if error.contains("HTTP 429") {
+            account.terminal.set(true);
+        }
         worker::console_warn!("inbox gateway closed: {error}");
+        account.gateway_error.replace(Some(error));
     }
     account.tracker.disconnected();
     account.connected.set(false);
+    account.notify_ready();
     if !account.idle() && !account.terminal.get() {
         let _ = account.ensure_wake(false).await;
     }
@@ -545,7 +595,10 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
         .borrow()
         .resume_origin()
         .map(str::to_owned);
-    let ws = account.network.connect_gateway(resume.as_deref()).await?;
+    let ws = account
+        .network
+        .connect_gateway(resume.as_deref().filter(|_| !account.fixture))
+        .await?;
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
     let mut seq = account.gateway_session.borrow().sequence();
