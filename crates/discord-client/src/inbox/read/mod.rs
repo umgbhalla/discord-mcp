@@ -28,16 +28,7 @@ use std::future::Future;
 /// How long a continuation stays valid.
 const CURSOR_TTL_MS: i64 = 15 * 60 * 1_000; // N128
 
-/// An unretried Discord response.
-pub struct Raw {
-    pub status: u16, // N110-N122
-    /// The JSON body; `Null` when it wasn't JSON.
-    pub body: Value,
-    /// Seconds, from the body or the `Retry-After` header.
-    pub retry_after: Option<f64>,
-    /// Discord's description of a failure (status 400 and up).
-    pub message: Option<String>,
-}
+pub use crate::inbox::model::Raw;
 
 /// What a host supplies: its trusted view, a clock, randomness and one
 /// unretried read-only Discord request. Hosts expose no way to send or

@@ -17,6 +17,7 @@ pub(crate) mod native_db;
 mod perms;
 pub mod read;
 mod reduce;
+mod requests;
 pub mod sql;
 pub mod store;
 mod timestamp;

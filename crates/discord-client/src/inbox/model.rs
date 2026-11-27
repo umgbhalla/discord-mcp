@@ -419,3 +419,14 @@ mod tests {
         assert_eq!(page_size(None), DEFAULT_PAGE);
     }
 }
+
+/// An unretried Discord response.
+pub struct Raw {
+    pub status: u16, // N110-N122
+    /// The JSON body; `Null` when it wasn't JSON.
+    pub body: Value,
+    /// Seconds, from the body or the `Retry-After` header.
+    pub retry_after: Option<f64>,
+    /// Discord's description of a failure (status 400 and up).
+    pub message: Option<String>,
+}

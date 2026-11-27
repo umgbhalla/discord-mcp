@@ -217,9 +217,24 @@ pub(super) async fn fetch_history<H: Host>(
     if let Some(before) = before {
         query.push(("before", before.to_string()));
     }
-    let raw = host
-        .fetch(&format!("/channels/{channel_id}/messages"), query)
-        .await?;
+    let view = host.view();
+    let path = format!("/channels/{channel_id}/messages");
+    let fetch = host.fetch(&path, query);
+    let raw = if let Some(store) = view.live_store()
+        && let Some(scope) = store.scope(channel_id)?
+        && view.verified(&scope)
+    {
+        let key = crate::inbox::requests::PageKey {
+            session: view.session,
+            access: scope.acl_generation,
+            channel: channel_id,
+            before,
+            limit,
+        };
+        store.requests.share(key, fetch).await?
+    } else {
+        std::sync::Arc::new(fetch.await?)
+    };
     Ok(match raw.status {
         200 => {
             let bodies: Vec<Value> = raw.body.items().cloned().collect();

@@ -35,6 +35,7 @@ pub use replies::{ReplyRow, Reserved};
 
 pub struct Store<B> {
     backend: B,
+    pub(super) requests: super::requests::Requests,
     writer: Option<i64>,
     #[cfg(test)]
     fail_after_ops: std::sync::atomic::AtomicUsize,
@@ -46,6 +47,7 @@ impl<B: Backend> Store<B> {
     pub fn new(backend: B, account_id: u64) -> Result<Self> {
         let store = Self {
             backend,
+            requests: Default::default(),
             writer: None,
             #[cfg(test)]
             fail_after_ops: std::sync::atomic::AtomicUsize::new(usize::MAX),
