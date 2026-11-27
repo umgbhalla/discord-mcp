@@ -103,7 +103,8 @@ export class Journey {
     await Bun.write(this.config, JSON.stringify(config));
   }
 
-  async start() {
+  /** Extra `--var NAME:value` pairs for this start (fixture-only knobs). */
+  async start(vars: Record<string, string> = {}) {
     assert.ok(!this.child, "Wrangler is already running");
     this.log = "";
     const child = spawn("npx", [
@@ -116,6 +117,7 @@ export class Journey {
       "--var", `DISCORD_TOKEN:${accountToken}`, "--var", `MCP_ACCESS_TOKEN:${mcpToken}`,
       "--var", `DISCORD_API_ORIGIN:http://127.0.0.1:${this.discord.port}/api/v9`,
       "--var", `DISCORD_GATEWAY_URL:ws://127.0.0.1:${this.discord.port}/gateway`,
+      ...Object.entries(vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]),
     ], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
     this.child = child;
     this.closed = new Promise((done) => child.once("close", () => done()));

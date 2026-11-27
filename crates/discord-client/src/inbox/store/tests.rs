@@ -666,3 +666,23 @@ fn halts_persist_until_their_condition_clears() {
     assert_eq!(store.active_halt(5_000).unwrap(), None, "a cooldown lapses");
     assert_eq!(store.active_halt(0).unwrap(), None, "and is removed");
 }
+
+#[test]
+fn throttled_job_stays_queued_until_its_cooldown() {
+    let store = memory();
+    let session = baseline(&store);
+    let job = store.claim_job(session, 10, "first").unwrap().unwrap();
+    store
+        .finish_job(&job, &[], None, Some(5_000), None)
+        .unwrap();
+    assert!(
+        store.claim_job(session, 4_999, "early").unwrap().is_none(),
+        "no claim inside the cooldown"
+    );
+    let retry = store.claim_job(session, 5_000, "after").unwrap();
+    assert_eq!(
+        retry.map(|j| j.channel),
+        Some(job.channel),
+        "the throttled job runs again after the cooldown"
+    );
+}

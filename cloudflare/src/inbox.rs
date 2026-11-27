@@ -16,7 +16,7 @@ use crate::discord::DiscordNetwork;
 use discord_client::{
     gateway_driver::{Action, Driver, Identity},
     gateway_protocol::{GatewaySession, GatewaySupervisor, Sequence},
-    inbox::wake::{Inputs, Policy, RECOVERY_MS, Reason},
+    inbox::wake::{Inputs, Policy, Reason},
     inbox::{
         State as Reducer,
         model::{HistoryQuery, InboxQuery, SearchQuery},
@@ -39,6 +39,24 @@ use worker::{
 };
 /// The account object is on demand: active after a request, idle after.
 const POLICY: Policy = Policy::ON_DEMAND;
+
+/// The production policy, except that fixture journeys may shorten the
+/// recovery interval with `INBOX_TEST_RECOVERY_MS` to observe alarms. The
+/// public and binding routes ignore it.
+fn fixture_policy(env: &Env) -> Policy {
+    let fixture = env
+        .var("DISCORD_NETWORK_ROUTE")
+        .is_ok_and(|v| v.to_string() == "fixture");
+    let recovery = env
+        .var("INBOX_TEST_RECOVERY_MS")
+        .ok()
+        .and_then(|v| v.to_string().parse::<i64>().ok())
+        .filter(|ms| fixture && *ms > 0);
+    Policy {
+        recovery_ms: recovery.unwrap_or(POLICY.recovery_ms),
+        ..POLICY
+    }
+}
 /// Durable record of the last request, so a woken object knows whether
 /// the active window is still open after eviction.
 const LAST_REQUEST: &str = "inbox:last_request";
@@ -166,6 +184,8 @@ struct Account {
     /// A persisted Gateway cooldown (HOSTS.md Q8): no reconnect before it.
     cooldown_until: Cell<i64>,
     fixture: bool,
+    /// `Policy::ON_DEMAND`; only the fixture route may shorten its recovery.
+    policy: Policy,
     gateway_error: RefCell<Option<String>>,
     ready_waiters: RefCell<Vec<futures::channel::oneshot::Sender<()>>>,
 }
@@ -237,7 +257,9 @@ impl DurableObject for AccountInbox {
                 return Response::ok("idle");
             }
             // Verify the account before using a persisted job after idle.
-            account.job_window_until.set(now + RECOVERY_MS);
+            account
+                .job_window_until
+                .set(now + account.policy.recovery_ms);
         }
         account.ensure_wake(Reason::Alarm).await?;
         if !account.connected.get() {
@@ -316,6 +338,7 @@ impl AccountInbox {
                 .env
                 .var("DISCORD_NETWORK_ROUTE")
                 .is_ok_and(|v| v.to_string() == "fixture"),
+            policy: fixture_policy(&self.env),
             gateway_error: RefCell::default(),
             ready_waiters: RefCell::default(),
         });
@@ -471,7 +494,10 @@ impl Account {
         let last = self.last_request.get();
         // Persistence is coalesced over a minute; reads in memory retain the
         // exact idle deadline. The alarm checkpoints it before going to sleep.
-        if POLICY.persist_last_request(last, self.recorded.get(), reason) {
+        if self
+            .policy
+            .persist_last_request(last, self.recorded.get(), reason)
+        {
             self.scheduler.put(LAST_REQUEST, last).await?;
             self.recorded.set(last);
         }
@@ -503,7 +529,7 @@ impl Account {
             preloading: self.preloading.get(),
             terminal: false,
         };
-        let Some(deadline) = POLICY.next_wake(&input, reason) else {
+        let Some(deadline) = self.policy.next_wake(&input, reason) else {
             return Ok(());
         };
         let armed = match self.armed.get() {
@@ -582,7 +608,7 @@ impl Account {
     }
 
     fn idle(&self) -> bool {
-        POLICY.idle(
+        self.policy.idle(
             self.now_ms(),
             self.last_request.get(),
             self.job_window_until.get(),
@@ -759,7 +785,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 let wait = limit
                     .retry_after_ms
                     .and_then(|ms| i64::try_from(ms).ok())
-                    .unwrap_or(RECOVERY_MS);
+                    .unwrap_or(account.policy.recovery_ms);
                 let reason = limit.to_string();
                 account.halt(
                     HaltKind::Cooldown,
@@ -811,7 +837,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                             account.halt(HaltKind::Credential, 0, &reason);
                         }
                         CloseAction::Throttle => {
-                            let until = account.now_ms().saturating_add(RECOVERY_MS);
+                            let until = account.now_ms().saturating_add(account.policy.recovery_ms);
                             account.halt(HaltKind::Cooldown, until, &reason);
                         }
                         CloseAction::Stop => account.terminal.set(true),

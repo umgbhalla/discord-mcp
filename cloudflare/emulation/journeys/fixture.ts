@@ -51,6 +51,7 @@ export function startDiscordProxy(upstream: URL) {
   let searchIndexing = false;
   let revoked = false;
   let rejected = false;
+  let limited: { path: string; retryAfter: number } | undefined;
 
   const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
   const dispatch = (ws: ServerWebSocket<undefined>, s: number, t: string, d: object) =>
@@ -66,6 +67,10 @@ export function startDiscordProxy(upstream: URL) {
         return new Response("fixture permits passive reads only", { status: 405 });
       }
       if (url.pathname === heldPath) await restGate;
+      if (limited && url.pathname === limited.path) {
+        return Response.json({ message: "You are being rate limited.", retry_after: limited.retryAfter, global: false },
+          { status: 429, headers: { "Retry-After": String(Math.ceil(limited.retryAfter)) } });
+      }
       if (revoked && url.pathname === historyPath) {
         return Response.json({ message: "Missing Access", code: 50001 }, { status: 403 });
       }
@@ -161,6 +166,13 @@ export function startDiscordProxy(upstream: URL) {
           permission_overwrites: [{ id: "10", type: 0, allow: "0", deny: permissions }],
         });
       }
+    },
+    /** Answer 429 for `path` until `unlimit()`. */
+    rateLimit(path: string, retryAfter: number) {
+      limited = { path, retryAfter };
+    },
+    unlimit() {
+      limited = undefined;
     },
     /** Discord now rejects the credential: close 4004 on every handshake. */
     rejectCredential() {

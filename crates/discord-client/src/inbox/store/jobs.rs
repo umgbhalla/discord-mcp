@@ -122,6 +122,21 @@ impl<B: Backend> Store<B> {
             if let Some(target) = job.target {
                 return repair::finish(db,job,target,pages,cooldown);
             }
+            if let Some(deadline) = cooldown {
+                // Throttled: keep the job, released, due when the cooldown
+                // lapses. Deleting it here lost the backfill for good.
+                db.query(
+                    "UPDATE preload_job SET lease=NULL,lease_until=0,due=max(due,?4)
+                        WHERE channel_id=?1 AND session=?2 AND lease=?3",
+                    &[
+                        super::key(job.channel),
+                        job.session.into(),
+                        job.token.as_str().into(),
+                        deadline.into(),
+                    ],
+                )?;
+                return set_cooldown(db, deadline);
+            }
             let claimed = db.query(
                 FINISH,
                 &[
@@ -132,9 +147,6 @@ impl<B: Backend> Store<B> {
             )?;
             if claimed.is_empty() {
                 return Ok(());
-            }
-            if let Some(deadline) = cooldown {
-                set_cooldown(db,deadline)?;
             }
             let mut channels = std::collections::BTreeMap::<u64, Vec<serde_json::Value>>::new();
             for body in pages {
