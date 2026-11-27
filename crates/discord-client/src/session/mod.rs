@@ -240,7 +240,7 @@ impl crate::Discord {
                     .unwrap_or_else(|| format!("logout failed (HTTP {})", response.status))
             );
         }
-        if self.credentials.allow_login().is_ok() {
+        if !self.credentials.from_environment() {
             credentials::remove_if_saved(&token)?;
         }
         self.credentials.reject(&token);

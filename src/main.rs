@@ -27,6 +27,7 @@ Usage:
   discord-mcp help            Show this help
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
+DISCORD_MCP_PROFILE selects a named keychain login (default: default).
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 
 Opt-in inbox (local store of unread state, history and mentions):

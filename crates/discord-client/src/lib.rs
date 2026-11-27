@@ -61,10 +61,12 @@ pub struct Discord {
 impl Discord {
     pub fn from_saved_login() -> Result<Self> {
         let inbox = Arc::new(Inbox::new());
+        let gateway = Arc::new(Gateway::new(inbox.clone()));
+        let observer = gateway.clone();
         Ok(Self {
-            credentials: Arc::new(Credentials::load()?),
+            credentials: Arc::new(Credentials::load(move || observer.credentials_changed())?),
             transport: Arc::new(Transport::new()?),
-            gateway: Arc::new(Gateway::new(inbox.clone())),
+            gateway,
             inbox,
         })
     }

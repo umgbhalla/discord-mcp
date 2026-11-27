@@ -116,6 +116,11 @@ impl Gateway {
         }
     }
 
+    pub fn credentials_changed(&self) {
+        self.live.reset();
+        self.inbox.disconnected();
+    }
+
     pub fn set_online(&self, online: bool) {
         self.online.send_if_modified(|(current, epoch)| {
             if *current == online {
@@ -161,10 +166,8 @@ impl Gateway {
         if !texts.iter().any(|t| t.contains("<@&") || t.contains("<#")) {
             return;
         }
-        if !self.live.is_ready() {
-            if self.live.wait_ready(Duration::from_secs(5)).await.is_err() {
-                return;
-            }
+        if !self.live.is_ready() && self.live.wait_ready(Duration::from_secs(5)).await.is_err() {
+            return;
         }
         for text in texts {
             *text = self.live.resolve_mentions(text);
@@ -595,6 +598,8 @@ struct Inflater {
 }
 
 impl Inflater {
+    const MAX_COMPRESSED: usize = 32 * 1024 * 1024;
+    const MAX_DECOMPRESSED: usize = 128 * 1024 * 1024;
     const SYNC_FLUSH: [u8; 4] = [0, 0, 0xff, 0xff];
 
     fn new() -> Self {
@@ -605,23 +610,32 @@ impl Inflater {
     }
 
     fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
+        if frame.len() > Self::MAX_COMPRESSED - self.pending.len() {
+            bail!("Gateway compressed payload exceeds 32 MiB");
+        }
         self.pending.extend_from_slice(frame);
         if !self.pending.ends_with(&Self::SYNC_FLUSH) {
             return Ok(None);
         }
-        let mut out = Vec::with_capacity(self.pending.len() * 4);
+        let mut out = Vec::new();
+        let mut buffer = [0; 8192];
         let mut input = self.pending.as_slice();
         loop {
-            if out.capacity() - out.len() < 4096 {
-                out.reserve(out.capacity().max(4096));
-            }
-            let before = self.zlib.total_in();
+            let (before_in, before_out) = (self.zlib.total_in(), self.zlib.total_out());
             self.zlib
-                .decompress_vec(input, &mut out, FlushDecompress::Sync)?;
-            let consumed = usize::try_from(self.zlib.total_in() - before)?;
+                .decompress(input, &mut buffer, FlushDecompress::Sync)?;
+            let consumed = usize::try_from(self.zlib.total_in() - before_in)?;
+            let produced = usize::try_from(self.zlib.total_out() - before_out)?;
+            if produced > Self::MAX_DECOMPRESSED - out.len() {
+                bail!("Gateway decompressed payload exceeds 128 MiB");
+            }
+            out.extend_from_slice(&buffer[..produced]);
             input = &input[consumed..];
-            if input.is_empty() && out.len() < out.capacity() {
+            if input.is_empty() && produced < buffer.len() {
                 break;
+            }
+            if consumed == 0 && produced == 0 {
+                bail!("invalid Gateway zlib stream");
             }
         }
         self.pending.clear();

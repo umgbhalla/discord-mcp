@@ -14,7 +14,23 @@ const SERVICE: &str = "discord-mcp";
 const ACCOUNT: &str = "token";
 
 fn entry() -> Result<Entry> {
-    Entry::new(SERVICE, ACCOUNT).context("could not open the OS credential store")
+    let account = match std::env::var("DISCORD_MCP_PROFILE") {
+        Ok(name) if !name.is_empty() && name != "default" => {
+            if name.len() > 64
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+            {
+                bail!(
+                    "DISCORD_MCP_PROFILE must be up to 64 ASCII letters, digits, dots, underscores or hyphens"
+                );
+            }
+            format!("{ACCOUNT}:{name}")
+        }
+        Err(std::env::VarError::NotUnicode(_)) => bail!("invalid DISCORD_MCP_PROFILE"),
+        _ => ACCOUNT.to_owned(),
+    };
+    Entry::new(SERVICE, &account).context("could not open the OS credential store")
 }
 
 fn env_token() -> Result<Option<String>> {
@@ -61,10 +77,11 @@ pub(crate) struct Credentials {
     token: watch::Sender<Option<String>>,
     from_env: bool,
     generation: Mutex<u64>,
+    invalidate_gateway: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Credentials {
-    pub fn load() -> Result<Self> {
+    pub fn load(invalidate_gateway: impl Fn() + Send + Sync + 'static) -> Result<Self> {
         let supplied = env_token()?;
         let from_env = supplied.is_some();
         Ok(Self {
@@ -75,6 +92,7 @@ impl Credentials {
             }),
             from_env,
             generation: Mutex::new(0),
+            invalidate_gateway: Box::new(invalidate_gateway),
         })
     }
 
@@ -107,6 +125,10 @@ impl Credentials {
         (*generation == expected).then(apply)
     }
 
+    pub fn from_environment(&self) -> bool {
+        self.from_env
+    }
+
     pub fn allow_login(&self) -> Result<()> {
         if self.from_env {
             bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
@@ -119,6 +141,7 @@ impl Credentials {
         let mut generation = self.generation();
         store(&token)?;
         *generation += 1;
+        (self.invalidate_gateway)();
         self.token.send_replace(Some(token));
         Ok(())
     }
@@ -157,6 +180,7 @@ impl Credentials {
 
     fn forget(&self, generation: &mut u64, token: &str) {
         *generation += 1;
+        (self.invalidate_gateway)();
         self.token.send_replace(None);
         if !self.from_env
             && let Err(e) = remove_if_saved(token)
