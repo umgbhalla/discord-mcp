@@ -22,6 +22,7 @@ pub mod sql;
 pub mod store;
 mod timestamp;
 pub mod tracker;
+pub mod wake;
 
 #[cfg(feature = "native")]
 pub(crate) use self::hub::Inbox;

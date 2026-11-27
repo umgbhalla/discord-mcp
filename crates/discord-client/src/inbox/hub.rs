@@ -98,12 +98,22 @@ impl Inbox {
     /// Wake for a new session, a persisted cooldown, or an expired job lease.
     pub async fn preload_requested(&self) {
         let view = self.view();
-        if let Some(store) = view.live_store().filter(|_| view.healthy)
-            && let Ok(Some(deadline)) = store.next_job_due(view.session)
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let job_deadline = view
+            .live_store()
+            .filter(|_| view.healthy)
+            .and_then(|store| store.next_job_due(view.session).ok().flatten());
+        let input = super::wake::Inputs {
+            now,
+            job_deadline,
+            healthy: view.healthy,
+            ..super::wake::Inputs::default()
+        };
+        if let Some(deadline) =
+            super::wake::Policy::ALWAYS_ON.next_wake(&input, super::wake::Reason::Progress)
         {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
             let wait = u64::try_from(deadline.saturating_sub(now)).unwrap_or(0);
             if wait > 0 {
                 tokio::select! {

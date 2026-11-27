@@ -16,6 +16,7 @@ use crate::discord::DiscordNetwork;
 use discord_client::{
     gateway_driver::{Action, Driver, Identity},
     gateway_protocol::{GatewaySession, GatewaySupervisor, Sequence},
+    inbox::wake::{Inputs, Policy, RECOVERY_MS, Reason},
     inbox::{
         State as Reducer,
         model::{HistoryQuery, InboxQuery, SearchQuery},
@@ -39,9 +40,9 @@ use worker::{
     Storage, WebsocketEvent, durable_object, wasm_bindgen_futures::spawn_local,
 };
 
-const ACTIVE_WINDOW_MS: i64 = 600_000;
 const PRELOAD_PAUSE: Duration = Duration::from_millis(300);
-const RECOVERY_MS: i64 = 60_000;
+/// The account object is on demand: active after a request, idle after.
+const POLICY: Policy = Policy::ON_DEMAND;
 /// Durable record of the last request, so a woken object knows whether
 /// the active window is still open after eviction.
 const LAST_REQUEST: &str = "inbox:last_request";
@@ -145,13 +146,6 @@ impl Db for DoTx<'_> {
 }
 
 /// Everything the object shares between requests and its gateway task.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Wake {
-    Request,
-    Alarm,
-    Progress,
-}
-
 struct Account {
     network: DiscordNetwork,
     scheduler: Storage,
@@ -204,7 +198,7 @@ impl DurableObject for AccountInbox {
             Err(error) => return Response::from_json(&json!({"error": error})),
         };
         account.last_request.set(account.now_ms());
-        account.ensure_wake(Wake::Request).await?;
+        account.ensure_wake(Reason::Request).await?;
         if !account.connected.get() && !account.terminal.get() {
             account.start_gateway();
         }
@@ -237,13 +231,13 @@ impl DurableObject for AccountInbox {
         if account.idle() {
             let now = account.now_ms();
             if account.job_deadline()?.is_none_or(|at| at > now) {
-                account.ensure_wake(Wake::Alarm).await?;
+                account.ensure_wake(Reason::Alarm).await?;
                 return Response::ok("idle");
             }
             // Verify the account before using a persisted job after idle.
             account.job_window_until.set(now + RECOVERY_MS);
         }
-        account.ensure_wake(Wake::Alarm).await?;
+        account.ensure_wake(Reason::Alarm).await?;
         if !account.connected.get() {
             account.start_gateway();
         } else {
@@ -412,52 +406,41 @@ impl Account {
         Store::new(backend, account_id)
     }
 
-    async fn ensure_wake(&self, reason: Wake) -> Result<()> {
-        let request = reason == Wake::Request;
+    async fn ensure_wake(&self, reason: Reason) -> Result<()> {
         let _guard = self.scheduling.lock().await;
         let now = self.now_ms();
         let last = self.last_request.get();
         // Persistence is coalesced over a minute; reads in memory retain the
         // exact idle deadline. The alarm checkpoints it before going to sleep.
-        if last > self.recorded.get() && (!request || last - self.recorded.get() >= RECOVERY_MS) {
+        if POLICY.persist_last_request(last, self.recorded.get(), reason) {
             self.scheduler.put(LAST_REQUEST, last).await?;
             self.recorded.set(last);
         }
         if self.terminal.get() {
             return Ok(());
         }
-        if request && self.armed.get().is_some_and(|at| at > now) {
+        if reason == Reason::Request && self.armed.get().is_some_and(|at| at > now) {
             return Ok(());
         }
-        let active_until = last
-            .saturating_add(ACTIVE_WINDOW_MS)
-            .max(self.job_window_until.get());
-        let deadline = if now >= active_until {
-            let Some(due) = self.job_deadline()? else {
-                return Ok(());
-            };
-            if due <= now { now + RECOVERY_MS } else { due }
-        } else {
-            let view = self.tracker.view();
-            let due = if !view.healthy || self.preloading.get() {
-                now + RECOVERY_MS
-            } else {
-                self.job_deadline()?.map_or(active_until, |at| {
-                    if at <= now && reason == Wake::Alarm {
-                        now + RECOVERY_MS
-                    } else {
-                        at.max(now + 1)
-                    }
-                })
-            };
-            active_until.min(due)
+        let view = self.tracker.view();
+        let input = Inputs {
+            now,
+            last_request: last,
+            job_window_until: self.job_window_until.get(),
+            job_deadline: self.job_deadline()?,
+            healthy: view.healthy,
+            preloading: self.preloading.get(),
+            terminal: false,
+        };
+        let Some(deadline) = POLICY.next_wake(&input, reason) else {
+            return Ok(());
         };
         let armed = match self.armed.get() {
             Some(at) => Some(at),
             None => self.scheduler.get_alarm().await?,
         };
-        if let Some(at) = armed.filter(|at| *at > now && *at <= deadline) {
-            self.armed.set(Some(at));
+        if Policy::reuse_armed(armed, now, deadline) {
+            self.armed.set(armed);
         } else {
             self.scheduler.set_alarm(deadline - now).await?;
             self.armed.set(Some(deadline));
@@ -509,7 +492,7 @@ impl Account {
             }
             account.preloading.set(false);
             account.job_window_until.set(0);
-            let _ = account.ensure_wake(Wake::Progress).await;
+            let _ = account.ensure_wake(Reason::Progress).await;
         });
     }
 
@@ -528,9 +511,11 @@ impl Account {
     }
 
     fn idle(&self) -> bool {
-        let now = self.now_ms();
-        now >= self.last_request.get().saturating_add(ACTIVE_WINDOW_MS)
-            && now >= self.job_window_until.get()
+        POLICY.idle(
+            self.now_ms(),
+            self.last_request.get(),
+            self.job_window_until.get(),
+        )
     }
 
     fn dispatch(
@@ -667,7 +652,7 @@ async fn run_gateway(account: Rc<Account>) {
     account.connected.set(false);
     account.notify_ready();
     if !account.terminal.get() {
-        let _ = account.ensure_wake(Wake::Progress).await;
+        let _ = account.ensure_wake(Reason::Progress).await;
     }
 }
 
