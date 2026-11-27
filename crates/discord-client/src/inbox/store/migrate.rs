@@ -1,0 +1,28 @@
+use super::{
+    checkpoint::{meta, set_meta},
+    schema,
+};
+use crate::inbox::sql::Db;
+use anyhow::{Result, bail};
+
+// Append migrations in version order. V1 also repairs missing tables and indexes on reopen.
+const MIGRATIONS: &[(i64, &[&str])] = &[(1, schema::V1)];
+
+pub(super) fn apply(db: &mut dyn Db) -> Result<()> {
+    db.query(schema::META, &[])?;
+    let version = meta(db, "schema_version")?;
+    let supported = MIGRATIONS.last().map_or(0, |&(number, _)| number);
+    if version > supported {
+        bail!(
+            "the inbox database has schema {version}, newer than this build supports ({supported})"
+        );
+    }
+    for &(number, statements) in MIGRATIONS {
+        if number == 1 || number > version {
+            for statement in statements {
+                db.query(statement, &[])?;
+            }
+        }
+    }
+    set_meta(db, "schema_version", supported)
+}

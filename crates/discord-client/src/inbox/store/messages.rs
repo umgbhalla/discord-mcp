@@ -1,0 +1,307 @@
+use super::{
+    Store,
+    checkpoint::{Fence, bump},
+};
+use crate::inbox::coverage;
+
+use crate::inbox::coverage::Interval;
+use crate::inbox::reduce::Reaction;
+use crate::inbox::sql::{Arg, Backend, Db, Row, count, key};
+use anyhow::Result;
+use serde_json::{Map, Value};
+
+#[derive(Clone, Copy)]
+pub enum SearchScope {
+    Guild(u64),
+    Channel(u64),
+}
+
+impl<B: Backend> Store<B> {
+    /// A message's current body, unless deleted or only partly known.
+    pub fn message(&self, channel_id: u64, message_id: u64) -> Result<Option<Value>> {
+        self.tx(|db| {
+            let rows = db.query(
+                "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2
+                   AND deleted = 0 AND partial = 0",
+                &[key(channel_id), key(message_id)],
+            )?;
+            Ok(bodies(&rows).into_iter().next())
+        })
+    }
+
+    /// The newest complete message of a channel.
+    pub fn latest(&self, channel_id: u64) -> Result<Option<Value>> {
+        self.tx(|db| {
+            let rows = db.query(
+                "SELECT body FROM message WHERE channel_id = ?1 AND deleted = 0 AND partial = 0
+                 ORDER BY message_id DESC LIMIT 1",
+                &[key(channel_id)],
+            )?;
+            Ok(bodies(&rows).into_iter().next())
+        })
+    }
+
+    /// Up to `limit` complete messages with `lo < id < before`, newest
+    /// first.
+    pub fn history(
+        &self,
+        channel_id: u64,
+        lo: u64,
+        before: u64,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        self.tx(|db| {
+            let rows = db.query(
+                "SELECT body FROM message
+                 WHERE channel_id = ?1 AND message_id > ?2 AND message_id < ?3
+                   AND deleted = 0 AND partial = 0
+                 ORDER BY message_id DESC LIMIT ?4",
+                &[key(channel_id), key(lo), key(before), count(limit)],
+            )?;
+            Ok(bodies(&rows))
+        })
+    }
+
+    pub fn coverage(&self, channel_id: u64) -> Result<Vec<Interval>> {
+        self.tx(|db| coverage_of(db, channel_id))
+    }
+
+    /// Cached messages in readable scopes whose text contains `content`,
+    /// newest first.
+    pub fn search(
+        &self,
+        session: i64,
+        scope: SearchScope,
+        content: &str,
+        author_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let (column, id) = match scope {
+            SearchScope::Guild(id) => ("s.guild_id", id),
+            SearchScope::Channel(id) => ("s.channel_id", id),
+        };
+        self.tx(|db| {
+            let rows = db.query(
+                &format!(
+                    "SELECT g.body FROM message g JOIN scope s ON s.channel_id = g.channel_id
+                     WHERE {column} = ?1 AND s.session = ?2 AND s.visible = 1 AND s.history = 1
+                       AND g.deleted = 0 AND g.partial = 0
+                       AND instr(lower(json_extract(g.body, '$.content')), lower(?3)) > 0
+                       AND (?4 IS NULL OR json_extract(g.body, '$.author.id') = ?4)
+                     ORDER BY g.message_id DESC LIMIT ?5"
+                ),
+                &[
+                    key(id),
+                    Arg::Int(session),
+                    content.into(),
+                    author_id.into(),
+                    count(limit),
+                ],
+            )?;
+            Ok(bodies(&rows))
+        })
+    }
+
+    /// Merges a fetched newest-first page and the coverage it establishes,
+    /// if the scope's access still matches `fence`. Rows changed since the
+    /// fetch started keep their newer fields; deletions are never undone.
+    /// Returns whether the page was committed.
+    pub fn merge_page(
+        &self,
+        channel_id: u64,
+        fence: Fence,
+        pages: &[Value],
+        interval: Option<Interval>,
+        mentions: bool,
+    ) -> Result<bool> {
+        self.tx(|db| {
+            let current = db.query(
+                "SELECT session, acl_generation, visible FROM scope WHERE channel_id = ?1",
+                &[key(channel_id)],
+            )?;
+            let matches = current.first().is_some_and(|r| {
+                r[0].int() == fence.session && r[1].int() == fence.acl_generation && r[2].bool()
+            });
+            if !matches {
+                return Ok(false);
+            }
+            let revision = bump(db)?;
+            for body in pages {
+                let message_id = id_of(&body["id"]);
+                upsert_fetched(db, channel_id, message_id, body, fence.start_revision, revision)?;
+                if mentions {
+                    db.query(
+                        "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
+                        &[key(channel_id), key(message_id), Arg::Int(revision)],
+                    )?;
+                }
+            }
+            if let Some(interval) = interval {
+                let mut all = coverage_of(db, channel_id)?;
+                coverage::merge(&mut all, interval);
+                db.query("DELETE FROM coverage WHERE channel_id = ?1", &[key(channel_id)])?;
+                for i in all {
+                    db.query(
+                        "INSERT INTO coverage (channel_id, lo, hi, terminal) VALUES (?1, ?2, ?3, ?4)",
+                        &[key(channel_id), key(i.lo), key(i.hi), i.terminal.into()],
+                    )?;
+                }
+            }
+            Ok(true)
+        })
+    }
+}
+
+pub(super) fn bodies(rows: &[Row]) -> Vec<Value> {
+    rows.iter()
+        .filter_map(|r| serde_json::from_str(r[0].text()?).ok())
+        .collect()
+}
+
+fn coverage_of(db: &mut dyn Db, channel_id: u64) -> Result<Vec<Interval>> {
+    let rows = db.query(
+        "SELECT lo, hi, terminal FROM coverage WHERE channel_id = ?1 ORDER BY lo",
+        &[key(channel_id)],
+    )?;
+    Ok(rows
+        .iter()
+        .map(|r| Interval {
+            lo: r[0].id(),
+            hi: r[1].id(),
+            terminal: r[2].bool(),
+        })
+        .collect())
+}
+
+/// Writes a complete message body. A row changed after `start_revision`
+/// (an edit seen while the page was in flight) keeps its fields and only
+/// gains missing ones; a deleted row stays deleted.
+pub(super) fn upsert_fetched(
+    db: &mut dyn Db,
+    channel_id: u64,
+    message_id: u64,
+    body: &Value,
+    start_revision: i64,
+    revision: i64,
+) -> Result<()> {
+    let existing = db.query(
+        "SELECT body, deleted, partial, revision FROM message WHERE channel_id = ?1 AND message_id = ?2",
+        &[key(channel_id), key(message_id)],
+    )?;
+    let merged = match existing.first() {
+        Some(r) if r[1].bool() => return Ok(()),
+        Some(r) if r[2].bool() || r[3].int() > start_revision => {
+            let mut newer: Value = r[0]
+                .text()
+                .and_then(|t| serde_json::from_str(t).ok())
+                .unwrap_or_default();
+            fill_missing(&mut newer, body);
+            newer
+        }
+        _ => body.clone(),
+    };
+    db.query(
+        "INSERT INTO message (channel_id, message_id, body, partial, deleted, revision)
+         VALUES (?1, ?2, ?3, 0, 0, ?4)
+         ON CONFLICT (channel_id, message_id) DO UPDATE SET body = excluded.body, partial = 0,
+           revision = excluded.revision",
+        &[
+            key(channel_id),
+            key(message_id),
+            merged.to_string().into(),
+            Arg::Int(revision),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Applies the fields an update carries. An update for an unknown message
+/// is kept as a partial row until its full body arrives.
+pub(super) fn patch_message(
+    db: &mut dyn Db,
+    channel_id: u64,
+    message_id: u64,
+    fields: &Value,
+    revision: i64,
+) -> Result<()> {
+    let existing = db.query(
+        "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
+        &[key(channel_id), key(message_id)],
+    )?;
+    let (body, partial) = match existing.first() {
+        Some(r) if r[1].bool() => return Ok(()),
+        Some(r) => {
+            let mut body: Value = r[0]
+                .text()
+                .and_then(|t| serde_json::from_str(t).ok())
+                .unwrap_or_default();
+            if let (Some(body), Some(fields)) = (body.as_object_mut(), fields.as_object()) {
+                body.extend(fields.clone());
+            }
+            (body, false)
+        }
+        None => (fields.clone(), true),
+    };
+    db.query(
+        "INSERT INTO message (channel_id, message_id, body, partial, deleted, revision)
+         VALUES (?1, ?2, ?3, ?4, 0, ?5)
+         ON CONFLICT (channel_id, message_id) DO UPDATE SET body = excluded.body,
+           revision = excluded.revision",
+        &[
+            key(channel_id),
+            key(message_id),
+            body.to_string().into(),
+            partial.into(),
+            Arg::Int(revision),
+        ],
+    )?;
+    Ok(())
+}
+
+/// Applies a reaction change to a cached, undeleted message; reactions on
+/// messages the store never saw are dropped.
+pub(super) fn react(
+    db: &mut dyn Db,
+    channel_id: u64,
+    message_id: u64,
+    change: &Reaction,
+    revision: i64,
+) -> Result<()> {
+    let rows = db.query(
+        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0",
+        &[key(channel_id), key(message_id)],
+    )?;
+    let Some(mut body) = rows
+        .first()
+        .and_then(|r| r[0].text())
+        .and_then(|t| serde_json::from_str::<Value>(t).ok())
+    else {
+        return Ok(());
+    };
+    change.apply_to(&mut body);
+    db.query(
+        "UPDATE message SET body = ?3, revision = ?4 WHERE channel_id = ?1 AND message_id = ?2",
+        &[
+            key(channel_id),
+            key(message_id),
+            body.to_string().into(),
+            Arg::Int(revision),
+        ],
+    )?;
+    Ok(())
+}
+
+fn fill_missing(target: &mut Value, source: &Value) {
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
+    if let (Some(target), Some(source)) = (target.as_object_mut(), source.as_object()) {
+        for (key, value) in source {
+            target.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
+pub(super) fn id_of(value: &Value) -> u64 {
+    value.as_str().and_then(|s| s.parse().ok()).unwrap_or(0)
+}

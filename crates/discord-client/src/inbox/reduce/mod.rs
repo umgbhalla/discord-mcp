@@ -1,0 +1,204 @@
+//! The account state a gateway session keeps current, and the store
+//! operations each dispatch implies. Requirement IDs: docs/target/requirements/04-unread-state.md. Pure and Wasm-safe: the native live
+//! tools read [`State`] directly, and the inbox store applies the [`Op`]s
+//! [`State::apply`] returns. Time is passed in as a snowflake so that
+//! nothing here reads a clock.
+//! <https://docs.discord.food/topics/read-state>
+
+mod channel;
+mod guild;
+mod member;
+mod message;
+mod reaction;
+mod read_state;
+mod ready;
+mod relationship;
+mod settings;
+mod thread;
+
+use crate::inbox::perms::Overwrite;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+use settings::Settings;
+
+pub use member::FoundUser;
+pub use reaction::Reaction;
+pub use read_state::Unread;
+
+/// A change the inbox store applies, in dispatch order, inside one
+/// transaction per dispatch.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    /// READY started a new session for this account. Access evidence from
+    /// earlier sessions no longer counts until a scope is restated.
+    Baseline {
+        account_id: String,
+    },
+    Scope(ScopeRecord),
+    /// The channel was deleted or its guild left.
+    ScopeGone {
+        channel_id: u64,
+    },
+    /// The guild is unavailable: its scopes' access is unknown.
+    ScopeUncertain {
+        guild_id: u64,
+    },
+    ReadState {
+        channel_id: u64,
+        last_acked_id: u64,
+        mention_count: Option<u64>,
+    },
+    /// A newer message exists, without its content (large guilds).
+    Activity {
+        channel_id: u64,
+        message_id: u64,
+    },
+    Message {
+        channel_id: u64,
+        message_id: u64,
+        body: Value,
+        mentions_me: bool,
+        /// The nonce of a message the account itself sent.
+        own_nonce: Option<String>,
+    },
+    /// The fields present in an update; absent ones are unchanged.
+    MessagePatch {
+        channel_id: u64,
+        message_id: u64,
+        fields: Value,
+    },
+    MessageDelete {
+        channel_id: u64,
+        message_ids: Vec<u64>,
+    },
+    /// A reaction changed on a message; applied only to a cached message.
+    Reaction {
+        channel_id: u64,
+        message_id: u64,
+        change: Reaction,
+    },
+}
+
+/// A channel, thread or DM and what the account may do there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeRecord {
+    pub channel_id: u64, // N1-N20: read-state fields.
+    pub guild_id: Option<u64>,
+    pub guild_name: Option<String>,
+    pub parent_id: Option<u64>,
+    pub kind: &'static str,
+    pub name: String,
+    pub last_message_id: u64,
+    /// `None` when the session lacks the data to decide. Unknown access
+    /// fails closed without claiming the scope is gone.
+    pub access: Option<Grants>,
+    pub muted: bool,
+}
+
+/// What the account may do in a scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Grants {
+    pub view: bool, // N80-N97: access grants.
+    pub history: bool,
+    pub send: bool,
+}
+
+impl Grants {
+    const ALL: Self = Self {
+        view: true,
+        history: true,
+        send: true,
+    };
+}
+
+#[derive(Default)]
+pub struct State {
+    my_id: String, // N1-N122: in-memory read state, mutes, mention counts and visibility.
+    guild_names: HashMap<String, String>,
+    guilds: HashMap<String, GuildAccess>,
+    channels: HashMap<String, ChannelInfo>,
+    read_states: HashMap<String, ReadState>,
+    /// Notification settings by guild ID; `""` holds the DM settings.
+    settings: HashMap<String, Settings>,
+    /// The user's own roles by guild ID.
+    my_roles: HashMap<String, HashSet<String>>,
+    blocked: HashSet<String>,
+    users: HashMap<String, KnownUser>,
+    /// Role ID -> name, across all guilds (snowflakes are globally unique).
+    role_names: HashMap<String, String>,
+}
+
+/// What a guild's permissions depend on besides channel overwrites.
+#[derive(Default)]
+struct GuildAccess {
+    owner_id: String, // N80-N97
+    /// Role ID -> permission bits; the guild ID is @everyone.
+    roles: HashMap<String, u64>,
+}
+
+struct ChannelInfo {
+    /// `#name` for guild channels, `@user` for DMs.
+    name: String, // N88-N90
+    guild_id: Option<String>,
+    /// Category of a channel, or channel of a thread.
+    parent_id: Option<String>,
+    last_message_id: u64,
+    kind: u64,
+    overwrites: Vec<Overwrite>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReadState {
+    last_acked_id: u64, // N1-N20
+    mention_count: u64,
+}
+
+struct KnownUser {
+    username: String,
+    display_name: Option<String>,
+}
+
+impl State {
+    /// Applies a gateway dispatch at instant `now` and returns what the
+    /// inbox store has to change.
+    pub fn apply(&mut self, event: &str, data: &Value, now: u64) -> Vec<Op> {
+        match event {
+            "READY" => self.on_ready(data, now),
+            "GUILD_CREATE" => self.on_guild_create(data, now),
+            "GUILD_UPDATE" => self.on_guild_update(data, now),
+            "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.on_role_update(data, now),
+            "GUILD_ROLE_DELETE" => self.on_role_delete(data, now),
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+                self.on_channel_update(data, now)
+            }
+            "THREAD_LIST_SYNC" => self.on_thread_list_sync(data, now),
+            "CHANNEL_DELETE" | "THREAD_DELETE" => self.on_channel_delete(data),
+            "GUILD_DELETE" => self.on_guild_delete(data),
+            // In large guilds Discord sends new message IDs this way instead
+            // of MESSAGE_CREATE.
+            "PASSIVE_UPDATE_V2" => self.on_passive_update(data),
+            "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
+            "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
+            "RELATIONSHIP_ADD" => self.on_relationship_add(data),
+            "RELATIONSHIP_REMOVE" => self.on_relationship_remove(data),
+            "MESSAGE_CREATE" => self.on_message(data, now),
+            "MESSAGE_UPDATE" => Self::on_message_update(data),
+            "MESSAGE_DELETE" => Self::on_message_delete(data),
+            "MESSAGE_DELETE_BULK" => Self::on_message_delete_bulk(data),
+            "MESSAGE_REACTION_ADD"
+            | "MESSAGE_REACTION_REMOVE"
+            | "MESSAGE_REACTION_REMOVE_EMOJI"
+            | "MESSAGE_REACTION_REMOVE_ALL" => self.on_reaction(event, data),
+            "MESSAGE_ACK" => self.on_ack(data),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn my_id(&self) -> &str {
+        &self.my_id
+    }
+}
+
+#[cfg(test)]
+mod tests;

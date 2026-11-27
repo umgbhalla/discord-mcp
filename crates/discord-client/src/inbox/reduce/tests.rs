@@ -1,0 +1,187 @@
+use serde_json::json;
+
+use super::*;
+use crate::inbox::perms;
+
+const NOW: u64 = 1 << 60;
+
+fn ready_with_roles() -> Value {
+    json!({
+        "user": {"id": "1"},
+        "guilds": [{"id": "10", "properties": {"name": "G", "owner_id": "9"},
+            "roles": [
+                {"id": "10", "name": "@everyone", "permissions": (perms::VIEW_CHANNEL | perms::READ_MESSAGE_HISTORY | perms::SEND_MESSAGES).to_string()},
+                {"id": "77", "name": "Mods", "permissions": "0"},
+            ],
+            "channels": [
+                {"id": "100", "name": "general", "type": 0, "last_message_id": "500"},
+                {"id": "101", "name": "secret", "type": 0, "permission_overwrites": [
+                    {"id": "10", "type": 0, "allow": "0", "deny": (perms::VIEW_CHANNEL).to_string()},
+                    {"id": "77", "type": 0, "allow": (perms::VIEW_CHANNEL).to_string(), "deny": "0"},
+                ]},
+            ]}],
+        "merged_members": [[{"user_id": "1", "roles": ["77"]}]],
+        "private_channels": [{"id": "200", "type": 1, "recipients": [{"id": "2", "username": "bob"}]}],
+        "read_state": {"entries": [{"id": "100", "last_message_id": "400", "mention_count": 2}]},
+    })
+}
+
+fn scope_of(ops: &[Op], id: u64) -> Option<&ScopeRecord> {
+    ops.iter().find_map(|op| match op {
+        Op::Scope(s) if s.channel_id == id => Some(s),
+        _ => None,
+    })
+}
+
+#[test]
+fn ready_states_every_scope_with_access() {
+    let mut state = State::default();
+    let ops = state.apply("READY", &ready_with_roles(), NOW);
+    assert_eq!(
+        ops[0],
+        Op::Baseline {
+            account_id: "1".into()
+        }
+    );
+    assert!(scope_of(&ops, 100).unwrap().access.unwrap().history);
+    // The role overwrite opens the channel @everyone can't see.
+    assert!(scope_of(&ops, 101).unwrap().access.unwrap().view);
+    assert_eq!(scope_of(&ops, 200).unwrap().kind, "dm");
+    assert!(ops.contains(&Op::ReadState {
+        channel_id: 100,
+        last_acked_id: 400,
+        mention_count: Some(2)
+    }));
+
+    // Losing the role revokes the private channel only.
+    let ops = state.apply(
+        "GUILD_MEMBER_UPDATE",
+        &json!({"guild_id": "10", "user": {"id": "1"}, "roles": []}),
+        NOW,
+    );
+    assert!(!scope_of(&ops, 101).unwrap().access.unwrap().view);
+    assert!(scope_of(&ops, 100).unwrap().access.unwrap().view);
+}
+
+#[test]
+fn guild_without_roles_is_unknown_not_denied() {
+    let mut state = State::default();
+    let ops = state.apply(
+        "READY",
+        &json!({"user": {"id": "1"}, "guilds": [{"id": "10", "channels": [{"id": "100", "name": "x"}]}]}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 100).unwrap().access, None);
+}
+
+#[test]
+fn reactions_update_cached_counts() {
+    let mut state = State {
+        my_id: "1".into(),
+        ..State::default()
+    };
+    let thumbs = json!({"id": null, "name": "👍"});
+    let custom = json!({"id": "9", "name": "blob"});
+    let mut body = json!({"id": "5", "reactions": [
+        {"emoji": thumbs, "count": 1, "count_details": {"normal": 1, "burst": 0}, "me": false, "me_burst": false}
+    ]});
+    let event = |state: &mut State, t: &str, d: Value| match state.apply(t, &d, 0).as_slice() {
+        [
+            Op::Reaction {
+                channel_id: 2,
+                message_id: 5,
+                change,
+            },
+        ] => change.clone(),
+        other => panic!("{other:?}"),
+    };
+    event(
+        &mut state,
+        "MESSAGE_REACTION_ADD",
+        json!({"channel_id": "2", "message_id": "5", "user_id": "1", "emoji": thumbs}),
+    )
+    .apply_to(&mut body);
+    assert_eq!(body["reactions"][0]["count"], 2);
+    assert_eq!(body["reactions"][0]["me"], true);
+    event(&mut state, "MESSAGE_REACTION_ADD", json!({"channel_id": "2", "message_id": "5", "user_id": "3", "emoji": custom, "burst": true}))
+        .apply_to(&mut body);
+    assert_eq!(body["reactions"][1]["count_details"]["burst"], 1);
+    assert_eq!(body["reactions"][1]["me_burst"], false);
+    event(&mut state, "MESSAGE_REACTION_REMOVE", json!({"channel_id": "2", "message_id": "5", "user_id": "3", "emoji": custom, "burst": true}))
+        .apply_to(&mut body);
+    assert_eq!(
+        body["reactions"].as_array().unwrap().len(),
+        1,
+        "a reaction at zero disappears"
+    );
+    event(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE_EMOJI",
+        json!({"channel_id": "2", "message_id": "5", "emoji": thumbs}),
+    )
+    .apply_to(&mut body);
+    assert_eq!(body["reactions"], json!([]));
+    event(
+        &mut state,
+        "MESSAGE_REACTION_REMOVE",
+        json!({"channel_id": "2", "message_id": "5", "user_id": "1", "emoji": thumbs}),
+    )
+    .apply_to(&mut body);
+    assert_eq!(
+        body["reactions"],
+        json!([]),
+        "removing an absent reaction is a no-op"
+    );
+}
+
+#[test]
+fn messages_edits_and_deletes_become_ops() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "MESSAGE_CREATE",
+        &json!({"id": "600", "channel_id": "100", "guild_id": "10", "author": {"id": "2"}, "mentions": [{"id": "1"}]}),
+        NOW,
+    );
+    assert!(matches!(
+        ops[0],
+        Op::Message {
+            message_id: 600,
+            mentions_me: true,
+            ..
+        }
+    ));
+    assert!(ops.contains(&Op::ReadState {
+        channel_id: 100,
+        last_acked_id: 400,
+        mention_count: Some(3)
+    }));
+    let own = state.apply(
+        "MESSAGE_CREATE",
+        &json!({"id": "601", "channel_id": "100", "guild_id": "10", "author": {"id": "1"}, "nonce": "n1"}),
+        NOW,
+    );
+    assert!(matches!(&own[0], Op::Message { own_nonce: Some(n), .. } if n == "n1"));
+    let ops = state.apply(
+        "MESSAGE_DELETE_BULK",
+        &json!({"channel_id": "100", "ids": ["600", "601"]}),
+        NOW,
+    );
+    assert_eq!(
+        ops,
+        [Op::MessageDelete {
+            channel_id: 100,
+            message_ids: vec![600, 601]
+        }]
+    );
+    let gone = state.apply("GUILD_DELETE", &json!({"id": "10"}), NOW);
+    assert!(gone.contains(&Op::ScopeGone { channel_id: 101 }));
+    assert_eq!(
+        state.apply(
+            "GUILD_DELETE",
+            &json!({"id": "11", "unavailable": true}),
+            NOW
+        ),
+        [Op::ScopeUncertain { guild_id: 11 }]
+    );
+}

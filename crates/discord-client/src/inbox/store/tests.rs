@@ -1,0 +1,278 @@
+use super::{Fence, Op, Reserved, SearchScope, Store};
+use crate::inbox::{
+    coverage::Interval,
+    native_db::NativeDb,
+    reduce::{Grants, Reaction, ScopeRecord},
+};
+use serde_json::json;
+
+const ME: u64 = 1;
+type TestStore = Store<NativeDb>;
+
+fn memory() -> TestStore {
+    Store::new(NativeDb::in_memory().unwrap(), ME).unwrap()
+}
+
+fn scope(channel_id: u64, view: bool) -> Op {
+    Op::Scope(ScopeRecord {
+        channel_id,
+        guild_id: Some(10),
+        guild_name: Some("G".into()),
+        parent_id: None,
+        kind: "text",
+        name: "#general".into(),
+        last_message_id: 500,
+        access: Some(Grants {
+            view,
+            history: view,
+            send: view,
+        }),
+        muted: false,
+    })
+}
+
+fn message(id: u64, content: &str) -> Op {
+    Op::Message {
+        channel_id: 100,
+        message_id: id,
+        body: json!({"id": id.to_string(), "channel_id": "100", "content": content, "author": {"id": "2", "username": "bob"}}),
+        mentions_me: true,
+        own_nonce: None,
+    }
+}
+
+fn baseline(store: &TestStore) -> i64 {
+    let ops = [
+        Op::Baseline {
+            account_id: ME.to_string(),
+        },
+        scope(100, true),
+    ];
+    store.apply(0, &ops).unwrap()
+}
+
+fn fence_now(store: &TestStore, session: i64) -> Fence {
+    Fence {
+        session,
+        acl_generation: store.scope(100).unwrap().unwrap().acl_generation,
+        start_revision: store.revision().unwrap(),
+    }
+}
+
+#[test]
+fn ids_beyond_2_pow_53_round_trip_and_order() {
+    let store = memory();
+    let session = baseline(&store);
+    let (low, high) = (1_568_252_501_185_003_621_u64, 1_568_252_501_185_003_622_u64);
+    store
+        .apply(session, &[message(high, "b"), message(low, "a")])
+        .unwrap();
+    let newest = store.history(100, 0, u64::MAX, 1).unwrap();
+    assert_eq!(newest[0]["id"], high.to_string());
+    assert_eq!(store.mentions(session, 1).unwrap(), [(100, high)]);
+}
+
+#[test]
+fn duplicate_dispatch_keeps_one_message_and_mention() {
+    let store = memory();
+    let session = baseline(&store);
+    store.apply(session, &[message(600, "hi")]).unwrap();
+    store.apply(session, &[message(600, "hi")]).unwrap();
+    assert_eq!(store.mentions(session, 10).unwrap(), [(100, 600)]);
+    assert_eq!(store.history(100, 0, u64::MAX, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn failed_dispatch_rolls_back_projection_and_revision() {
+    let store = memory();
+    let session = baseline(&store);
+    let revision = store.revision().unwrap();
+    store
+        .fail_after_ops
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        store
+            .apply(session, &[message(600, "a"), message(601, "b")])
+            .is_err()
+    );
+    assert_eq!(store.revision().unwrap(), revision);
+    assert!(store.message(100, 600).unwrap().is_none());
+}
+
+#[test]
+fn late_page_never_resurrects_or_reverts() {
+    let store = memory();
+    let session = baseline(&store);
+    let fence = fence_now(&store, session);
+    // While the page is in flight: an edit of 601 and a delete of 602.
+    store
+        .apply(
+            session,
+            &[
+                Op::MessagePatch {
+                    channel_id: 100,
+                    message_id: 601,
+                    fields: json!({"content": "edited"}),
+                },
+                Op::MessageDelete {
+                    channel_id: 100,
+                    message_ids: vec![602],
+                },
+            ],
+        )
+        .unwrap();
+    let page = [
+        json!({"id": "602", "content": "old", "author": {"id": "2"}}),
+        json!({"id": "601", "content": "old", "author": {"id": "2", "username": "bob"}}),
+    ];
+    let interval = Interval::from_page(&[602, 601], 602, false);
+    assert!(
+        store
+            .merge_page(100, fence, &page, interval, false)
+            .unwrap()
+    );
+    assert!(store.message(100, 602).unwrap().is_none());
+    let edited = store.message(100, 601).unwrap().unwrap();
+    assert_eq!(edited["content"], "edited");
+    assert_eq!(edited["author"]["username"], "bob");
+    let thumbs = json!({"id": null, "name": "👍"});
+    let reaction = |message_id| Op::Reaction {
+        channel_id: 100,
+        message_id,
+        change: Reaction::Add {
+            emoji: thumbs.clone(),
+            me: true,
+            burst: false,
+        },
+    };
+    store
+        .apply(session, &[reaction(601), reaction(999)])
+        .unwrap();
+    let reacted = store.message(100, 601).unwrap().unwrap();
+    assert_eq!(reacted["reactions"][0]["count"], 1);
+    assert_eq!(reacted["reactions"][0]["me"], true);
+    assert!(
+        store.message(100, 999).unwrap().is_none(),
+        "no row for an uncached message"
+    );
+    assert_eq!(
+        store.coverage(100).unwrap(),
+        [Interval {
+            lo: 600,
+            hi: 602,
+            terminal: false
+        }]
+    );
+}
+
+#[test]
+fn revocation_purges_and_fences_pages() {
+    let store = memory();
+    let session = baseline(&store);
+    store.apply(session, &[message(600, "secret")]).unwrap();
+    let fence = fence_now(&store, session);
+    store.apply(session, &[scope(100, false)]).unwrap();
+    assert!(store.message(100, 600).unwrap().is_none());
+    assert!(store.mentions(session, 10).unwrap().is_empty());
+    // A page fetched before the revocation can't restore anything.
+    let page = [json!({"id": "600", "content": "secret"})];
+    assert!(!store.merge_page(100, fence, &page, None, false).unwrap());
+    assert!(store.message(100, 600).unwrap().is_none());
+    assert!(
+        store
+            .search(session, SearchScope::Guild(10), "secret", None, 5)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn new_session_unverifies_old_scopes_and_head_extends_coverage() {
+    let store = memory();
+    let first = baseline(&store);
+    let fence = Fence {
+        start_revision: 0,
+        ..fence_now(&store, first)
+    };
+    let page = [json!({"id": "500", "content": "x"})];
+    store
+        .merge_page(
+            100,
+            fence,
+            &page,
+            Interval::from_page(&[500], 500, false),
+            false,
+        )
+        .unwrap();
+    store.apply(first, &[message(600, "next")]).unwrap();
+    assert_eq!(store.coverage(100).unwrap()[0].hi, 600);
+    assert_eq!(
+        store
+            .search(first, SearchScope::Channel(100), "NEX", None, 5)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let second = store
+        .apply(
+            first,
+            &[Op::Baseline {
+                account_id: ME.to_string(),
+            }],
+        )
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(store.scope(100).unwrap().unwrap().session, first);
+    assert!(store.inbox_scopes(second, 10).unwrap().is_empty());
+}
+
+#[test]
+fn replies_are_journaled_once_and_reconciled_by_echo() {
+    let store = memory();
+    let session = baseline(&store);
+    let reserve = |fingerprint: &str| {
+        store
+            .reserve_reply("r1", 100, 500, fingerprint, "n1", 0)
+            .unwrap()
+    };
+    assert!(matches!(reserve("f"), Reserved::New { .. }));
+    assert!(matches!(reserve("other"), Reserved::Conflict));
+    // A retry while the first is unresolved is ambiguous, never re-sent.
+    assert!(matches!(reserve("f"), Reserved::Existing(row) if row.state == "ambiguous"));
+    let echo = Op::Message {
+        channel_id: 100,
+        message_id: 700,
+        body: json!({"id": "700", "content": "ok", "message_reference": {"message_id": "500"}}),
+        mentions_me: false,
+        own_nonce: Some("n1".into()),
+    };
+    store.apply(session, &[echo]).unwrap();
+    let row = store
+        .resolve_reply("r1", "ambiguous", None, Some("timeout"), 1)
+        .unwrap();
+    assert_eq!(
+        (row.state.as_str(), row.message_id),
+        ("confirmed", Some(700))
+    );
+}
+
+#[test]
+fn cursors_bind_to_their_query_and_expire() {
+    let store = memory();
+    store
+        .put_cursor(
+            "c1",
+            "history|100",
+            Some(100),
+            &json!({"before": "5"}),
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(
+        store.cursor("c1", "history|100", 10).unwrap(),
+        Some(json!({"before": "5"}))
+    );
+    assert_eq!(store.cursor("c1", "history|101", 10).unwrap(), None);
+    assert_eq!(store.cursor("c1", "history|100", 2_000).unwrap(), None);
+}

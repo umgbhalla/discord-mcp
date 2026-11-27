@@ -1,0 +1,80 @@
+use super::{Op, ReadState, Settings, State, relationship::BLOCKED};
+use crate::json::ValueExt;
+use serde_json::Value;
+
+/// Entries of a READY "versioned array" (`{entries, partial, version}`),
+/// which older payloads send as a plain array.
+fn versioned(value: &Value) -> std::slice::Iter<'_, Value> {
+    value.get("entries").unwrap_or(value).items() // N16: READY versioned arrays.
+}
+
+impl State {
+    pub(super) fn on_ready(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        *self = Self::from_ready(data); // N21-N55, N110-N122: event reducer.
+        let mut ops = vec![Op::Baseline {
+            account_id: self.my_id.clone(),
+        }];
+        let ids: Vec<String> = self.channels.keys().cloned().collect();
+        ops.extend(self.scopes(ids.iter().map(String::as_str), now));
+        ops.extend(self.read_states.iter().map(|(id, read)| Op::ReadState {
+            channel_id: id.parse().unwrap_or(0),
+            last_acked_id: read.last_acked_id,
+            mention_count: Some(read.mention_count),
+        }));
+        ops
+    }
+
+    fn from_ready(ready: &Value) -> Self {
+        let mut state = Self {
+            my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
+            ..Self::default()
+        };
+        for user in ready["users"].items() {
+            state.add_user(user);
+        }
+        for relationship in ready["relationships"].items() {
+            state.add_user(&relationship["user"]);
+            if relationship["type"] == BLOCKED {
+                state.blocked.insert(relationship["id"].string());
+            }
+        }
+        // merged_members has the user's own member object for each guild,
+        // in the order of `guilds`.
+        let members = ready["merged_members"]
+            .items()
+            .map(Some)
+            .chain(std::iter::repeat(None));
+        for (guild, members) in ready["guilds"].items().zip(members) {
+            state.add_guild(guild);
+            let me = members.into_iter().flat_map(ValueExt::items).find(|m| {
+                m["user_id"].as_str().or_else(|| m["user"]["id"].as_str()) == Some(&state.my_id)
+            });
+            if let Some(me) = me {
+                let roles = me["roles"].items().map(ValueExt::string).collect();
+                state.my_roles.insert(guild["id"].string(), roles);
+            }
+        }
+        for channel in ready["private_channels"].items() {
+            for user in channel["recipients"].items() {
+                state.add_user(user);
+            }
+            state.add_channel(channel, None);
+        }
+        for read in versioned(&ready["read_state"]) {
+            // Type 0 is channel messages; others track events, badges, etc.
+            if read["read_state_type"].as_u64().unwrap_or(0) == 0 {
+                let read_state = ReadState {
+                    last_acked_id: read["last_message_id"].snowflake(),
+                    mention_count: read["mention_count"].as_u64().unwrap_or(0),
+                };
+                state.read_states.insert(read["id"].string(), read_state);
+            }
+        }
+        for settings in versioned(&ready["user_guild_settings"]) {
+            state
+                .settings
+                .insert(settings["guild_id"].string(), Settings::from_json(settings));
+        }
+        state
+    }
+}

@@ -1,0 +1,195 @@
+use super::{ChannelInfo, Grants, Op, ScopeRecord, State};
+use crate::json::ValueExt;
+use crate::{
+    inbox::perms::{self, Overwrite},
+    model::channel_kind,
+};
+use serde_json::Value;
+use std::collections::HashSet;
+
+const CATEGORY: u64 = 4; // N89: channel type 4.
+
+const fn is_thread(kind: u64) -> bool {
+    matches!(kind, 10..=12) // N84-N87
+}
+
+impl State {
+    pub(super) fn on_channel_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        self.add_channel(data, data["guild_id"].opt_string());
+        let id = data["id"].string();
+        let mut affected = vec![id.clone()];
+        affected.extend(self.children_of(&id));
+        self.scopes(affected.iter().map(String::as_str), now)
+    }
+
+    pub(super) fn on_channel_delete(&mut self, data: &Value) -> Vec<Op> {
+        let id = data["id"].string();
+        let mut gone = vec![id.clone()];
+        gone.extend(
+            self.children_of(&id)
+                .into_iter()
+                .filter(|c| self.channels.get(c).is_some_and(|c| is_thread(c.kind))),
+        );
+        for channel in &gone {
+            self.channels.remove(channel);
+            self.read_states.remove(channel);
+        }
+        gone.iter()
+            .map(|id| Op::ScopeGone {
+                channel_id: id.parse().unwrap_or(0),
+            })
+            .collect()
+    }
+
+    /// The guild of a known server channel or thread.
+    pub fn guild_of(&self, channel_id: &str) -> Option<String> {
+        self.channels.get(channel_id)?.guild_id.clone() // N84-N87
+    }
+
+    /// The scope of a known channel, with current access.
+    pub fn scope(&self, id: &str, now: u64) -> Option<ScopeRecord> {
+        let channel = self.channels.get(id)?; // N122
+        if channel.kind == CATEGORY {
+            return None;
+        }
+        Some(ScopeRecord {
+            channel_id: id.parse().ok()?,
+            guild_id: channel.guild_id.as_deref().and_then(|g| g.parse().ok()),
+            guild_name: channel
+                .guild_id
+                .as_ref()
+                .and_then(|g| self.guild_names.get(g).cloned()),
+            parent_id: channel.parent_id.as_deref().and_then(|p| p.parse().ok()),
+            kind: if channel.guild_id.is_none() {
+                if channel.kind == 3 { "group_dm" } else { "dm" }
+            } else {
+                channel_kind(channel.kind)
+            },
+            name: channel.name.clone(),
+            last_message_id: channel.last_message_id,
+            access: self.access(channel),
+            muted: self.is_muted(id, channel, now),
+        })
+    }
+
+    pub(super) fn scopes<'a>(&self, ids: impl Iterator<Item = &'a str>, now: u64) -> Vec<Op> {
+        ids.filter_map(|id| self.scope(id, now)) // N80-N97
+            .map(Op::Scope)
+            .collect()
+    }
+
+    pub(super) fn guild_scopes(&self, guild_id: &str, now: u64) -> Vec<Op> {
+        let ids = if guild_id.is_empty() {
+            self.channels // N80-N97
+                .iter()
+                .filter(|(_, c)| c.guild_id.is_none())
+                .map(|(id, _)| id.clone())
+                .collect()
+        } else {
+            self.channels_of(guild_id)
+        };
+        self.scopes(ids.iter().map(String::as_str), now)
+    }
+
+    pub(super) fn channels_of(&self, guild_id: &str) -> Vec<String> {
+        self.channels // N89
+            .iter()
+            .filter(|(_, c)| c.guild_id.as_deref() == Some(guild_id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// Threads of a channel, and channels of a category.
+    fn children_of(&self, id: &str) -> Vec<String> {
+        self.channels // N84-N87
+            .iter()
+            .filter(|(_, c)| c.parent_id.as_deref() == Some(id))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    fn access(&self, channel: &ChannelInfo) -> Option<Grants> {
+        let Some(guild_id) = channel.guild_id.as_deref() else {
+            return Some(Grants::ALL); // N80-N97: VIEW_CHANNEL, history, thread membership and nsfw.
+        };
+        let guild = self.guilds.get(guild_id).filter(|g| !g.roles.is_empty())?;
+        let none = HashSet::new();
+        let my_roles = self.my_roles.get(guild_id).unwrap_or(&none);
+        let base = perms::base(
+            guild_id,
+            &guild.owner_id,
+            &self.my_id,
+            &guild.roles,
+            my_roles,
+        );
+        let (target, thread) = if is_thread(channel.kind) {
+            (
+                channel
+                    .parent_id
+                    .as_deref()
+                    .and_then(|p| self.channels.get(p))?,
+                true,
+            )
+        } else {
+            (channel, false)
+        };
+        let p = perms::in_channel(base, &target.overwrites, guild_id, &self.my_id, my_roles);
+        let has = |bit| p & bit != 0;
+        let voice = matches!(target.kind, 2 | 13);
+        Some(Grants {
+            view: has(perms::VIEW_CHANNEL) && (!voice || has(perms::CONNECT)),
+            history: has(perms::VIEW_CHANNEL)
+                && has(perms::READ_MESSAGE_HISTORY)
+                && (!voice || has(perms::CONNECT)),
+            send: has(if thread {
+                perms::SEND_MESSAGES_IN_THREADS
+            } else {
+                perms::SEND_MESSAGES
+            }),
+        })
+    }
+
+    pub(super) fn add_channel(&mut self, channel: &Value, guild_id: Option<String>) {
+        let Some(id) = channel["id"].opt_string() else {
+            return; // N88-N90
+        };
+        let name = match channel["name"].as_str().filter(|n| !n.is_empty()) {
+            Some(name) if guild_id.is_some() => format!("#{name}"),
+            Some(name) => name.to_owned(),
+            None => self.dm_name(channel),
+        };
+        let previous = self.channels.get(&id);
+        // Updates may leave out the last message ID.
+        let last_message_id = previous
+            .map_or(0, |c| c.last_message_id)
+            .max(channel["last_message_id"].snowflake());
+        let overwrites = if channel["permission_overwrites"].is_array() {
+            Overwrite::parse_all(channel)
+        } else {
+            previous.map(|c| c.overwrites.clone()).unwrap_or_default()
+        };
+        let info = ChannelInfo {
+            name,
+            guild_id,
+            parent_id: channel["parent_id"].opt_string(),
+            last_message_id,
+            kind: channel["type"].as_u64().unwrap_or(0),
+            overwrites,
+        };
+        self.channels.insert(id, info);
+    }
+
+    /// Names a DM after its recipients (`recipient_ids` in READY).
+    fn dm_name(&self, channel: &Value) -> String {
+        let ids = channel["recipient_ids"] // N98-N108
+            .items()
+            .map(ValueExt::string)
+            .chain(channel["recipients"].items().map(|u| u["id"].string()));
+        ids.map(|id| match self.users.get(&id) {
+            Some(user) => format!("@{}", user.username),
+            None => id,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+    }
+}
