@@ -425,6 +425,19 @@ fn validate_message_cursor(query: &Query) -> Result<()> {
     Ok(())
 }
 
+/// Percent-encodes a path segment, keeping `:` for `name:id` emoji.
+fn percent_encode(segment: &str) -> String {
+    segment
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,17 +495,4 @@ mod tests {
                 .is_none()
         );
     }
-}
-
-/// Percent-encodes a path segment, keeping `:` for `name:id` emoji.
-fn percent_encode(segment: &str) -> String {
-    segment
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
-                char::from(b).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
 }
