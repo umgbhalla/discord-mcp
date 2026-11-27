@@ -136,6 +136,8 @@ A separate release-artifact smoke test measured 7.5 ms p50 and 11.6 ms p95 on
 direct loopback, and 10.4 ms p50 and 20.3 ms p95 through the local binding.
 When the fixture sent HTTP 429 headers after 4.75 seconds and stalled the body,
 the Worker reported the upstream rate limit as an MCP tool error in 5.01 seconds.
+The final 33-scenario run also verified that fixture overrides on the public
+route produce a configuration error.
 
 ## Protocol versions
 
