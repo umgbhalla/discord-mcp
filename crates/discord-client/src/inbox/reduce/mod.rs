@@ -110,6 +110,7 @@ pub struct ScopeRecord {
     pub access: Option<Grants>,
     pub muted: bool,
     pub inbox_visible: bool,
+    pub mentions_only: bool,
     pub mute_until: Option<u64>,
     pub pin: Option<i64>,
 }
@@ -138,6 +139,7 @@ pub struct State {
     channels: HashMap<String, ChannelInfo>,
     read_states: HashMap<String, ReadState>,
     read_version: Option<u64>,
+    notification_flags: u64,
     /// Notification settings by guild ID; `""` holds the DM settings.
     settings: HashMap<String, Settings>,
     /// The user's own roles by guild ID.
@@ -153,6 +155,7 @@ pub struct State {
 /// What a guild's permissions depend on besides channel overwrites.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct GuildAccess {
+    default_notifications: Option<u64>,
     owner_id: String, // N80-N97
     /// Role ID -> permission bits; the guild ID is @everyone.
     roles: HashMap<String, u64>,
@@ -222,6 +225,7 @@ impl State {
             "PASSIVE_UPDATE_V1" | "PASSIVE_UPDATE_V2" | "CHANNEL_UNREAD_UPDATE" => {
                 self.on_passive_update(data, now)
             }
+            "NOTIFICATION_SETTINGS_UPDATE" => self.on_notifications(data, now),
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
             "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.on_relationship_add(data),

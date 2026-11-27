@@ -101,3 +101,6 @@ pub(super) const V7: &[&str] = &[
     "ALTER TABLE read_state ADD COLUMN flags INTEGER",
     "ALTER TABLE read_state ADD COLUMN last_viewed INTEGER",
 ];
+
+pub(super) const V8: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN mentions_only INTEGER NOT NULL DEFAULT 0"];

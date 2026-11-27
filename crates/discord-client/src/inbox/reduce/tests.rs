@@ -269,3 +269,25 @@ fn timed_mutes_respect_offsets_and_fractional_seconds() {
     );
     assert!(micros("2026-02-30T00:00:00Z").is_none());
 }
+
+#[test]
+fn notification_overrides_and_low_importance_mentions() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["notification_settings"] = json!({"flags":48});
+    data["read_state"]["entries"][0]["mention_count"] = json!(0);
+    data["user_guild_settings"] =
+        json!([{"guild_id":"10","version":3,"flags":4096,"message_notifications":0}]);
+    state.apply("READY", &data, NOW);
+    assert!(state.unread(true, NOW).is_empty());
+    state.apply(
+        "USER_GUILD_SETTINGS_UPDATE",
+        &json!({"guild_id":"10","version":2,"flags":2048}),
+        NOW,
+    );
+    assert!(state.unread(true, NOW).is_empty());
+    let m = json!({"id":"600","channel_id":"100","guild_id":"10","author":{"id":"2"}});
+    state.apply("MESSAGE_CREATE", &m, NOW);
+    let row = &state.unread(false, NOW)[0];
+    assert_eq!((row.mentions, row.flags), (Some(1), Some(4)));
+}

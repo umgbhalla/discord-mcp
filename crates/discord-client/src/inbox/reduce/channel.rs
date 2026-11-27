@@ -62,6 +62,7 @@ impl State {
         if channel.kind == CATEGORY {
             return None;
         }
+        let (mentions_only, subscribed) = self.unread_policy(id, channel);
         Some(ScopeRecord {
             channel_id: id.parse().ok()?,
             guild_id: channel.guild_id.as_deref().and_then(|g| g.parse().ok()),
@@ -81,7 +82,9 @@ impl State {
             pin: channel.pin,
             mute_until: self.mute_until(id, channel),
             muted: self.is_muted(id, channel, now),
-            inbox_visible: !channel.message_request
+            mentions_only,
+            inbox_visible: subscribed
+                && !channel.message_request
                 && !channel.spam
                 && (!is_thread(channel.kind) || (channel.joined && !channel.archived)),
         })

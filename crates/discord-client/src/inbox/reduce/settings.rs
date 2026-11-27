@@ -5,6 +5,8 @@ use std::collections::HashMap;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Settings {
+    pub(super) raw: Value,
+    overrides: HashMap<String, Value>,
     muted: Option<Mute>, // N56-N78
     muted_channels: HashMap<String, Mute>,
     pub(super) suppress_everyone: bool,
@@ -18,6 +20,11 @@ struct Mute(u64); // N71-N78: mute state.
 impl Settings {
     pub(super) fn from_json(settings: &Value) -> Self {
         Self {
+            raw: settings.clone(),
+            overrides: settings["channel_overrides"]
+                .items()
+                .map(|v| (v["channel_id"].string(), v.clone()))
+                .collect(),
             muted: Mute::from_json(settings), // N56-N70: notification settings.
             muted_channels: settings["channel_overrides"]
                 .items()
@@ -66,5 +73,75 @@ impl State {
             }
         }
         end
+    }
+}
+
+impl State {
+    pub(super) fn notification_level(&self, id: &str, c: &ChannelInfo) -> Option<u64> {
+        let member = c.member["flags"].as_u64().unwrap_or(0);
+        if member & 8 != 0 {
+            return Some(2);
+        }
+        if member & 4 != 0 {
+            return Some(1);
+        }
+        if member & 2 != 0 {
+            return Some(0);
+        }
+        let guild = c.guild_id.as_deref().unwrap_or("");
+        let settings = self.settings.get(guild);
+        if let Some(settings) = settings {
+            for key in [Some(id), c.parent_id.as_deref()].into_iter().flatten() {
+                if let Some(level) = settings
+                    .overrides
+                    .get(key)
+                    .and_then(|o| o["message_notifications"].as_u64())
+                    .filter(|n| *n < 3)
+                {
+                    return Some(level);
+                }
+            }
+            if let Some(level) = settings.raw["message_notifications"]
+                .as_u64()
+                .filter(|n| *n < 3)
+            {
+                return Some(level);
+            }
+        }
+        self.guilds.get(guild).and_then(|g| g.default_notifications)
+    }
+
+    pub(super) fn unread_policy(&self, id: &str, c: &ChannelInfo) -> (bool, bool) {
+        let setting = self.settings.get(c.guild_id.as_deref().unwrap_or(""));
+        let flags = setting.and_then(|s| s.raw["flags"].as_u64()).unwrap_or(0);
+        let override_flags = |id: &str| {
+            setting
+                .and_then(|s| s.overrides.get(id))
+                .and_then(|o| o["flags"].as_u64())
+                .unwrap_or(0)
+        };
+        let channel = override_flags(id);
+        let parent = c.parent_id.as_deref().map_or(0, override_flags);
+        let visible = flags & (1 << 14) == 0 || (channel | parent) & (1 << 12) != 0;
+        let only = if matches!(c.kind, 15 | 16) && channel & (1 << 13) != 0 {
+            true
+        } else if self.notification_flags & (1 << 4) != 0 && channel & ((1 << 9) | (1 << 10)) != 0 {
+            channel & (1 << 9) != 0
+        } else if self.notification_flags & (1 << 4) != 0 && flags & ((1 << 11) | (1 << 12)) != 0 {
+            flags & (1 << 12) != 0
+        } else {
+            self.notification_level(id, c)
+                .is_some_and(|n| n == 1 || n == 2)
+        };
+        (only, visible)
+    }
+
+    pub(super) fn on_notifications(&mut self, data: &Value, now: u64) -> Vec<super::Op> {
+        if let Some(flags) = data["flags"].as_u64() {
+            self.notification_flags = flags;
+            self.scopes(self.channels.keys().map(String::as_str), now)
+        } else {
+            Vec::new()
+        }
     }
 }

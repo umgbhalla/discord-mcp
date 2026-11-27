@@ -145,7 +145,21 @@ impl State {
             return Vec::new();
         }
         let from_me = message["author"]["id"].as_str() == Some(&self.my_id);
-        let mention = advances && !from_me && self.counts_as_mention(message, &channel_id, now);
+        let ping = advances && !from_me && self.counts_as_mention(message, &channel_id, now);
+        let channel = &self.channels[&channel_id];
+        let low = advances
+            && !from_me
+            && !ping
+            && self.notification_flags & (1 << 5) != 0
+            && !matches!(channel.kind, 2 | 13)
+            && !channel.spam
+            && !channel.message_request
+            && !message["author"]["id"]
+                .as_str()
+                .is_some_and(|id| self.blocked.contains(id) || self.ignored.contains(id))
+            && self.notification_level(&channel_id, channel) == Some(0)
+            && !self.is_muted(&channel_id, channel, now);
+        let mention = ping || low;
         let own_ack = from_me && message["type"] != 46 && advances;
         let mut read = self
             .read_states
@@ -160,6 +174,12 @@ impl State {
                 ..read
             };
         } else if mention {
+            if low && read.mention_count == Some(0) {
+                read.flags = Some(read.flags.unwrap_or(0) | 4);
+            }
+            if ping {
+                read.flags = read.flags.map(|f| f & !4);
+            }
             read.mention_count = read.mention_count.map(|count| count.saturating_add(1));
         }
 
@@ -170,7 +190,7 @@ impl State {
             channel_id: numeric_channel,
             message_id,
             body: message.clone(),
-            mentions_me: mention,
+            mentions_me: ping,
             own_nonce: message["nonce"].opt_string().filter(|_| from_me),
         });
         if own_ack || mention {

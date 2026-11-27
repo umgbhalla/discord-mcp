@@ -26,8 +26,21 @@ pub struct Unread {
 impl State {
     pub(super) fn on_settings_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild_id = data["guild_id"].string();
+        let mut merged = data.clone();
+        if let Some(old) = self.settings.get(&guild_id) {
+            if let (Some(version), Some(previous)) =
+                (data["version"].as_u64(), old.raw["version"].as_u64())
+                && version < previous
+            {
+                return Vec::new();
+            }
+            merged = old.raw.clone();
+            if let (Some(dst), Some(src)) = (merged.as_object_mut(), data.as_object()) {
+                dst.extend(src.clone());
+            }
+        }
         self.settings
-            .insert(guild_id.clone(), Settings::from_json(data));
+            .insert(guild_id.clone(), Settings::from_json(&merged));
         self.guild_scopes(&guild_id, now)
     }
 
@@ -103,6 +116,9 @@ impl State {
                     return None;
                 }
                 let read = self.read_states.get(id)?;
+                if scope.mentions_only && !read.mention_count.is_some_and(|n| n > 0) {
+                    return None;
+                }
                 let pins_unread = channel.pin.is_some() && channel.pin > read.pin;
                 let visible = include_muted
                     || read.mention_count.is_some_and(|n| n > 0)
