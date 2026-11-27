@@ -36,20 +36,22 @@ impl DiscordServer {
             }
         }
 
-        let session = self.login_session().await.map_err(|e| tool_error(&e))?;
-        let message = "Scan the QR code on this page with the Discord mobile app to log in.";
-
         // MRTR retry (2026-07-28): the user has been shown the URL.
         if let Some(response) = responses.as_ref().and_then(|r| r.get(LOGIN_INPUT)) {
             let accepted = serde_json::from_value::<ElicitResult>(response.clone())
                 .is_ok_and(|r| r.action == ElicitationAction::Accept);
-            return Ok(if accepted {
-                Self::login_progress(&session)
-            } else {
-                text("Login cancelled.")
-            });
+            if !accepted {
+                return Ok(text("Login cancelled."));
+            }
+            let session = self.login.lock().await.clone();
+            return Ok(session.as_deref().map_or_else(
+                || text("Login session expired. Call discord_login to get a new code."),
+                Self::login_progress,
+            ));
         }
 
+        let session = self.login_session().await.map_err(|e| tool_error(&e))?;
+        let message = "Scan the QR code on this page with the Discord mobile app to log in.";
         let url_elicitation = context
             .client_capabilities()
             .and_then(|c| c.elicitation)

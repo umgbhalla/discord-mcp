@@ -498,23 +498,32 @@ impl ThreadsParams {
 #[derive(Deserialize, JsonSchema)]
 pub struct UnreadParams {
     /// Include muted servers and channels (default false; muted ones with mentions are always shown).
-    pub include_muted: Option<bool>,
-    /// Max channels, default 30.
-    pub limit: Option<usize>,
+    include_muted: Option<bool>,
+    /// Max channels, 0–1000, default 30.
+    limit: Option<usize>,
     /// Include only conversations with an unread mention.
-    pub mentions_only: Option<bool>,
+    mentions_only: Option<bool>,
     /// Include only DMs and group DMs.
-    pub dms_only: Option<bool>,
+    dms_only: Option<bool>,
 }
 
 impl UnreadParams {
+    pub fn include_muted(&self) -> bool {
+        self.include_muted.unwrap_or_default()
+    }
+
+    pub fn needs_filter(&self) -> bool {
+        self.mentions_only.unwrap_or_default() || self.dms_only.unwrap_or_default()
+    }
+
     pub fn limit(&self) -> usize {
         self.limit.unwrap_or(30).min(1000)
     }
 
-    pub fn keeps(&self, guild: Option<&str>, mentions: u64) -> bool {
+    pub fn keeps(&self, guild: Option<&str>, mentions: impl Into<Option<u64>>) -> bool {
         (!self.dms_only.unwrap_or_default() || guild.is_none())
-            && (!self.mentions_only.unwrap_or_default() || mentions > 0)
+            && (!self.mentions_only.unwrap_or_default()
+                || mentions.into().is_some_and(|count| count > 0))
     }
 }
 

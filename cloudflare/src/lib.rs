@@ -44,7 +44,7 @@ async fn read(env: &Env, name: String, mut args: Value) -> std::result::Result<V
     let unread = if name == contract::UNREAD {
         let filter: UnreadParams =
             serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
-        if filter.mentions_only.unwrap_or_default() || filter.dms_only.unwrap_or_default() {
+        if filter.needs_filter() {
             args["limit"] = json!(1000);
         }
         Some(filter)
@@ -54,14 +54,19 @@ async fn read(env: &Env, name: String, mut args: Value) -> std::result::Result<V
     // Legacy cache entries lack scope and generation fences. Bypass the cache
     // for protected reads when the guarded inbox is active, as well as unread.
     if (inbox_enabled(env) && name != contract::GET_ACCOUNT) || unread.is_some() {
-        let mut data = discord::read(&name, &args, &token).await?;
+        let mut data = if inbox_enabled(env) && unread.is_some() {
+            match inbox_read(env, name.clone(), args.clone()).await {
+                Err(error) if error == "Unknown inbox read tool" => {
+                    // The older AccountInbox release does not have a guarded unread projection.
+                    discord::read(&name, &args, &token).await?
+                }
+                result => result?,
+            }
+        } else {
+            discord::read(&name, &args, &token).await?
+        };
         if let (Some(filter), Some(rows)) = (unread, data["unread"].as_array_mut()) {
-            rows.retain(|row| {
-                filter.keeps(
-                    row["guild_id"].as_str(),
-                    row["mentions"].as_u64().unwrap_or_default(),
-                )
-            });
+            rows.retain(|row| filter.keeps(row["guild_id"].as_str(), row["mentions"].as_u64()));
             rows.truncate(filter.limit());
         }
         return Ok(data);

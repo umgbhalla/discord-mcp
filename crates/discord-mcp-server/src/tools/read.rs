@@ -200,7 +200,7 @@ impl DiscordServer {
     ) -> ToolResult<Json<UnreadChannels>> {
         let mut unread = self
             .discord
-            .unread(p.include_muted.unwrap_or(false))
+            .unread(p.include_muted())
             .await
             .map_err(|e| tool_error(&e))?;
         unread.retain(|row| p.keeps(row.guild_id.as_deref(), row.mentions));
