@@ -92,10 +92,6 @@ pub(super) fn embed_summary(embed: &Embed, message: &MessageData) -> Option<Stri
 }
 
 pub(super) fn preview_text(message: &MessageData) -> String {
-    let text = display_text(message);
-    if !text.is_empty() {
-        return text;
-    }
     if let Some(snapshot) = is_forward(message)
         .then(|| forward_snapshot(message))
         .flatten()
@@ -104,6 +100,10 @@ pub(super) fn preview_text(message: &MessageData) -> String {
         if !text.is_empty() {
             return text;
         }
+    }
+    let text = display_text(message);
+    if !text.is_empty() {
+        return text;
     }
     let stickers = message
         .sticker_items
@@ -147,8 +147,11 @@ pub(super) fn preview_text(message: &MessageData) -> String {
     system::notice(message).unwrap_or_default()
 }
 
-pub(super) fn preview(message: &MessageData, max_chars: usize) -> String {
-    let text = truncate(&preview_text(message), max_chars);
+pub(super) fn preview(message: &MessageData, limit: Option<usize>) -> String {
+    let mut text = preview_text(message);
+    if let Some(max_chars) = limit {
+        text = truncate(&text, max_chars);
+    }
     let mut name = author(message);
     if let Some(edited) = message.edited_timestamp.value() {
         let _ = write!(name, " (edited {edited})");

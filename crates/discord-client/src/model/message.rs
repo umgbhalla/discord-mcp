@@ -61,17 +61,11 @@ impl Message {
         std::iter::once(&mut self.content).chain(self.reply_preview.as_mut())
     }
 
-    /// `author: text`, cut to `limit` characters with `...` when longer.
-    /// `None` keeps the whole text.
+    /// Inbox preview with the display name, edit time, and readable content.
+    /// `limit` bounds the excerpt. `None` keeps the whole text.
     #[must_use]
     pub fn author_line(&self, limit: Option<usize>) -> String {
-        let Some(limit) = limit else {
-            return format!("{}: {}", self.author, self.content);
-        };
-        let mut chars = self.content.chars();
-        let text: String = chars.by_ref().take(limit).collect();
-        let suffix = if chars.next().is_some() { "..." } else { "" };
-        format!("{}: {text}{suffix}", self.author)
+        render::preview(&self.details, limit)
     }
 
     pub(super) fn from_data(details: MessageData) -> Self {
@@ -94,7 +88,7 @@ impl Message {
             details
                 .referenced_message
                 .value()
-                .map(|referenced| render::preview(referenced, 200))
+                .map(|referenced| render::preview(referenced, None))
         } else {
             None
         };
@@ -202,7 +196,7 @@ impl Message {
     /// Short display text for inbox and thread summaries, including non-text messages.
     #[must_use]
     pub fn preview(&self, max_chars: usize) -> String {
-        render::preview(&self.details, max_chars)
+        self.author_line(Some(max_chars))
     }
 }
 
@@ -367,7 +361,14 @@ mod tests {
     fn structured_schema_handles_recursive_message_data() {
         let schema = serde_json::to_value(schemars::schema_for!(Message)).unwrap();
         assert!(schema["properties"]["details"].is_object());
-        assert!(schema["$defs"]["MessageData"]["properties"]["referenced_message"].is_object());
+        let fields = &schema["$defs"]["MessageData"]["properties"];
+        assert!(fields["referenced_message"]["anyOf"][0].is_object());
+        assert_eq!(fields["metadata"]["anyOf"][1], json!({}));
+
+        let message = json!({"metadata": ["unknown structure"]});
+        let output = Message::from(&message);
+        assert!(matches!(output.details.metadata, Field::Raw(_)));
+        assert_eq!(serde_json::to_value(output).unwrap()["details"], message);
     }
 
     #[test]
@@ -400,7 +401,8 @@ mod tests {
         let reply = Message::from(&json!({
             "type": 19,
             "referenced_message": {"author": {"username": "reader", "global_name": "Reader"},
-                "message_reference": {"type": 1}, "message_snapshots": [{"message": {"content": "Forwarded text"}}]},
+                "content": "Outer text", "message_reference": {"type": 1},
+                "message_snapshots": [{"message": {"content": "Forwarded text"}}]},
         }));
         assert_eq!(
             reply.reply_preview.as_deref(),
@@ -430,5 +432,32 @@ mod tests {
         assert!(forward.forwarded && forward.reply_to.is_none());
         assert_eq!(forward.content, "original");
         assert_eq!(forward.attachments, ["u"]);
+    }
+
+    #[test]
+    fn inbox_and_reply_previews_include_edits_and_full_text_when_requested() {
+        let full_text = "a".repeat(240);
+        let referenced = json!({
+            "author": {"username": "reader", "global_name": "Reader"},
+            "content": full_text,
+            "edited_timestamp": "2030-01-01T12:00:00Z",
+        });
+        let reply = Message::from(&json!({
+            "type": 19, "referenced_message": referenced,
+        }));
+        let full_preview = format!("Reader (@reader) (edited 2030-01-01T12:00:00Z): {full_text}");
+        assert_eq!(reply.reply_preview.as_deref(), Some(full_preview.as_str()));
+        let inbox = Message::from(&referenced);
+        assert_eq!(inbox.author_line(None), full_preview);
+        assert!(inbox.author_line(Some(120)).ends_with("..."));
+
+        let attachment = Message::from(&json!({
+            "author": {"username": "reader"},
+            "attachments": [{"filename": "picture.png"}],
+        }));
+        assert_eq!(
+            attachment.author_line(Some(120)),
+            "reader: [Attachment: picture.png]"
+        );
     }
 }
