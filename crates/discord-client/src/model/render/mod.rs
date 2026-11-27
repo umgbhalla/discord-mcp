@@ -53,16 +53,28 @@ pub(super) fn display_text(message: &MessageData) -> String {
     if let Some(components) = message.components.value() {
         component_text(components, message, &mut rendered);
     }
-    if rendered.is_empty()
-        && let Some(text) = message
-            .poll
-            .value()
-            .and_then(|poll| poll.question.value())
-            .and_then(|question| question.text.value())
+    if !rendered.is_empty() {
+        return rendered;
+    }
+    if let Some(text) = message
+        .poll
+        .value()
+        .and_then(|poll| poll.question.value())
+        .and_then(|question| question.text.value())
     {
         return tokens::render(text, message);
     }
-    rendered
+    thread_opening_text(message).unwrap_or(rendered)
+}
+
+fn thread_opening_text(message: &MessageData) -> Option<String> {
+    if message.kind.value() != Some(&MessageType::ThreadStarterMessage) {
+        return None;
+    }
+    message
+        .referenced_message
+        .value()
+        .map(|referenced| preview_text(referenced))
 }
 
 fn component_text(components: &[Component], message: &MessageData, output: &mut String) {

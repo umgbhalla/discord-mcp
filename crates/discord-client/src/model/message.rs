@@ -301,13 +301,36 @@ mod tests {
         for fixture in [
             include_str!("../../tests/fixtures/discord/rest/message-references.json"),
             include_str!("../../tests/fixtures/discord/rest/message-forward-compatible.json"),
-            include_str!("../../tests/fixtures/discord/rest/message-types.json"),
-            include_str!("../../tests/fixtures/discord/rest/message-types-local-compatible.json"),
             include_str!("../../tests/fixtures/discord/rest/message-flags.json"),
             include_str!("../../tests/fixtures/discord/rest/message-unknown-type-flag.json"),
         ] {
             assert_details_round_trip(fixture);
         }
+    }
+
+    #[test]
+    fn all_documented_message_types_keep_their_number_and_notice() {
+        let mut documented = [false; 69];
+        for fixture in [
+            include_str!("../../tests/fixtures/discord/rest/message-types.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types-local-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types-retired-compatible.json"),
+        ] {
+            for message in assert_details_round_trip(fixture) {
+                let kind = *message.details.kind.value().unwrap();
+                assert!(!matches!(kind, MessageType::Unknown(_)));
+                documented[usize::try_from(u64::from(kind)).unwrap()] = true;
+                assert_eq!(
+                    message.system_notice.is_none(),
+                    matches!(kind, MessageType::Default | MessageType::Reply)
+                );
+                if kind == MessageType::ThreadStarterMessage {
+                    assert_eq!(message.content, "Referenced content");
+                    assert!(message.reply_to.is_none());
+                }
+            }
+        }
+        assert!(documented.into_iter().all(|seen| seen));
     }
 
     #[test]

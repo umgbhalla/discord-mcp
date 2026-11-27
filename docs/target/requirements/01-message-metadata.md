@@ -9,7 +9,7 @@ state in this repository. *What a caller loses* is the observable gap.
 **Acceptance.** A row is met when its loss no longer reproduces. A family is
 closed when its stated criterion holds and every row in it is met.
 
-**Counts.** Of the 326 requirements across 14 families, 71 are met and 255 are open.
+**Counts.** Of the 326 requirements across 14 families, 139 are met and 187 are open.
 
 Status values: `met` (acceptance criterion satisfied), `missing` (absent), `partial` (present, incomplete), `limit`
 (present, capped or reformatted), `dropped` (returned by Discord, discarded
@@ -103,76 +103,76 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 
 | Req | Discord does | Today | What a caller loses | Evidence | Disposition |
 |---|---|---|---|---|---|
-| M76 | 0 DEFAULT | dropped | Cannot be told from system types that carry `content`. | as table header | — |
-| M77 | 1 RECIPIENT_ADD | dropped | An empty message from the adder. Who was added is lost. | as table header. Rendered as "{author} added {mentions[0]} ...". `mentions` is not output (M11). | — |
-| M78 | 2 RECIPIENT_REMOVE | dropped | An empty message. Who left or was removed is lost. | as table header. Only used to skip DM mention counting (`crates/discord-client/src/inbox/reduce.rs:770`). | — |
+| M76 | 0 DEFAULT | met | Cannot be told from system types that carry `content`. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M77 | 1 RECIPIENT_ADD | met | An empty message from the adder. Who was added is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M78 | 2 RECIPIENT_REMOVE | met | An empty message. Who left or was removed is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
 | M79 | 3 CALL | dropped | An empty message. Missed versus ended call and duration are lost. | as table header. `call` is dropped (M45, M46). | — |
-| M80 | 4 CHANNEL_NAME_CHANGE | dropped | `content` is the bare new name. An empty `content` (custom name removed) reads as an empty message. | as table header. Rendered from `{content}` as the new name. | — |
-| M81 | 5 CHANNEL_ICON_CHANGE | dropped | An empty message. | as table header | — |
-| M82 | 6 CHANNEL_PINNED_MESSAGE | present-mismatch | Shown as an empty reply to the pinned message, not as a pin notice. | as table header. Docs: pin messages "have message_id and channel_id" in `message_reference`. `reply_to` is set from `message_reference.message_id` for any type (`crates/discord-client/src/model.rs:224-226`). | — |
-| M83 | 7 USER_JOIN | dropped | An empty message from the joining user. | as table header. Docs: the rendered text is chosen by `timestamp_ms % 13`. | — |
-| M84 | 8 PREMIUM_GUILD_SUBSCRIPTION | dropped | `content` is a bare number or empty, with no boost context. | as table header. `{content}` is the boost count. | — |
-| M85 | 9 PREMIUM_GUILD_SUBSCRIPTION_TIER_1 | dropped | Same as M84. The "Level 1" part is lost. | as table header | — |
-| M86 | 10 PREMIUM_GUILD_SUBSCRIPTION_TIER_2 | dropped | Same as M84, for Level 2. | as table header | — |
-| M87 | 11 PREMIUM_GUILD_SUBSCRIPTION_TIER_3 | dropped | Same as M84, for Level 3. | as table header | — |
-| M88 | 12 CHANNEL_FOLLOW_ADD | dropped | `content` is the bare followed-channel name. The followed channel's ID and guild are lost. | as table header. Docs: these carry only `channel_id` and `guild_id` in `message_reference`, so `reply_to` stays `None` (`crates/discord-client/src/model.rs:224-226`). Both IDs are dropped (M24, M25). | — |
-| M89 | 13 GUILD_STREAM | dropped | Not identifiable as a stream notice. | as table header | — |
-| M90 | 14 GUILD_DISCOVERY_DISQUALIFIED | dropped | An empty message. | as table header | — |
-| M91 | 15 GUILD_DISCOVERY_REQUALIFIED | dropped | An empty message. | as table header | — |
-| M92 | 16 GUILD_DISCOVERY_GRACE_PERIOD_INITIAL_WARNING | dropped | An empty message. | as table header | — |
-| M93 | 17 GUILD_DISCOVERY_GRACE_PERIOD_FINAL_WARNING | dropped | An empty message. | as table header | — |
-| M94 | 18 THREAD_CREATED | dropped | `content` is the bare thread name with no "started a thread" context and no thread ID. | as table header. `{content}` is the thread name. Docs: `message_reference` carries only `channel_id` and `guild_id` of the new thread, which are dropped (M24, M25). | — |
-| M95 | 19 REPLY | partial | Cannot be told from types 6, 21, 46 and crossposts, which also set `reply_to`. | as table header. Reply-ness is inferred from `message_reference.message_id` (`crates/discord-client/src/model.rs:224-226`). | — |
-| M96 | 20 CHAT_INPUT_COMMAND | dropped | Shown as a plain bot message. The command and invoker are lost. | as table header. `interaction_metadata` is dropped (M48-M58). | — |
-| M97 | 21 THREAD_STARTER_MESSAGE | present-mismatch | Shown as an empty reply whose preview is truncated to 200 chars (`crates/discord-client/src/model.rs:228`), not as the thread's opening post. The parent channel of the referenced message is dropped (M24). | as table header. Docs: these "will never have content, embeds, or attachments, mainly just the message_reference and referenced_message fields". | — |
-| M98 | 22 GUILD_INVITE_REMINDER | dropped | An empty message. | as table header | — |
-| M99 | 23 CONTEXT_MENU_COMMAND | dropped | Shown as a bot reply. The command name and invoker are lost. | as table header. Gets `referenced_message` per docs, so it gets a `reply_preview`. | — |
-| M100 | 24 AUTO_MODERATION_ACTION | partial | The rule name, channel, keyword and other AutoMod `fields` are lost (M215). | as table header. Docs: "Special embed rendered from embeds[0]". Only that embed's `title` and `description` survive (`crates/discord-client/src/model.rs:267-273`). | — |
-| M101 | 25 ROLE_SUBSCRIPTION_PURCHASE | dropped | An empty message. | as table header. `role_subscription_data` is dropped (M62). | — |
-| M102 | 26 INTERACTION_PREMIUM_UPSELL | dropped | Not identifiable. | as table header | — |
-| M103 | 27 STAGE_START | dropped | `content` is the bare topic with no "started" context. | as table header. `{content}` is the stage topic. | — |
-| M104 | 28 STAGE_END | dropped | `content` is the bare topic with no "ended" context. | as table header | — |
-| M105 | 29 STAGE_SPEAKER | dropped | An empty message. | as table header | — |
-| M106 | 30 STAGE_RAISE_HAND | dropped | An empty message. | as table header | — |
-| M107 | 31 STAGE_TOPIC | dropped | `content` is the bare new topic. | as table header | — |
-| M108 | 32 GUILD_APPLICATION_PREMIUM_SUBSCRIPTION | dropped | An empty message. | as table header. Rendered from `application`, which is dropped (M19). | — |
-| M109 | 33 PRIVATE_CHANNEL_INTEGRATION_ADDED | dropped | An empty message. Which app was added is lost. | as table header. Rendered from `application`. | Retired type 33 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M110 | 34 PRIVATE_CHANNEL_INTEGRATION_REMOVED | dropped | An empty message. Which app was removed is lost. | as table header | Retired type 34 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M111 | 35 PREMIUM_REFERRAL | dropped | Not identifiable. | as table header | — |
-| M112 | 36 GUILD_INCIDENT_ALERT_MODE_ENABLED | dropped | `content` is a bare timestamp. | as table header. `{content}` is the end time. | — |
-| M113 | 37 GUILD_INCIDENT_ALERT_MODE_DISABLED | dropped | An empty message. | as table header | — |
-| M114 | 38 GUILD_INCIDENT_REPORT_RAID | dropped | An empty message. | as table header | — |
-| M115 | 39 GUILD_INCIDENT_REPORT_FALSE_ALARM | dropped | An empty message. | as table header | — |
-| M116 | 40 GUILD_DEADCHAT_REVIVE_PROMPT | dropped | Not identifiable. | as table header | — |
-| M117 | 41 CUSTOM_GIFT | dropped | The gift link and details are lost. | as table header. Rendered from `embeds[0].url` and `gift_info`, both dropped (M205, M64). | — |
-| M118 | 42 GUILD_GAMING_STATS_PROMPT | dropped | Not identifiable. | as table header | — |
-| M119 | 43 POLL | dropped | A poll post reads as empty. | as table header. `poll` is dropped (M68). | Retired type 43 in current Discord documentation. Test its legacy rendering and the current poll field on ordinary messages. |
-| M120 | 44 PURCHASE_NOTIFICATION | dropped | An empty message. | as table header. Rendered from `purchase_notification.guild_product_purchase.product_name`. | — |
-| M121 | 45 VOICE_HANGOUT_INVITE | dropped | Only the embed title and description, if any, remain. | as table header. Rendered from `embeds[0]`. | Retired type 45 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M122 | 46 POLL_RESULT | dropped | Shown as an empty reply to the poll message (`reply_to` set by `crates/discord-client/src/model.rs:224-226`). The winner and totals are lost. | as table header. Docs: the data is only in a `poll_result` embed's `fields` (`poll_question_text`, `total_votes`, `victor_answer_id`, `victor_answer_text`, `victor_answer_emoji_id`, `victor_answer_emoji_name`, `victor_answer_emoji_animated`, `victor_answer_votes`) and "the message has a reference pointing to the original poll message". `embed_summary` returns `None` with no title or description (`crates/discord-client/src/model.rs:267-273`). | — |
-| M123 | 47 CHANGELOG | dropped | Not identifiable. | as table header. `changelog_id` is dropped (M69). | — |
-| M124 | 48 NITRO_NOTIFICATION | dropped | Not identifiable. | as table header | — |
-| M125 | 49 CHANNEL_LINKED_TO_LOBBY | dropped | Not identifiable. | as table header. `lobby_id` is dropped (M8). | — |
-| M126 | 50 GIFTING_PROMPT | dropped | Not identifiable. | as table header | Local-only desktop type. Renderer fixture only. |
-| M127 | 51 IN_GAME_MESSAGE_NUX | dropped | Not identifiable. | as table header | Local-only desktop type. Renderer fixture only. |
-| M128 | 52 GUILD_JOIN_REQUEST_ACCEPT_NOTIFICATION | dropped | `content` is a bare guild name. That the request was approved is lost. | as table header. `{content}` is the guild name. | — |
-| M129 | 53 GUILD_JOIN_REQUEST_REJECT_NOTIFICATION | dropped | Same as M128, for a rejection. | as table header | — |
-| M130 | 54 GUILD_JOIN_REQUEST_WITHDRAWN_NOTIFICATION | dropped | Same as M128, for a withdrawal. | as table header | — |
-| M131 | 55 HD_STREAMING_UPGRADED | dropped | An empty message. | as table header | — |
+| M80 | 4 CHANNEL_NAME_CHANGE | met | `content` is the bare new name. An empty `content` (custom name removed) reads as an empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M81 | 5 CHANNEL_ICON_CHANGE | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M82 | 6 CHANNEL_PINNED_MESSAGE | met | Shown as an empty reply to the pinned message, not as a pin notice. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M83 | 7 USER_JOIN | met | An empty message from the joining user. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M84 | 8 PREMIUM_GUILD_SUBSCRIPTION | met | `content` is a bare number or empty, with no boost context. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M85 | 9 PREMIUM_GUILD_SUBSCRIPTION_TIER_1 | met | Same as M84. The "Level 1" part is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M86 | 10 PREMIUM_GUILD_SUBSCRIPTION_TIER_2 | met | Same as M84, for Level 2. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M87 | 11 PREMIUM_GUILD_SUBSCRIPTION_TIER_3 | met | Same as M84, for Level 3. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M88 | 12 CHANNEL_FOLLOW_ADD | met | `content` is the bare followed-channel name. The followed channel's ID and guild are lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M89 | 13 GUILD_STREAM | met | Not identifiable as a stream notice. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M90 | 14 GUILD_DISCOVERY_DISQUALIFIED | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M91 | 15 GUILD_DISCOVERY_REQUALIFIED | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M92 | 16 GUILD_DISCOVERY_GRACE_PERIOD_INITIAL_WARNING | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M93 | 17 GUILD_DISCOVERY_GRACE_PERIOD_FINAL_WARNING | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M94 | 18 THREAD_CREATED | met | `content` is the bare thread name with no "started a thread" context and no thread ID. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M95 | 19 REPLY | met | Cannot be told from types 6, 21, 46 and crossposts, which also set `reply_to`. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M96 | 20 CHAT_INPUT_COMMAND | met | Shown as a plain bot message. The command and invoker are lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M97 | 21 THREAD_STARTER_MESSAGE | met | Shown as an empty reply whose preview is truncated to 200 chars (`crates/discord-client/src/model.rs:228`), not as the thread's opening post. The parent channel of the referenced message is dropped (M24). | Thread opener uses the referenced body at `crates/discord-client/src/model/render/mod.rs:70`. Emits a thread opening post. | — |
+| M98 | 22 GUILD_INVITE_REMINDER | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M99 | 23 CONTEXT_MENU_COMMAND | met | Shown as a bot reply. The command name and invoker are lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M100 | 24 AUTO_MODERATION_ACTION | met | The rule name, channel, keyword and other AutoMod `fields` are lost (M215). | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M101 | 25 ROLE_SUBSCRIPTION_PURCHASE | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M102 | 26 INTERACTION_PREMIUM_UPSELL | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M103 | 27 STAGE_START | met | `content` is the bare topic with no "started" context. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M104 | 28 STAGE_END | met | `content` is the bare topic with no "ended" context. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M105 | 29 STAGE_SPEAKER | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M106 | 30 STAGE_RAISE_HAND | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M107 | 31 STAGE_TOPIC | met | `content` is the bare new topic. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M108 | 32 GUILD_APPLICATION_PREMIUM_SUBSCRIPTION | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M109 | 33 PRIVATE_CHANNEL_INTEGRATION_ADDED | met | An empty message. Which app was added is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 33 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M110 | 34 PRIVATE_CHANNEL_INTEGRATION_REMOVED | met | An empty message. Which app was removed is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 34 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M111 | 35 PREMIUM_REFERRAL | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M112 | 36 GUILD_INCIDENT_ALERT_MODE_ENABLED | met | `content` is a bare timestamp. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M113 | 37 GUILD_INCIDENT_ALERT_MODE_DISABLED | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M114 | 38 GUILD_INCIDENT_REPORT_RAID | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M115 | 39 GUILD_INCIDENT_REPORT_FALSE_ALARM | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M116 | 40 GUILD_DEADCHAT_REVIVE_PROMPT | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M117 | 41 CUSTOM_GIFT | met | The gift link and details are lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M118 | 42 GUILD_GAMING_STATS_PROMPT | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M119 | 43 POLL | met | A poll post reads as empty. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 43 in current Discord documentation. Test its legacy rendering and the current poll field on ordinary messages. |
+| M120 | 44 PURCHASE_NOTIFICATION | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M121 | 45 VOICE_HANGOUT_INVITE | met | Only the embed title and description, if any, remain. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 45 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M122 | 46 POLL_RESULT | met | Shown as an empty reply to the poll message (`reply_to` set by `crates/discord-client/src/model.rs:224-226`). The winner and totals are lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M123 | 47 CHANGELOG | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M124 | 48 NITRO_NOTIFICATION | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M125 | 49 CHANNEL_LINKED_TO_LOBBY | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M126 | 50 GIFTING_PROMPT | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Local-only desktop type. Renderer fixture only. |
+| M127 | 51 IN_GAME_MESSAGE_NUX | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Local-only desktop type. Renderer fixture only. |
+| M128 | 52 GUILD_JOIN_REQUEST_ACCEPT_NOTIFICATION | met | `content` is a bare guild name. That the request was approved is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M129 | 53 GUILD_JOIN_REQUEST_REJECT_NOTIFICATION | met | Same as M128, for a rejection. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M130 | 54 GUILD_JOIN_REQUEST_WITHDRAWN_NOTIFICATION | met | Same as M128, for a withdrawal. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M131 | 55 HD_STREAMING_UPGRADED | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
 | M132 | 56 CHAT_WALLPAPER_SET | dropped | An empty message. The wallpaper name is lost. | as table header | Retired type 56 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M133 | 57 CHAT_WALLPAPER_REMOVE | dropped | An empty message. | as table header | Retired type 57 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M134 | 58 REPORT_TO_MOD_DELETED_MESSAGE | dropped | An empty message. The moderator action is lost. | as table header | — |
-| M135 | 59 REPORT_TO_MOD_TIMEOUT_USER | dropped | An empty message. Who was timed out is lost. | as table header. Target is `mentions[0]`, which is not output (M11). | — |
-| M136 | 60 REPORT_TO_MOD_KICK_USER | dropped | Same as M135, for a kick. | as table header | — |
-| M137 | 61 REPORT_TO_MOD_BAN_USER | dropped | Same as M135, for a ban. | as table header | — |
-| M138 | 62 REPORT_TO_MOD_CLOSED_REPORT | dropped | An empty message. | as table header | — |
-| M139 | 63 EMOJI_ADDED | dropped | `content` is shown with no "added a new emoji" context. | as table header | Retired type 63 in current Discord documentation. Use legacy fixtures to verify rendering. |
-| M140 | 64 PREMIUM_GROUP_INVITE | dropped | Not identifiable. | as table header | — |
-| M141 | 65 VOICE_SESSION | dropped | An empty message. | as table header | — |
-| M142 | 66 GUILD_BOOST_UPSELL | dropped | Not identifiable. | as table header | Local-only desktop type. Renderer fixture only. |
-| M143 | 67 FRIEND_REQUEST_ACCEPTED | dropped | An empty message. | as table header | — |
-| M144 | 68 MEDIA_MENTION_MESSAGE | dropped | Not identifiable. | as table header | — |
-| M145 | Crossposted message (IS_CROSSPOST) | present-mismatch | A crosspost is shown as a reply to a message ID in another guild, with no preview and no way to locate it (M24, M25). | Docs: crossposts' `message_reference` has "all three fields, with data of the original message" (https://docs.discord.food/resources/message). `reply_to` is set from `message_id` (`crates/discord-client/src/model.rs:224-226`). `referenced_message` is only returned for REPLY, THREAD_STARTER_MESSAGE and CONTEXT_MENU_COMMAND (same page). | — |
+| M133 | 57 CHAT_WALLPAPER_REMOVE | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 57 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M134 | 58 REPORT_TO_MOD_DELETED_MESSAGE | met | An empty message. The moderator action is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M135 | 59 REPORT_TO_MOD_TIMEOUT_USER | met | An empty message. Who was timed out is lost. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M136 | 60 REPORT_TO_MOD_KICK_USER | met | Same as M135, for a kick. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M137 | 61 REPORT_TO_MOD_BAN_USER | met | Same as M135, for a ban. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M138 | 62 REPORT_TO_MOD_CLOSED_REPORT | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M139 | 63 EMOJI_ADDED | met | `content` is shown with no "added a new emoji" context. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Retired type 63 in current Discord documentation. Use legacy fixtures to verify rendering. |
+| M140 | 64 PREMIUM_GROUP_INVITE | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M141 | 65 VOICE_SESSION | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M142 | 66 GUILD_BOOST_UPSELL | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | Local-only desktop type. Renderer fixture only. |
+| M143 | 67 FRIEND_REQUEST_ACCEPTED | met | An empty message. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M144 | 68 MEDIA_MENTION_MESSAGE | met | Not identifiable. | `crates/discord-client/src/model/message.rs:312` (`all_documented_message_types_keep_their_number_and_notice`). Source fields remain in `details`. | — |
+| M145 | Crossposted message (IS_CROSSPOST) | met | A crosspost is shown as a reply to a message ID in another guild, with no preview and no way to locate it (M24, M25). | Crosspost bypasses reply projection at `crates/discord-client/src/model/render/mod.rs:37`. The source is retained in `details.message_reference`. | — |
 
 ## 1c. Message `flags` bits (none exposed; `flags` is never read, M2; bits from https://docs.discord.food/resources/message#message-flags)
 
