@@ -119,16 +119,15 @@ mod tests {
             ))
         };
         assert!(confirm_send(10, response("10", "11")).is_ok());
-        for result in [
-            response("10", "0"),
-            response("12", "11"),
-            Err(anyhow::anyhow!(
-                "connection closed before a response arrived"
-            )),
-        ] {
+        let ambiguous = |result| {
             let error = confirm_send(10, result).err().unwrap();
             assert!(error.contains("Send outcome is ambiguous"));
             assert!(error.contains("Check channel history"));
-        }
+        };
+        ambiguous(response("10", "0"));
+        ambiguous(response("12", "11"));
+        ambiguous(Err(anyhow::anyhow!(
+            "connection closed before a response arrived"
+        )));
     }
 }
