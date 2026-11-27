@@ -327,7 +327,7 @@ impl<B: Backend> Store<B> {
 }
 
 const SCOPE_COLUMNS: &str = "s.channel_id, s.guild_id, s.guild_name, s.kind, s.name, s.last_message_id, \
-     s.visible, s.history, s.can_send, s.muted, s.session, s.acl_generation";
+     s.visible, s.history, (s.can_send OR s.send_after_ms<=CAST(unixepoch('subsec')*1000 AS INTEGER)), s.muted, s.session, s.acl_generation";
 
 fn scope_row(r: &Row) -> ScopeRow {
     ScopeRow {
@@ -382,14 +382,14 @@ pub(super) fn upsert_scope(
     }
     db.query(
         "INSERT INTO scope (channel_id, guild_id, guild_name, parent_id, kind, name, last_message_id,
-           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible,acl_revision,mute_until,pin,mentions_only,metadata)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13,?16,?17,?18,?19)
+           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible,acl_revision,mute_until,pin,mentions_only,metadata,send_after_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13,?16,?17,?18,?19,?20)
          ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id,
            guild_name = excluded.guild_name, parent_id = excluded.parent_id, kind = excluded.kind,
            name = excluded.name, last_message_id = CASE WHEN excluded.visible AND excluded.history AND scope.session = excluded.session
                THEN max(scope.last_message_id, excluded.last_message_id) ELSE excluded.last_message_id END,
            visible = excluded.visible, history = excluded.history, can_send = excluded.can_send,
-           metadata=excluded.metadata, mentions_only=excluded.mentions_only,pin=excluded.pin, mute_until=excluded.mute_until, inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
+           send_after_ms=excluded.send_after_ms, metadata=excluded.metadata, mentions_only=excluded.mentions_only,pin=excluded.pin, mute_until=excluded.mute_until, inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
            acl_revision=CASE WHEN ?14 OR scope.session!=excluded.session THEN excluded.revision ELSE scope.acl_revision END, acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
         &[
             key(channel_id),
@@ -405,7 +405,7 @@ pub(super) fn upsert_scope(
             scope.muted.into(),
             Arg::Int(stated_in),
             Arg::Int(revision),
-            changed.into(), scope.inbox_visible.into(),opt_key(scope.mute_until),scope.pin.filter(|_|!denied).into(),scope.mentions_only.into(),(!denied && !scope.metadata.is_null()).then(||scope.metadata.to_string()).into(),
+            changed.into(), scope.inbox_visible.into(),opt_key(scope.mute_until),scope.pin.filter(|_|!denied).into(),scope.mentions_only.into(),(!denied && !scope.metadata.is_null()).then(||scope.metadata.to_string()).into(), scope.send_after_ms.filter(|_|!denied).into(),
         ],
     )?;
     Ok(())

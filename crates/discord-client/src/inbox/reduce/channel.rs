@@ -89,7 +89,33 @@ impl State {
                 metadata["suppress_roles"] = true.into();
             }
         }
+        let mut access = self.access(channel);
+        let mut send_after_ms = None;
+        if let Some(own) = channel
+            .guild_id
+            .as_deref()
+            .and_then(|guild| self.guilds.get(guild))
+            .map(|g| &g.own_member)
+            && !own.is_null()
+        {
+            metadata["own_member"] = own.clone();
+            if let Some(grants) = &mut access {
+                if own["pending"] == true {
+                    grants.send = false;
+                }
+                if let Some(end_us) = own["communication_disabled_until"]
+                    .as_str()
+                    .and_then(crate::inbox::timestamp::micros)
+                    && grants.send
+                    && end_us > i64::try_from(now >> 22).ok()? * 1000
+                {
+                    grants.send = false;
+                    send_after_ms = Some(1_420_070_400_000 + end_us.saturating_add(999) / 1000);
+                }
+            }
+        }
         Some(ScopeRecord {
+            send_after_ms,
             metadata,
             channel_id: id.parse().ok()?,
             guild_id: channel.guild_id.as_deref().and_then(|g| g.parse().ok()),

@@ -27,6 +27,7 @@ fn scope(channel_id: u64, view: bool) -> Op {
             history: view,
             send: view,
         }),
+        send_after_ms: None,
         muted: false,
         mute_until: None,
         pin: None,

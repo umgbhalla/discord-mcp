@@ -131,3 +131,5 @@ pub(super) const V14: &[&str] = &[
         message_id TEXT,activity TEXT NOT NULL,kind TEXT NOT NULL,PRIMARY KEY(manifest,position)) WITHOUT ROWID",
     "CREATE INDEX scope_mute_expiry ON scope(session,mute_until) WHERE muted=1",
 ];
+
+pub(super) const V15: &[&str] = &["ALTER TABLE scope ADD COLUMN send_after_ms INTEGER"];

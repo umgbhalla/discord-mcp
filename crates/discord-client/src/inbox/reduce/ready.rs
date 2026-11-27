@@ -64,17 +64,7 @@ impl State {
             ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
         }
         for (guild, members) in data["guilds"].items().zip(data["merged_members"].items()) {
-            if let Some(me) = members.items().find(|m| {
-                m["user_id"].as_str().or_else(|| m["user"]["id"].as_str()) == Some(&self.my_id)
-            }) && me["roles"].is_array()
-            {
-                let id = guild["id"].string();
-                self.my_roles.insert(
-                    id.clone(),
-                    me["roles"].items().map(ValueExt::string).collect(),
-                );
-                ops.extend(self.guild_scopes(&id, now));
-            }
+            ops.extend(self.members_changed(&guild["id"].string(), members, now));
         }
         ops
     }
@@ -104,12 +94,8 @@ impl State {
             .chain(std::iter::repeat(None));
         for (guild, members) in ready["guilds"].items().zip(members) {
             state.add_guild(guild);
-            let me = members.into_iter().flat_map(ValueExt::items).find(|m| {
-                m["user_id"].as_str().or_else(|| m["user"]["id"].as_str()) == Some(&state.my_id)
-            });
-            if let Some(me) = me {
-                let roles = me["roles"].items().map(ValueExt::string).collect();
-                state.my_roles.insert(guild["id"].string(), roles);
+            for member in members.into_iter().flat_map(ValueExt::items) {
+                state.observe_member(&guild["id"].string(), member);
             }
         }
         for channel in ready["private_channels"].items() {

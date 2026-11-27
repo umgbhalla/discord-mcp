@@ -35,6 +35,7 @@ impl State {
             }
             "READY"
             | "READY_SUPPLEMENTAL"
+            | "GUILD_MEMBERS_CHUNK"
             | "USER_UPDATE"
             | "DELETED_ENTITY_IDS"
             | "RELATIONSHIP_ADD"

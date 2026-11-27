@@ -407,3 +407,28 @@ fn relationship_and_keyed_settings_updates_preserve_unmentioned_data() {
     );
     assert!(!state.scope("101", NOW).unwrap().muted);
 }
+
+#[test]
+fn a_partial_own_member_timeout_preserves_roles_and_expires() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let deadline = "2030-01-01T00:00:00Z";
+    let snowflake =
+        u64::try_from(crate::inbox::timestamp::micros(deadline).unwrap() / 1000).unwrap() << 22;
+    let ops = state.apply(
+        "GUILD_MEMBER_UPDATE",
+        &json!({"guild_id":"10","user":{"id":"1"},"communication_disabled_until":deadline}),
+        snowflake - 1,
+    );
+    let c = scope_of(&ops, 101).unwrap();
+    assert!(c.access.unwrap().view);
+    assert!(!c.access.unwrap().send);
+    assert!(c.send_after_ms.is_some());
+    assert!(state.scope("101", snowflake).unwrap().access.unwrap().send);
+    state.apply(
+        "GUILD_MEMBER_UPDATE",
+        &json!({"guild_id":"10","user":{"id":"1"},"pending":true}),
+        snowflake,
+    );
+    assert!(!state.scope("101", snowflake).unwrap().access.unwrap().send);
+}

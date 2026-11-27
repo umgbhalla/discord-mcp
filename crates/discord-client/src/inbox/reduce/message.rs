@@ -28,35 +28,6 @@ impl State {
         ops
     }
 
-    pub(super) fn on_passive_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        let mut ops = Vec::new();
-        for update in ["updated_channels", "channel_unread_updates", "channels"]
-            .iter()
-            .flat_map(|key| data[*key].items())
-        {
-            ops.extend(self.on_head(update, now));
-        }
-        for member in data["updated_members"]
-            .items()
-            .chain(data["members"].items())
-        {
-            if member["user_id"]
-                .as_str()
-                .or_else(|| member["user"]["id"].as_str())
-                == Some(&self.my_id)
-                && member["roles"].is_array()
-            {
-                let guild_id = data["guild_id"].string();
-                self.my_roles.insert(
-                    guild_id.clone(),
-                    member["roles"].items().map(ValueExt::string).collect(),
-                );
-                ops.extend(self.guild_scopes(&guild_id, now));
-            }
-        }
-        ops
-    }
-
     /// Replaces `<@&role>` and `<#channel>` mentions with names it knows.
     pub fn resolve_mentions(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len()); // M279-M308: user, role and channel tokens resolved from gateway state.

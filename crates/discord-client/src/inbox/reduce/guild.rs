@@ -5,14 +5,64 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 impl State {
-    pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        if data["user"]["id"].as_str() != Some(&self.my_id) {
-            return Vec::new();
+    pub(super) fn on_passive_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for update in ["updated_channels", "channel_unread_updates", "channels"]
+            .iter()
+            .flat_map(|key| data[*key].items())
+        {
+            ops.extend(self.on_head(update, now));
         }
-        let guild_id = data["guild_id"].string();
-        let roles = data["roles"].items().map(ValueExt::string).collect();
-        self.my_roles.insert(guild_id.clone(), roles);
-        self.guild_scopes(&guild_id, now)
+        let guild = data["guild_id"].string();
+        for field in ["updated_members", "members"] {
+            ops.extend(self.members_changed(&guild, &data[field], now));
+        }
+        ops
+    }
+
+    pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let guild = data["guild_id"].string();
+        if self.observe_member(&guild, data) {
+            self.guild_scopes(&guild, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn members_changed(&mut self, guild: &str, members: &Value, now: u64) -> Vec<Op> {
+        let mut own = false;
+        for member in members.items() {
+            own |= self.observe_member(guild, member);
+        }
+        if own {
+            self.guild_scopes(guild, now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(super) fn observe_member(&mut self, guild: &str, member: &Value) -> bool {
+        self.add_user(&member["user"]);
+        if member["user_id"]
+            .as_str()
+            .or_else(|| member["user"]["id"].as_str())
+            != Some(&self.my_id)
+        {
+            return false;
+        }
+        if let Some(roles) = member["roles"].as_array() {
+            self.my_roles.insert(
+                guild.to_owned(),
+                roles.iter().map(ValueExt::string).collect(),
+            );
+        }
+        let own = &mut self.guilds.entry(guild.to_owned()).or_default().own_member;
+        for key in ["communication_disabled_until", "pending", "flags", "nick"] {
+            if let Some(value) = member.get(key) {
+                own[key] = value.clone();
+            }
+        }
+        true
     }
 
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
@@ -241,14 +291,8 @@ impl State {
             self.missing_deletes.remove(&guild_id);
         }
         self.feature_heads(guild);
-        if let Some(me) = guild["members"]
-            .items()
-            .find(|m| m["user"]["id"].as_str() == Some(&self.my_id))
-        {
-            self.my_roles.insert(
-                guild_id.clone(),
-                me["roles"].items().map(ValueExt::string).collect(),
-            );
+        for member in guild["members"].items() {
+            self.observe_member(&guild_id, member);
         }
         // READY puts guild fields under `properties`; GUILD_CREATE may not.
         let properties = if guild["properties"].is_object() {

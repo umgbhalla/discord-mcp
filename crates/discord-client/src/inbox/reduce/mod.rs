@@ -134,6 +134,8 @@ pub struct ScopeRecord {
     /// `None` when the session lacks the data to decide. Unknown access
     /// fails closed without claiming the scope is gone.
     pub access: Option<Grants>,
+    /// A temporary timeout is the only reason send permission is false until this Unix time.
+    pub send_after_ms: Option<i64>,
     pub muted: bool,
     pub inbox_visible: bool,
     pub metadata: Value,
@@ -192,6 +194,8 @@ pub struct State {
 /// What a guild's permissions depend on besides channel overwrites.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct GuildAccess {
+    #[serde(default)]
+    own_member: Value,
     default_notifications: Option<u64>,
     nsfw_level: Option<u64>,
     owner_id: String, // N80-N97
@@ -292,6 +296,9 @@ impl State {
             "NOTIFICATION_SETTINGS_UPDATE" => self.on_notifications(data, now),
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
             "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
+            "GUILD_MEMBERS_CHUNK" => {
+                self.members_changed(&data["guild_id"].string(), &data["members"], now)
+            }
             "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
                 self.on_relationship_add(data, event == "RELATIONSHIP_ADD")
             }
@@ -337,6 +344,7 @@ impl State {
         } else if matches!(
             event,
             "GUILD_MEMBER_UPDATE"
+                | "GUILD_MEMBERS_CHUNK"
                 | "GUILD_CREATE"
                 | "DELETED_ENTITY_IDS"
                 | "GUILD_ROLE_DELETE"

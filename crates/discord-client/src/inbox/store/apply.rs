@@ -55,7 +55,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             purge(db, *channel_id)?;
             db.query(
                 "UPDATE scope SET visible = 0, history = 0, can_send = 0, session = ?2,
-                   name='', guild_name=NULL, metadata=NULL, pin=NULL, last_message_id='00000000000000000000',
+                   name='', guild_name=NULL, metadata=NULL, send_after_ms=NULL, pin=NULL, last_message_id='00000000000000000000',
                    acl_generation = acl_generation + 1, acl_revision=?3, revision = ?3 WHERE channel_id = ?1",
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
