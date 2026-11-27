@@ -1,0 +1,267 @@
+[
+  {
+    "id": "1985523115622400405",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "Newest fixture",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [
+      {
+        "id": "1985523115622400011",
+        "username": "reader",
+        "global_name": "Reader",
+        "discriminator": "0",
+        "avatar": null,
+        "public_flags": 0
+      }
+    ],
+    "mention_roles": [
+      "1985523115622400010"
+    ],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400361",
+    "type": 19,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "Fixture reply",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "message_reference": {
+      "type": 0,
+      "channel_id": "1985523115622400004",
+      "message_id": "1985523115622400359",
+      "guild_id": "1985523115622400001"
+    },
+    "referenced_message": {
+      "id": "1985523115622400359",
+      "type": 0,
+      "channel_id": "1985523115622400004",
+      "author": {
+        "id": "1985523115622400012",
+        "username": "writer",
+        "global_name": "Writer",
+        "discriminator": "0",
+        "avatar": null,
+        "public_flags": 0
+      },
+      "content": "Referenced content",
+      "timestamp": "2030-01-01T00:00:00.000000+00:00",
+      "edited_timestamp": "2030-01-01T00:15:00.000000+00:00",
+      "tts": false,
+      "mention_everyone": false,
+      "mentions": [],
+      "mention_roles": [],
+      "attachments": [
+        {
+          "id": "1985523115622400300",
+          "filename": "SPOILER_fixture.webp",
+          "size": 4096,
+          "content_type": "image/webp",
+          "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+          "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+          "title": "Fixture thumbnail",
+          "description": "An abstract test pattern",
+          "height": 240,
+          "width": 320,
+          "content_scan_version": 1,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "flags": 254
+        }
+      ],
+      "embeds": [
+        {
+          "type": "rich",
+          "title": "Fixture title",
+          "description": "Fixture description <@1985523115622400011>",
+          "url": "https://fixture.invalid/rich",
+          "timestamp": "2030-01-01T00:00:00.000000+00:00",
+          "color": 745376,
+          "footer": {
+            "text": "Fixture footer",
+            "icon_url": "https://fixture.invalid/footer.png",
+            "proxy_icon_url": "https://media.fixture.invalid/footer.png"
+          },
+          "image": {
+            "url": "https://fixture.invalid/image.png",
+            "proxy_url": "https://media.fixture.invalid/image.png",
+            "height": 240,
+            "width": 320,
+            "description": "Test media",
+            "content_type": "image/png",
+            "flags": 0,
+            "placeholder_version": 1,
+            "placeholder": "AQIDBAUGBwgJCgsM",
+            "content_scan_metadata": {
+              "flags": 0,
+              "version": 1
+            }
+          },
+          "thumbnail": {
+            "url": "https://fixture.invalid/thumb.png",
+            "proxy_url": "https://media.fixture.invalid/thumb.png",
+            "height": 240,
+            "width": 320,
+            "description": "Test media",
+            "content_type": "image/png",
+            "flags": 0,
+            "placeholder_version": 1,
+            "placeholder": "AQIDBAUGBwgJCgsM",
+            "content_scan_metadata": {
+              "flags": 0,
+              "version": 1
+            }
+          },
+          "author": {
+            "name": "Fixture author",
+            "url": "https://fixture.invalid/author",
+            "icon_url": "https://fixture.invalid/author.png",
+            "proxy_icon_url": "https://media.fixture.invalid/author.png"
+          },
+          "fields": [
+            {
+              "name": "Fixture field",
+              "value": "Fixture value",
+              "inline": true
+            }
+          ]
+        }
+      ],
+      "components": [],
+      "pinned": false,
+      "flags": 0
+    }
+  },
+  {
+    "id": "1985523115622400359",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "Referenced content",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": "2030-01-01T00:15:00.000000+00:00",
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [
+      {
+        "id": "1985523115622400300",
+        "filename": "SPOILER_fixture.webp",
+        "size": 4096,
+        "content_type": "image/webp",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "title": "Fixture thumbnail",
+        "description": "An abstract test pattern",
+        "height": 240,
+        "width": 320,
+        "content_scan_version": 1,
+        "placeholder_version": 1,
+        "placeholder": "AQIDBAUGBwgJCgsM",
+        "flags": 254
+      }
+    ],
+    "embeds": [
+      {
+        "type": "rich",
+        "title": "Fixture title",
+        "description": "Fixture description <@1985523115622400011>",
+        "url": "https://fixture.invalid/rich",
+        "timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "color": 745376,
+        "footer": {
+          "text": "Fixture footer",
+          "icon_url": "https://fixture.invalid/footer.png",
+          "proxy_icon_url": "https://media.fixture.invalid/footer.png"
+        },
+        "image": {
+          "url": "https://fixture.invalid/image.png",
+          "proxy_url": "https://media.fixture.invalid/image.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "thumbnail": {
+          "url": "https://fixture.invalid/thumb.png",
+          "proxy_url": "https://media.fixture.invalid/thumb.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "author": {
+          "name": "Fixture author",
+          "url": "https://fixture.invalid/author",
+          "icon_url": "https://fixture.invalid/author.png",
+          "proxy_icon_url": "https://media.fixture.invalid/author.png"
+        },
+        "fields": [
+          {
+            "name": "Fixture field",
+            "value": "Fixture value",
+            "inline": true
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  }
+]

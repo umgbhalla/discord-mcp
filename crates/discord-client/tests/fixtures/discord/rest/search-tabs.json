@@ -1,0 +1,134 @@
+{
+  "analytics_id": "0123456789abcdef0123456789abcdec",
+  "doing_deep_historical_index": false,
+  "tabs": {
+    "messages": {
+      "messages": [
+        [
+          {
+            "id": "1985523115622400405",
+            "type": 0,
+            "channel_id": "1985523115622400006",
+            "author": {
+              "id": "1985523115622400012",
+              "username": "writer",
+              "global_name": "Writer",
+              "discriminator": "0",
+              "avatar": null,
+              "public_flags": 0
+            },
+            "content": "Matching fixture terms",
+            "timestamp": "2030-01-01T00:00:00.000000+00:00",
+            "edited_timestamp": null,
+            "tts": false,
+            "mention_everyone": false,
+            "mentions": [],
+            "mention_roles": [],
+            "attachments": [],
+            "embeds": [],
+            "components": [],
+            "pinned": false,
+            "flags": 0,
+            "hit": true,
+            "position": 1
+          }
+        ]
+      ],
+      "channels": [
+        {
+          "id": "1985523115622400004",
+          "type": 0,
+          "guild_id": "1985523115622400001",
+          "position": 0,
+          "name": "fixture-chat",
+          "topic": "A fixture channel",
+          "parent_id": "1985523115622400003",
+          "nsfw": false,
+          "rate_limit_per_user": 0,
+          "flags": 0,
+          "permission_overwrites": [],
+          "last_message_id": "1985523115622400405",
+          "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00"
+        }
+      ],
+      "threads": [
+        {
+          "id": "1985523115622400006",
+          "type": 11,
+          "guild_id": "1985523115622400001",
+          "parent_id": "1985523115622400005",
+          "name": "fixture-thread",
+          "owner_id": "1985523115622400011",
+          "flags": 0,
+          "applied_tags": [
+            "1985523115622400016"
+          ],
+          "message_count": 1,
+          "member_count": 1,
+          "total_message_sent": 1,
+          "last_message_id": "1985523115622400405",
+          "rate_limit_per_user": 0,
+          "member": {
+            "id": "1985523115622400006",
+            "user_id": "1985523115622400011",
+            "join_timestamp": "2030-01-01T00:00:00.000000+00:00",
+            "flags": 5,
+            "muted": false,
+            "mute_config": null
+          },
+          "thread_metadata": {
+            "archived": false,
+            "auto_archive_duration": 1440,
+            "archive_timestamp": "2030-01-01T00:00:00.000000+00:00",
+            "locked": false,
+            "create_timestamp": "2030-01-01T00:00:00.000000+00:00"
+          }
+        }
+      ],
+      "members": [
+        {
+          "id": "1985523115622400006",
+          "user_id": "1985523115622400011",
+          "join_timestamp": "2030-01-01T00:00:00.000000+00:00",
+          "flags": 5,
+          "muted": false,
+          "mute_config": null
+        }
+      ],
+      "cursor": {
+        "type": "timestamp",
+        "timestamp": "1985523115622400405"
+      },
+      "total_results": 30,
+      "time_spent_ms": 5
+    },
+    "links": {
+      "messages": [],
+      "channels": [],
+      "cursor": {},
+      "total_results": 0,
+      "time_spent_ms": 1
+    },
+    "media": {
+      "messages": [],
+      "channels": [],
+      "cursor": {},
+      "total_results": 0,
+      "time_spent_ms": 1
+    },
+    "files": {
+      "messages": [],
+      "channels": [],
+      "cursor": {},
+      "total_results": 0,
+      "time_spent_ms": 1
+    },
+    "pins": {
+      "messages": [],
+      "channels": [],
+      "cursor": {},
+      "total_results": 0,
+      "time_spent_ms": 1
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "op": 0,
+  "t": "GUILD_FEATURE_ACK",
+  "s": 46,
+  "d": {
+    "ack_type": 1,
+    "resource_id": "1985523115622400001",
+    "entity_id": "1985523115622400411",
+    "version": 10
+  }
+}

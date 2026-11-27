@@ -1,0 +1,15 @@
+{
+  "op": 0,
+  "t": "CHANNEL_UNREAD_UPDATE",
+  "s": 19,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "channel_unread_updates": [
+      {
+        "id": "1985523115622400004",
+        "last_message_id": "1985523115622400410",
+        "last_pin_timestamp": "2030-01-01T00:15:00.000000+00:00"
+      }
+    ]
+  }
+}

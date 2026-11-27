@@ -1,0 +1,11 @@
+{
+  "files": [
+    {
+      "id": "0",
+      "filename": "fixture.mp4",
+      "file_size": 4096,
+      "is_clip": true,
+      "original_content_type": "video/mp4"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "channel_ids": [
+    "1985523115622400004",
+    "1985523115622400006"
+  ],
+  "include_nsfw": false,
+  "track_exact_total_hits": true,
+  "tabs": {
+    "messages": {
+      "limit": 25,
+      "sort_by": "timestamp",
+      "cursor": {
+        "type": "timestamp",
+        "timestamp": "1985523115622400405"
+      }
+    },
+    "links": {
+      "has": [
+        "link"
+      ],
+      "limit": 5
+    },
+    "media": {
+      "has": [
+        "image",
+        "video"
+      ]
+    },
+    "files": {
+      "has": [
+        "file"
+      ]
+    },
+    "pins": {
+      "pinned": true
+    }
+  }
+}

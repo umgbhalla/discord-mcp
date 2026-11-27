@@ -1,0 +1,17 @@
+{
+  "op": 0,
+  "t": "MESSAGE_REACTION_REMOVE",
+  "s": 6,
+  "d": {
+    "channel_id": "1985523115622400004",
+    "message_id": "1985523115622400410",
+    "guild_id": "1985523115622400001",
+    "user_id": "1985523115622400011",
+    "emoji": {
+      "id": "1985523115622400015",
+      "name": "fixture_spark",
+      "animated": true
+    },
+    "type": 1
+  }
+}

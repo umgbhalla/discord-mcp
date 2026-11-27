@@ -1,0 +1,85 @@
+{
+  "op": 0,
+  "t": "MESSAGE_CREATE",
+  "s": 3,
+  "d": {
+    "id": "1985523115622400410",
+    "type": 46,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400011",
+      "username": "reader",
+      "global_name": "Reader",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "poll_result",
+        "reference_id": "1985523115622400130",
+        "fields": [
+          {
+            "name": "poll_question_text",
+            "value": "Choose a fixture"
+          },
+          {
+            "name": "victor_answer_id",
+            "value": "1"
+          },
+          {
+            "name": "victor_answer_text",
+            "value": "Alpha"
+          },
+          {
+            "name": "victor_answer_votes",
+            "value": "2"
+          },
+          {
+            "name": "total_votes",
+            "value": "3"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "channel_type": 0,
+    "guild_id": "1985523115622400001",
+    "member": {
+      "roles": [
+        "1985523115622400010"
+      ],
+      "nick": "Fixture nickname",
+      "avatar": null,
+      "joined_at": "2030-01-01T00:00:00.000000+00:00",
+      "premium_since": null,
+      "deaf": false,
+      "mute": false,
+      "pending": false,
+      "flags": 0,
+      "communication_disabled_until": null
+    },
+    "metadata": {
+      "fixture": "message"
+    },
+    "moderation_metadata": {
+      "rule": "synthetic"
+    },
+    "message_reference": {
+      "type": 0,
+      "channel_id": "1985523115622400004",
+      "message_id": "1985523115622400130",
+      "guild_id": "1985523115622400001"
+    }
+  }
+}

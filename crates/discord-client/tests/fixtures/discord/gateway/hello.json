@@ -1,0 +1,9 @@
+{
+  "op": 10,
+  "t": null,
+  "s": null,
+  "d": {
+    "heartbeat_interval": 41250,
+    "_trace": []
+  }
+}

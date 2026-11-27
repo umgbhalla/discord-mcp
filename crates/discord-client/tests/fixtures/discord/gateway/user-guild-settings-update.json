@@ -1,0 +1,43 @@
+{
+  "op": 0,
+  "t": "USER_GUILD_SETTINGS_UPDATE",
+  "s": 43,
+  "d": {
+    "channel_overrides": [
+      {
+        "channel_id": "1985523115622400003",
+        "collapsed": true,
+        "flags": 2048,
+        "message_notifications": 3,
+        "muted": true,
+        "mute_config": {
+          "end_time": null,
+          "selected_time_window": -1
+        }
+      },
+      {
+        "channel_id": "1985523115622400005",
+        "collapsed": false,
+        "flags": 8704,
+        "message_notifications": 3,
+        "muted": false,
+        "mute_config": null
+      }
+    ],
+    "flags": 4096,
+    "guild_id": "1985523115622400001",
+    "hide_muted_channels": false,
+    "message_notifications": 1,
+    "mobile_push": true,
+    "mute_scheduled_events": false,
+    "muted": true,
+    "mute_config": {
+      "end_time": "2030-01-02T00:00:00.000000+00:00",
+      "selected_time_window": 86400
+    },
+    "notify_highlights": 0,
+    "suppress_everyone": true,
+    "suppress_roles": true,
+    "version": 3
+  }
+}

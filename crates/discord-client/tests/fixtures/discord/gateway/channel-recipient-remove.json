@@ -1,0 +1,16 @@
+{
+  "op": 0,
+  "t": "CHANNEL_RECIPIENT_REMOVE",
+  "s": 23,
+  "d": {
+    "channel_id": "1985523115622400008",
+    "user": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    }
+  }
+}

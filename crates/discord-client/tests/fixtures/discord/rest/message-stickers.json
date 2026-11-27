@@ -1,0 +1,88 @@
+[
+  {
+    "id": "1985523115622400355",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "sticker_items": [
+      {
+        "id": "1985523115622400351",
+        "name": "fixture-sticker-1",
+        "format_type": 1
+      },
+      {
+        "id": "1985523115622400352",
+        "name": "fixture-sticker-2",
+        "format_type": 2
+      },
+      {
+        "id": "1985523115622400353",
+        "name": "fixture-sticker-3",
+        "format_type": 3
+      }
+    ]
+  },
+  {
+    "id": "1985523115622400356",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "sticker_items": [
+      {
+        "id": "1985523115622400354",
+        "name": "fixture-sticker-4",
+        "format_type": 4
+      }
+    ],
+    "stickers": [
+      {
+        "id": "1985523115622400354",
+        "name": "fixture-sticker-4",
+        "format_type": 4,
+        "description": "Fixture sticker",
+        "tags": "✨",
+        "type": 2,
+        "guild_id": "1985523115622400001",
+        "available": true
+      }
+    ]
+  }
+]

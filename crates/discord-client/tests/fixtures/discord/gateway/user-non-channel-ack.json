@@ -1,0 +1,11 @@
+{
+  "op": 0,
+  "t": "USER_NON_CHANNEL_ACK",
+  "s": 45,
+  "d": {
+    "ack_type": 2,
+    "resource_id": "1985523115622400011",
+    "entity_id": "1985523115622400410",
+    "version": 9
+  }
+}

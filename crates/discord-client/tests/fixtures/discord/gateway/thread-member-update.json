@@ -1,0 +1,17 @@
+{
+  "op": 0,
+  "t": "THREAD_MEMBER_UPDATE",
+  "s": 28,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "id": "1985523115622400006",
+    "user_id": "1985523115622400011",
+    "join_timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "flags": 5,
+    "muted": true,
+    "mute_config": {
+      "end_time": "2030-01-02T00:00:00.000000+00:00",
+      "selected_time_window": 86400
+    }
+  }
+}

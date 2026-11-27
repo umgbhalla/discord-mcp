@@ -1,0 +1,33 @@
+{
+  "op": 0,
+  "t": "CHANNEL_UPDATE",
+  "s": 12,
+  "d": {
+    "id": "1985523115622400004",
+    "type": 0,
+    "guild_id": "1985523115622400001",
+    "position": 0,
+    "name": "fixture-chat",
+    "topic": null,
+    "parent_id": "1985523115622400003",
+    "nsfw": false,
+    "rate_limit_per_user": 0,
+    "flags": 0,
+    "permission_overwrites": [
+      {
+        "id": "1985523115622400001",
+        "type": 0,
+        "allow": "0",
+        "deny": "1024"
+      },
+      {
+        "id": "1985523115622400011",
+        "type": 1,
+        "allow": "0",
+        "deny": "1024"
+      }
+    ],
+    "last_message_id": "1985523115622400405",
+    "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00"
+  }
+}

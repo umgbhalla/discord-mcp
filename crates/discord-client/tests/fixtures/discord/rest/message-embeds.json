@@ -1,0 +1,484 @@
+[
+  {
+    "id": "1985523115622400320",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400013",
+      "username": "example_app",
+      "global_name": "Example_App",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0,
+      "bot": true
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "rich",
+        "title": "Fixture title",
+        "description": "Fixture description <@1985523115622400011>",
+        "url": "https://fixture.invalid/rich",
+        "timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "color": 745376,
+        "footer": {
+          "text": "Fixture footer",
+          "icon_url": "https://fixture.invalid/footer.png",
+          "proxy_icon_url": "https://media.fixture.invalid/footer.png"
+        },
+        "image": {
+          "url": "https://fixture.invalid/image.png",
+          "proxy_url": "https://media.fixture.invalid/image.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "thumbnail": {
+          "url": "https://fixture.invalid/thumb.png",
+          "proxy_url": "https://media.fixture.invalid/thumb.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "author": {
+          "name": "Fixture author",
+          "url": "https://fixture.invalid/author",
+          "icon_url": "https://fixture.invalid/author.png",
+          "proxy_icon_url": "https://media.fixture.invalid/author.png"
+        },
+        "fields": [
+          {
+            "name": "Fixture field",
+            "value": "Fixture value",
+            "inline": true
+          }
+        ]
+      },
+      {
+        "type": "rich",
+        "title": "Title only"
+      },
+      {
+        "type": "rich",
+        "description": "Description only"
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400321",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "image",
+        "url": "https://fixture.invalid/image",
+        "image": {
+          "url": "https://fixture.invalid/image.png",
+          "proxy_url": "https://media.fixture.invalid/image.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "content_scan_version": 1,
+        "flags": 208
+      },
+      {
+        "type": "video",
+        "url": "https://fixture.invalid/video",
+        "thumbnail": {
+          "url": "https://fixture.invalid/poster.png",
+          "proxy_url": "https://media.fixture.invalid/poster.png",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "image/png",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "video": {
+          "url": "https://fixture.invalid/video.mp4",
+          "proxy_url": "https://media.fixture.invalid/video.mp4",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "video/mp4",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        },
+        "provider": {
+          "name": "Fixture Video",
+          "url": "https://fixture.invalid"
+        }
+      },
+      {
+        "type": "gifv",
+        "url": "https://fixture.invalid/gif",
+        "video": {
+          "url": "https://fixture.invalid/gif.mp4",
+          "proxy_url": "https://media.fixture.invalid/gif.mp4",
+          "height": 240,
+          "width": 320,
+          "description": "Test media",
+          "content_type": "video/mp4",
+          "flags": 0,
+          "placeholder_version": 1,
+          "placeholder": "AQIDBAUGBwgJCgsM",
+          "content_scan_metadata": {
+            "flags": 0,
+            "version": 1
+          }
+        }
+      },
+      {
+        "type": "article",
+        "url": "https://fixture.invalid/article",
+        "title": "Fixture article"
+      },
+      {
+        "type": "link",
+        "url": "https://fixture.invalid/link",
+        "description": "Fixture link"
+      },
+      {
+        "type": "post_preview",
+        "url": "https://discord.com/channels/1985523115622400001/1985523115622400005/threads/1985523115622400006/1985523115622400006",
+        "reference_id": "1985523115622400006"
+      },
+      {
+        "type": "application_news",
+        "title": "Fixture release"
+      },
+      {
+        "type": "rich",
+        "description": "Fixture inventory reply",
+        "flags": 32
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400322",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "auto_moderation_message",
+        "fields": [
+          {
+            "name": "rule_name",
+            "value": "Fixture rule"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400323",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "auto_moderation_notification",
+        "fields": [
+          {
+            "name": "notification_type",
+            "value": "raid"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400324",
+    "type": 46,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "poll_result",
+        "reference_id": "1985523115622400130",
+        "fields": [
+          {
+            "name": "poll_question_text",
+            "value": "Choose a fixture"
+          },
+          {
+            "name": "victor_answer_id",
+            "value": "1"
+          },
+          {
+            "name": "victor_answer_text",
+            "value": "Alpha"
+          },
+          {
+            "name": "victor_answer_votes",
+            "value": "2"
+          },
+          {
+            "name": "total_votes",
+            "value": "3"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "message_reference": {
+      "type": 0,
+      "message_id": "1985523115622400130",
+      "channel_id": "1985523115622400004",
+      "guild_id": "1985523115622400001"
+    }
+  },
+  {
+    "id": "1985523115622400325",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "gift",
+        "url": "https://gift.fixture.invalid/example"
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400326",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "safety_policy_notice",
+        "fields": [
+          {
+            "name": "policy",
+            "value": "fixture"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400327",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "safety_system_notification",
+        "fields": [
+          {
+            "name": "notification_type",
+            "value": "fixture"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400328",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [
+      {
+        "type": "age_verification_system_notification",
+        "fields": [
+          {
+            "name": "notification_type",
+            "value": "fixture"
+          }
+        ]
+      }
+    ],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  }
+]

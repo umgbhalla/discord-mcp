@@ -1,0 +1,13 @@
+{
+  "user_sessions": [
+    {
+      "id_hash": "fixture-session-hash",
+      "approx_last_used_time": "2030-01-01T00:00:00.000000+00:00",
+      "client_info": {
+        "os": null,
+        "platform": "fixture",
+        "location": null
+      }
+    }
+  ]
+}

@@ -1,0 +1,208 @@
+[
+  {
+    "id": "1985523115622400337",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400013",
+      "username": "example_app",
+      "global_name": "Example_App",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0,
+      "bot": true
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [
+      {
+        "id": "1985523115622400304",
+        "filename": "fixture.txt",
+        "size": 4096,
+        "content_type": "text/plain; charset=utf-8",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400304/fixture.txt?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400304/fixture.txt?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000"
+      }
+    ],
+    "embeds": [],
+    "components": [
+      {
+        "type": 17,
+        "id": 1,
+        "accent_color": 49152,
+        "spoiler": false,
+        "components": [
+          {
+            "type": 9,
+            "id": 2,
+            "components": [
+              {
+                "type": 10,
+                "id": 3,
+                "content": "## Fixture panel"
+              }
+            ],
+            "accessory": {
+              "type": 11,
+              "id": 4,
+              "media": {
+                "url": "https://fixture.invalid/thumb.png"
+              },
+              "description": "Fixture thumbnail",
+              "spoiler": false
+            }
+          },
+          {
+            "type": 14,
+            "id": 5,
+            "divider": true,
+            "spacing": 2
+          },
+          {
+            "type": 12,
+            "id": 6,
+            "items": [
+              {
+                "media": {
+                  "url": "https://fixture.invalid/gallery.png"
+                },
+                "description": null,
+                "spoiler": true
+              }
+            ]
+          },
+          {
+            "type": 13,
+            "id": 7,
+            "file": {
+              "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400304/fixture.txt?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+              "attachment_id": "1985523115622400304"
+            },
+            "name": "fixture.txt",
+            "size": 4096,
+            "spoiler": false
+          }
+        ]
+      }
+    ],
+    "pinned": false,
+    "flags": 32768,
+    "application_id": "1985523115622400014"
+  },
+  {
+    "id": "1985523115622400338",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [
+      {
+        "type": 16,
+        "id": 1,
+        "content_inventory_entry": {
+          "id": "1985523115622400338",
+          "author_id": "1985523115622400012",
+          "author_type": 1,
+          "content_type": 1,
+          "traits": [
+            {
+              "type": 2,
+              "duration_seconds": 12
+            }
+          ],
+          "extra": {
+            "type": "played_game_extra",
+            "game_name": "Fixture Game",
+            "application_id": "1985523115622400014",
+            "platform": 0
+          },
+          "participants": [
+            "1985523115622400012"
+          ],
+          "started_at": "2030-01-01T00:00:00.000000+00:00",
+          "ended_at": "2030-01-01T00:15:00.000000+00:00",
+          "signature": {
+            "kid": "fixture-key",
+            "signature": "0000000000000000000000000000000000000000000000000000000000000000",
+            "version": 1
+          }
+        }
+      }
+    ],
+    "pinned": false,
+    "flags": 32768
+  },
+  {
+    "id": "1985523115622400339",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [
+      {
+        "type": 20,
+        "id": 1,
+        "checkpoint_data": {
+          "version": 0,
+          "card_id": 5,
+          "power_level": 123.4,
+          "power_level_percentile": 47.5,
+          "num_messages_sent": 16,
+          "total_voice_minutes": 1.5,
+          "num_emojis_sent": 3,
+          "top_guild": {
+            "guild_id": "1985523115622400001",
+            "guild_name": "Fixture Guild",
+            "guild_icon": null
+          },
+          "top_emoji": {
+            "emoji_id": null,
+            "emoji_name": "✨"
+          },
+          "top_game": {
+            "application_id": "1985523115622400014",
+            "application_name": "Fixture Game",
+            "application_image_id": null
+          }
+        }
+      }
+    ],
+    "pinned": false,
+    "flags": 32768
+  }
+]

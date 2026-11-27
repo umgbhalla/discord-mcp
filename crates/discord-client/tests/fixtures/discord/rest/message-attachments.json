@@ -1,0 +1,112 @@
+[
+  {
+    "id": "1985523115622400310",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "Fixture attachments",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [
+      {
+        "id": "1985523115622400300",
+        "filename": "SPOILER_fixture.webp",
+        "size": 4096,
+        "content_type": "image/webp",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400300/SPOILER_fixture.webp?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "title": "Fixture thumbnail",
+        "description": "An abstract test pattern",
+        "height": 240,
+        "width": 320,
+        "content_scan_version": 1,
+        "placeholder_version": 1,
+        "placeholder": "AQIDBAUGBwgJCgsM",
+        "flags": 254
+      },
+      {
+        "id": "1985523115622400301",
+        "filename": "fixture.mp4",
+        "size": 4096,
+        "content_type": "video/mp4",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400301/fixture.mp4?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400301/fixture.mp4?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "title": "Fixture clip",
+        "height": 480,
+        "width": 640,
+        "flags": 1,
+        "clip_created_at": "2030-01-01T00:00:00.000000+00:00",
+        "clip_participants": [
+          {
+            "id": "1985523115622400012",
+            "username": "writer",
+            "global_name": "Writer",
+            "discriminator": "0",
+            "avatar": null,
+            "public_flags": 0
+          }
+        ],
+        "application": {
+          "id": "1985523115622400014",
+          "name": "Fixture App",
+          "icon": null,
+          "description": "Synthetic application"
+        }
+      }
+    ],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0
+  },
+  {
+    "id": "1985523115622400311",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [
+      {
+        "id": "1985523115622400302",
+        "filename": "voice-message.ogg",
+        "size": 4096,
+        "content_type": "audio/ogg",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400302/voice-message.ogg?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400302/voice-message.ogg?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "duration_secs": 1.4,
+        "waveform": "ABCDEFZ4mrze/w==",
+        "height": null,
+        "width": null,
+        "flags": 0
+      }
+    ],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 8192
+  }
+]

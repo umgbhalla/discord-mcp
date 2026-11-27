@@ -1,0 +1,35 @@
+{
+  "op": 0,
+  "t": "READY",
+  "s": 1,
+  "d": {
+    "_trace": [],
+    "v": 10,
+    "user": {
+      "id": "1985523115622400013",
+      "username": "example_app",
+      "global_name": "Example_App",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0,
+      "bot": true
+    },
+    "guilds": [
+      {
+        "id": "1985523115622400002",
+        "unavailable": true
+      }
+    ],
+    "session_id": "fixture-bot-session",
+    "resume_gateway_url": "wss://gateway.discord.gg",
+    "shard": [
+      0,
+      1
+    ],
+    "application": {
+      "id": "1985523115622400014",
+      "flags": 0,
+      "flags_new": "0"
+    }
+  }
+}

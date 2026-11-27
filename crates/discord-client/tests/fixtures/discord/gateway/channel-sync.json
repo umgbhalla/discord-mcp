@@ -1,0 +1,50 @@
+{
+  "op": 0,
+  "t": "CHANNEL_SYNC",
+  "s": 14,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "channels": [
+      {
+        "id": "1985523115622400004",
+        "type": 0,
+        "guild_id": "1985523115622400001",
+        "position": 0,
+        "name": "fixture-chat",
+        "topic": "A fixture channel",
+        "parent_id": "1985523115622400003",
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "flags": 0,
+        "permission_overwrites": [],
+        "last_message_id": "1985523115622400405",
+        "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00"
+      },
+      {
+        "id": "1985523115622400005",
+        "type": 15,
+        "guild_id": "1985523115622400001",
+        "position": 0,
+        "name": "fixture-forum",
+        "topic": "A fixture channel",
+        "parent_id": "1985523115622400003",
+        "nsfw": false,
+        "rate_limit_per_user": 0,
+        "flags": 0,
+        "permission_overwrites": [],
+        "last_message_id": "1985523115622400006",
+        "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "available_tags": [
+          {
+            "id": "1985523115622400016",
+            "name": "Fixture tag",
+            "moderated": false,
+            "emoji_id": null,
+            "emoji_name": "📌"
+          }
+        ]
+      }
+    ],
+    "integrity_check": true
+  }
+}

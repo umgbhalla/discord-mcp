@@ -1,0 +1,88 @@
+{
+  "op": 0,
+  "t": "GUILD_UPDATE",
+  "s": 31,
+  "d": {
+    "id": "1985523115622400001",
+    "name": "Fixture Guild",
+    "icon": null,
+    "banner": null,
+    "home_header": null,
+    "splash": null,
+    "discovery_splash": null,
+    "owner_id": "1985523115622400012",
+    "application_id": null,
+    "description": null,
+    "afk_channel_id": null,
+    "afk_timeout": 300,
+    "verification_level": 0,
+    "default_message_notifications": 0,
+    "explicit_content_filter": 0,
+    "features": [
+      "COMMUNITY"
+    ],
+    "roles": [
+      {
+        "id": "1985523115622400001",
+        "name": "@everyone",
+        "colors": {
+          "primary_color": 0,
+          "secondary_color": null,
+          "tertiary_color": null
+        },
+        "color": 0,
+        "hoist": false,
+        "icon": null,
+        "unicode_emoji": null,
+        "position": 0,
+        "permissions": "1024",
+        "managed": false,
+        "mentionable": true,
+        "flags": 0
+      },
+      {
+        "id": "1985523115622400010",
+        "name": "Fixture Role",
+        "colors": {
+          "primary_color": 123,
+          "secondary_color": null,
+          "tertiary_color": null
+        },
+        "color": 123,
+        "hoist": false,
+        "icon": null,
+        "unicode_emoji": null,
+        "position": 1,
+        "permissions": "68609",
+        "managed": false,
+        "mentionable": true,
+        "flags": 0
+      }
+    ],
+    "emojis": [],
+    "stickers": [],
+    "mfa_level": 0,
+    "system_channel_id": "1985523115622400004",
+    "system_channel_flags": 0,
+    "rules_channel_id": "1985523115622400004",
+    "public_updates_channel_id": "1985523115622400004",
+    "safety_alerts_channel_id": null,
+    "vanity_url_code": null,
+    "premium_tier": 0,
+    "premium_subscription_count": 0,
+    "preferred_locale": "en-US",
+    "nsfw": true,
+    "nsfw_level": 2,
+    "owner_configured_content_level": null,
+    "hub_type": null,
+    "premium_progress_bar_enabled": false,
+    "premium_progress_bar_enabled_user_updated_at": null,
+    "latest_onboarding_question_id": null,
+    "incidents_data": null,
+    "inventory_settings": null,
+    "premium_features": null,
+    "profile": null,
+    "official_message_color": null,
+    "version": "1"
+  }
+}
