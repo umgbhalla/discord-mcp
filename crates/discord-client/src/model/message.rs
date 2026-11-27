@@ -228,7 +228,10 @@ mod tests {
         include_str!("../../tests/fixtures/discord/rest/d3a-message-metadata.json");
 
     fn assert_details_round_trip(fixture: &str) -> Vec<Message> {
-        let bodies: Vec<Value> = serde_json::from_str(fixture).unwrap();
+        let body: Value = serde_json::from_str(fixture).unwrap();
+        let bodies = body
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(&body), Vec::as_slice);
         bodies
             .iter()
             .map(|body| {
