@@ -1616,7 +1616,7 @@ fn stage_and_activity_sessions_follow_channel_membership_and_snapshot_replacemen
     let host = Fixture::new();
     let mut state = State::default();
     let mut data = ready();
-    data["guilds"][0]["roles"][0]["permissions"] = json!((68608 | (1 << 20)).to_string());
+    data["guilds"][0]["roles"][0]["permissions"] = json!((0x1_0C00 | (1 << 20)).to_string());
     data["guilds"][0]["channels"][0]["type"] = json!(13);
     data["guilds"][0]["stage_instances"] = json!([{"id":"800","guild_id":"10","channel_id":"100","topic":"questions","privacy_level":2}]);
     let mut seq = 0;
