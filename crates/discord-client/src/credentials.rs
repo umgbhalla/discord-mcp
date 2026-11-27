@@ -157,13 +157,16 @@ impl Credentials {
 
     pub fn snapshot(&self) -> (u64, Option<String>) {
         let generation = self.generation();
-        (*generation, self.current())
+        let token = self.current();
+        (*generation, token)
     }
 
     /// Serialize a dispatch with credential replacement and rejection.
     pub fn with_generation<T>(&self, expected: u64, apply: impl FnOnce() -> T) -> Option<T> {
         let generation = self.generation();
-        (*generation == expected).then(apply)
+        let result = (*generation == expected).then(apply);
+        drop(generation);
+        result
     }
 
     /// A pending read may wake on READY for a replacement account. Only
@@ -210,6 +213,7 @@ impl Credentials {
         *generation += 1;
         (self.invalidate_gateway)();
         self.token.send_replace(Some(token));
+        drop(generation);
         Ok(())
     }
 
@@ -222,12 +226,15 @@ impl Credentials {
         if clean(token).as_deref().ok() != Some(token) {
             return false;
         }
-        if let Some(account) = &self.keychain_account
-            && let Err(e) = refresh_saved(account, previous, token)
-        {
+        let stored = self
+            .keychain_account
+            .as_deref()
+            .map(|account| refresh_saved(account, previous, token));
+        self.token.send_replace(Some(token.to_owned()));
+        drop(generation);
+        if let Some(Err(e)) = stored {
             tracing::warn!(target: "discord_mcp::gateway", "refreshed login is in memory only: {e:#}");
         }
-        self.token.send_replace(Some(token.to_owned()));
         true
     }
 
@@ -243,15 +250,20 @@ impl Credentials {
         if self.token.borrow().as_deref() == Some(token) {
             self.forget(&mut generation, token)?;
         }
+        drop(generation);
         Ok(())
     }
 
     pub fn reject_generation(&self, rejected: u64) {
         let mut generation = self.generation();
-        if *generation == rejected
-            && let Some(token) = self.current()
-            && let Err(e) = self.forget(&mut generation, &token)
-        {
+        if *generation != rejected {
+            return;
+        }
+        let result = self
+            .current()
+            .map(|token| self.forget(&mut generation, &token));
+        drop(generation);
+        if let Some(Err(e)) = result {
             tracing::warn!(target: "discord_mcp::discord", "{e:#}");
         }
     }

@@ -152,11 +152,13 @@ impl Live {
         if event == "GUILD_MEMBERS_CHUNK" {
             if let Some(nonce) = data["nonce"].as_str() {
                 let mut requests = self.member_requests();
-                if let Some(request) = requests.get_mut(nonce) {
-                    let accepted = request.chunks.accept(data);
-                    if !matches!(accepted, Ok(false))
-                        && let Some(request) = requests.remove(nonce)
-                    {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    requests.entry(nonce.to_owned())
+                {
+                    let accepted = entry.get_mut().chunks.accept(data);
+                    if !matches!(accepted, Ok(false)) {
+                        let request = entry.remove();
+                        drop(requests);
                         let _ = request
                             .reply
                             .send(accepted.map(|_| request.chunks.finish()));
@@ -234,6 +236,7 @@ impl Live {
                     chunks: MemberChunks::new(guilds),
                 },
             );
+            drop(pending);
         }
         if self.commands.try_send(command).is_err() {
             self.member_requests().remove(&nonce);
