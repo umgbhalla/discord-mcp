@@ -71,6 +71,23 @@ impl DiscordServer {
             inbox,
         }
     }
+
+    async fn current_login(&self) -> Option<Arc<LoginSession>> {
+        self.login.lock().await.clone()
+    }
+
+    /// Reuses a running QR login session, or starts a new one.
+    async fn login_session(&self) -> anyhow::Result<Arc<LoginSession>> {
+        let mut slot = self.login.lock().await;
+        if let Some(session) = slot.as_ref()
+            && !session.status().is_final()
+        {
+            return Ok(session.clone());
+        }
+        let session = Arc::new(self.discord.start_login().await?);
+        *slot = Some(session.clone());
+        Ok(session)
+    }
 }
 
 #[tool_handler(router = self.tool_router)]

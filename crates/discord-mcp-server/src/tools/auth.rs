@@ -9,7 +9,6 @@ use rmcp::{
     service::{RequestContext, RoleServer},
     tool, tool_router,
 };
-use std::sync::Arc;
 
 /// Key of the login URL elicitation in multi round-trip requests.
 const LOGIN_INPUT: &str = "discord_login";
@@ -43,7 +42,7 @@ impl DiscordServer {
             if !accepted {
                 return Ok(text("Login cancelled."));
             }
-            let session = self.login.lock().await.clone();
+            let session = self.current_login().await;
             return Ok(session.as_deref().map_or_else(
                 || text("Login session expired. Call discord_login to get a new code."),
                 Self::login_progress,
@@ -113,19 +112,6 @@ impl DiscordServer {
 }
 
 impl DiscordServer {
-    /// Reuses a running QR login session, or starts a new one.
-    async fn login_session(&self) -> anyhow::Result<Arc<LoginSession>> {
-        let mut slot = self.login.lock().await;
-        if let Some(session) = slot.as_ref()
-            && !session.status().is_final()
-        {
-            return Ok(session.clone());
-        }
-        let session = Arc::new(self.discord.start_login().await?);
-        *slot = Some(session.clone());
-        Ok(session)
-    }
-
     fn login_progress(session: &LoginSession) -> CallToolResponse {
         match session.status() {
             LoginStatus::Done(name) => text(format!("Logged in as {name}.")),
