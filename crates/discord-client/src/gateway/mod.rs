@@ -85,6 +85,10 @@ struct Closed(u16);
 #[error("malformed Gateway payload")]
 struct Malformed;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Gateway requested a reconnect before HELLO")]
+struct ReconnectRequested;
+
 pub(crate) struct Gateway {
     live: Live,
     inbox: Arc<Inbox>,
@@ -228,6 +232,7 @@ impl Gateway {
             let end = match result {
                 Ok(end) => end,
                 Err(e) if e.is::<Closed>() => End::Closed(e.downcast_ref::<Closed>().unwrap().0),
+                Err(e) if e.is::<ReconnectRequested>() => End::ReconnectNow,
                 Err(e) if e.is::<Malformed>() => {
                     tracing::warn!(target: "discord_mcp::gateway", "discarding malformed Gateway stream: {e:#}");
                     session = GatewaySession::default();
@@ -390,6 +395,10 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 break payload;
             }
         };
+        if hello["op"] == op::RECONNECT {
+            self.close(4000).await;
+            return Err(ReconnectRequested.into());
+        }
         if hello["op"] != op::HELLO {
             bail!("unexpected Gateway opcode before HELLO: {}", hello["op"]);
         }
@@ -624,7 +633,12 @@ impl<S: GatewaySocket> Connection<'_, S> {
         self.sent.push_back(Instant::now());
         tracing::debug!(target: "discord_mcp::gateway", "send op {op}");
         let payload = json!({ "op": op, "d": data });
-        self.ws.send(Message::text(payload.to_string())).await?;
+        tokio::time::timeout(
+            READY_TIMEOUT,
+            self.ws.send(Message::text(payload.to_string())),
+        )
+        .await
+        .context("Gateway send timed out")??;
         Ok(())
     }
 
