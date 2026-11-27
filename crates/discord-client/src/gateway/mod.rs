@@ -858,9 +858,17 @@ mod tests {
         );
         assert_eq!(connection.ws.closes, [4000]);
         live.disconnected();
-        let disk = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
-        let saved: SessionCheckpoint = serde_json::from_slice(&disk).unwrap();
+        let path = dir.join("fixture-checkpoint.json");
+        serde_json::to_writer(
+            std::fs::File::create(&path).unwrap(),
+            session.checkpoint().unwrap(),
+        )
+        .unwrap();
+        drop(session);
         drop(writer.take());
+        connection.ws = FixtureSocket::default();
+        let saved: SessionCheckpoint =
+            serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
         writer = Some(writer::Writer::claim_in(&dir, 123_421, "fixture").unwrap());
         let mut session = GatewaySession::restore(
             saved,
