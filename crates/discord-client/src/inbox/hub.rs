@@ -84,6 +84,7 @@ impl Inbox {
 
     pub fn resumed(&self) {
         self.tracker.resumed();
+        self.preload.notify_one();
     }
 
     pub fn disconnected(&self) {
@@ -94,8 +95,24 @@ impl Inbox {
         self.tracker.set_preloaded(session);
     }
 
-    /// Waits until a new session asks for preloading.
+    /// Wake for a new session, a persisted cooldown, or an expired job lease.
     pub async fn preload_requested(&self) {
-        self.preload.notified().await;
+        let view = self.view();
+        if let Some(store) = view.live_store().filter(|_| view.healthy)
+            && let Ok(Some(deadline)) = store.next_job_due(view.session)
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            let wait = u64::try_from(deadline.saturating_sub(now)).unwrap_or(0);
+            if wait > 0 {
+                tokio::select! {
+                    ()=self.preload.notified()=>{},
+                    ()=tokio::time::sleep(std::time::Duration::from_millis(wait))=>{},
+                }
+            }
+        } else {
+            self.preload.notified().await;
+        }
     }
 }
