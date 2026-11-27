@@ -1,5 +1,8 @@
 //! A short-lived gateway session supplies the read states that REST does not expose.
-use discord_client::gateway_protocol::{Heartbeats, identify_payload};
+use discord_client::{
+    gateway_driver::{Action, Driver, Identity},
+    gateway_protocol::{GatewaySession, GatewaySupervisor},
+};
 use futures::{
     FutureExt, StreamExt,
     future::{Either, select},
@@ -57,104 +60,107 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
     let _close = CloseSocket(&ws);
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
+    let now = || Date::now().as_millis() as i64;
+    let mut session = GatewaySession::default();
+    let mut supervisor = GatewaySupervisor::default();
+    let identity = Identity {
+        token: token.to_owned(),
+        properties: hosted_properties(),
+        client_state: json!({"guild_versions": {}}),
+        compress: false,
+        large_threshold: None,
+    };
+    let mut driver = Driver::new(identity, Duration::from_secs(20), false, now());
     let mut last_seq: Option<u64> = None;
-    let mut started = Date::now().as_millis();
-    let elapsed = |start: u64| Duration::from_millis(Date::now().as_millis().saturating_sub(start));
-    let mut heartbeats: Option<Heartbeats> = None;
     loop {
-        let next = if let Some(beats) = &mut heartbeats {
-            let timer = Delay::from(beats.deadline().saturating_sub(elapsed(started)));
-            let packet = events.next();
-            futures::pin_mut!(timer, packet);
-            match select(packet, timer).await {
-                Either::Left((event, _)) => event,
-                Either::Right(_) => {
-                    let now = elapsed(started);
-                    if beats.expired(now) {
-                        return Err("snapshot heartbeat not acknowledged".into());
+        let received_actions = match driver.next_deadline() {
+            Some(at) => {
+                let wait = u64::try_from(at - now()).unwrap_or(0);
+                let timer = Delay::from(Duration::from_millis(wait));
+                let packet = events.next();
+                futures::pin_mut!(timer, packet);
+                match select(packet, timer).await {
+                    Either::Left((event, _)) => {
+                        received(event, &mut driver, &mut session, &mut supervisor, now())?
                     }
-                    ws.send(&json!({"op":1,"d":last_seq}))
-                        .map_err(|e| e.to_string())?;
-                    beats.sent(now, true);
-                    continue;
+                    Either::Right(_) => Some(driver.on_timer(now(), &mut session)),
                 }
             }
-        } else {
-            events.next().await
+            None => received(
+                events.next().await,
+                &mut driver,
+                &mut session,
+                &mut supervisor,
+                now(),
+            )?,
         };
-        let Some(event) = next else {
-            break;
+        let Some(actions) = received_actions else {
+            // A clean end after READY still yields usable read states.
+            return if reducer.my_id().is_empty() {
+                Err("Discord gateway closed before READY".into())
+            } else {
+                Ok(())
+            };
         };
-        let message = match event.map_err(|e| e.to_string())? {
-            WebsocketEvent::Message(message) => message,
-            WebsocketEvent::Close(close) if close.code() == 1000 => break,
-            WebsocketEvent::Close(close) => {
-                return Err(format!("Discord closed the gateway ({})", close.code()));
-            }
-        };
-        let Some(text) = message.text() else {
-            return Err("Discord gateway returned an unexpected binary message".into());
-        };
-        let packet: Value =
-            serde_json::from_str(&text).map_err(|_| "Discord gateway returned invalid JSON")?;
-        match packet["op"].as_u64() {
-            Some(10) => {
-                let interval = packet["d"]["heartbeat_interval"]
-                    .as_u64()
-                    .filter(|v| *v > 0)
-                    .ok_or("invalid heartbeat interval")?;
-                started = Date::now().as_millis();
-                heartbeats =
-                    Heartbeats::new(Duration::from_millis(interval), js_sys::Math::random());
-                let identify = identify_payload(
-                    token,
-                    &hosted_properties(),
-                    &json!({"guild_versions": {}}),
-                    false,
-                    None,
-                );
-                ws.send(&json!({"op": 2, "d": identify}))
-                    .map_err(|e| e.to_string())?;
-            }
-            Some(1) => {
-                ws.send(&json!({"op": 1, "d": last_seq}))
-                    .map_err(|e| e.to_string())?;
-                if let Some(beats) = &mut heartbeats {
-                    beats.sent(elapsed(started), false);
+        for action in actions {
+            match action {
+                Action::Send(packet) => ws.send(&packet).map_err(|e| e.to_string())?,
+                Action::Close(code) => {
+                    let _ = ws.close(Some(code), Some("snapshot ended"));
+                }
+                Action::End(end) => {
+                    return Err(format!("Discord gateway ended the snapshot ({end:?})"));
+                }
+                Action::InvalidateCheckpoint => {}
+                Action::Dispatch { event, seq, data } => {
+                    driver.dispatched(now());
+                    if last_seq.is_some_and(|last| seq <= last) {
+                        continue;
+                    }
+                    if last_seq.is_some_and(|last| last.checked_add(1) != Some(seq)) {
+                        return Err("Discord gateway snapshot has a sequence gap".into());
+                    }
+                    last_seq = Some(seq);
+                    reducer.apply(&event, &data, discord_client::snowflake_at(now()));
+                    if event == "READY_SUPPLEMENTAL" {
+                        return Ok(());
+                    }
                 }
             }
-            Some(11) => {
-                if let Some(beats) = &mut heartbeats {
-                    beats.acknowledge(elapsed(started));
-                }
-            }
-            Some(0) => {
-                let seq = packet["s"].as_u64().ok_or("missing dispatch sequence")?;
-                if last_seq.is_some_and(|last| seq <= last) {
-                    continue;
-                }
-                if last_seq.is_some_and(|last| last.checked_add(1) != Some(seq)) {
-                    return Err("Discord gateway snapshot has a sequence gap".into());
-                }
-                last_seq = Some(seq);
-                let event = packet["t"].as_str().unwrap_or_default();
-                reducer.apply(
-                    event,
-                    &packet["d"],
-                    discord_client::snowflake_at(Date::now().as_millis() as i64),
-                );
-                if event == "READY_SUPPLEMENTAL" {
-                    return Ok(());
-                }
-            }
-            Some(7 | 9) => return Err("Discord gateway rejected or interrupted the session".into()),
-            _ => {}
         }
     }
-    if reducer.my_id().is_empty() {
-        Err("Discord gateway closed before READY".into())
-    } else {
-        Ok(())
+}
+
+/// Feeds one socket event to the driver. A clean close or end of stream
+/// finishes the snapshot if READY was seen.
+/// `None` means the stream ended cleanly (end of events or close 1000).
+fn received(
+    event: Option<worker::Result<WebsocketEvent>>,
+    driver: &mut Driver,
+    session: &mut GatewaySession,
+    supervisor: &mut GatewaySupervisor,
+    now: i64,
+) -> Result<Option<Vec<Action>>, String> {
+    let Some(event) = event else {
+        return Ok(None);
+    };
+    match event.map_err(|e| e.to_string())? {
+        WebsocketEvent::Message(message) => {
+            let Some(text) = message.text() else {
+                return Err("Discord gateway returned an unexpected binary message".into());
+            };
+            Ok(Some(driver.on_text(
+                &text,
+                now,
+                session,
+                supervisor,
+                js_sys::Math::random(),
+            )))
+        }
+        WebsocketEvent::Close(close) if close.code() == 1000 => Ok(None),
+        WebsocketEvent::Close(close) => {
+            Err(format!("Discord closed the gateway ({})", close.code()))
+        }
     }
 }
 
