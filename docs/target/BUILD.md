@@ -5,6 +5,7 @@ inbox, history, activity, and event delivery. Native stdio and hosted HTTP MCP
 use the same Discord models and policies. A user can open a verified warm
 inbox, page older history on demand, and tell what the runtime has actually
 synced. The [runtime design](RUNTIME.md) specifies storage, hosting, and networking.
+Task state and the current entry point are tracked in [PROGRESS.md](PROGRESS.md).
 
 ## Starting point and review order
 
