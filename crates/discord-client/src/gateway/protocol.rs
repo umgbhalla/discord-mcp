@@ -2,7 +2,7 @@
 //! Persist a checkpoint with the projection changes for the same dispatch.
 //! Restore it only after loading those projections and verifying their owner.
 
-use std::{num::NonZeroU32, time::Duration};
+use std::{collections::VecDeque, num::NonZeroU32, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -122,6 +122,12 @@ impl GatewaySession {
         self.checkpoint.as_ref()
     }
 
+    /// Rollback may rehydrate a reducer only from this exact committed
+    /// sequence, account, session and writer generation.
+    pub fn matches_committed(&self, stored: &SessionCheckpoint) -> bool {
+        self.checkpoint.as_ref() == Some(stored)
+    }
+
     pub fn resume_origin(&self) -> Option<&str> {
         gateway_origin(&self.checkpoint.as_ref()?.resume_gateway_url)
     }
@@ -164,6 +170,11 @@ impl GatewaySession {
         writer_generation: u64,
         persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
     ) -> Result<Sequence, E> {
+        if event.is_empty() {
+            // A host that received no dispatch name cannot apply the event
+            // or vouch for access after its sequence.
+            return Ok(Sequence::Gap);
+        }
         let account_id = if event == "READY" {
             let Some(id) = data["user"]["id"]
                 .as_str()
@@ -189,6 +200,11 @@ impl GatewaySession {
         let candidate = if event == "READY" {
             if self.replayed_ready(data, next) {
                 return Ok(Sequence::Duplicate);
+            }
+            // Only a new IDENTIFY can establish a new baseline. A second
+            // READY cannot skip or rewind a live session's dispatch cursor.
+            if self.sequence.is_some() {
+                return Ok(Sequence::Gap);
             }
             Self::baseline(data, next, fence)
         } else {
@@ -258,6 +274,7 @@ pub enum Recovery {
 /// supplies its committed session cursor when a socket disconnects.
 pub struct GatewaySupervisor {
     failures: u32,
+    last_protocol_error: Option<u16>,
     max_backoff: NonZeroU32,
 }
 
@@ -271,6 +288,7 @@ impl GatewaySupervisor {
     pub fn new(max_backoff: NonZeroU32) -> Self {
         Self {
             failures: 0,
+            last_protocol_error: None,
             max_backoff,
         }
     }
@@ -301,7 +319,23 @@ impl GatewaySupervisor {
         let maximum = Duration::from_secs(u64::from(self.max_backoff.get()));
         if uptime >= maximum {
             self.failures = 0;
+            self.last_protocol_error = None;
         }
+        // These codes permit reconnect, but a repeat on the next socket
+        // means our payload is still invalid. Surface that error to tools.
+        let protocol_error = match end {
+            ConnectionEnd::Closed(code @ (4001 | 4002 | 4005)) => Some(code),
+            _ => None,
+        };
+        if let Some(code) = protocol_error
+            && self.last_protocol_error == Some(code)
+        {
+            *session = GatewaySession::default();
+            return Recovery::Halt(format!(
+                "Discord repeatedly rejected the Gateway payload (close {code})"
+            ));
+        }
+        self.last_protocol_error = protocol_error;
         let backoff = capped_delay(self.failures, jitter, maximum);
         let delay = match end {
             ConnectionEnd::Closed(code) => match close_action(code) {
@@ -347,7 +381,7 @@ impl GatewaySupervisor {
 pub struct Heartbeats {
     interval: Duration,
     next: Duration,
-    outstanding: Option<Duration>,
+    outstanding: VecDeque<Duration>,
 }
 
 impl Heartbeats {
@@ -358,30 +392,33 @@ impl Heartbeats {
         Some(Self {
             interval,
             next: interval.mul_f64(jitter),
-            outstanding: None,
+            outstanding: VecDeque::new(),
         })
     }
 
     pub fn deadline(&self) -> Duration {
-        self.outstanding.map_or(self.next, |sent| {
+        self.outstanding.front().map_or(self.next, |sent| {
             self.next.min(sent.saturating_add(self.interval))
         })
     }
 
     pub fn expired(&self, now: Duration) -> bool {
         self.outstanding
-            .is_some_and(|sent| now.saturating_sub(sent) >= self.interval)
+            .front()
+            .is_some_and(|sent| now.saturating_sub(*sent) >= self.interval)
     }
 
     pub fn sent(&mut self, now: Duration, scheduled: bool) {
-        self.outstanding.get_or_insert(now);
+        self.outstanding.push_back(now);
         if scheduled {
             self.next = now.saturating_add(self.interval);
         }
     }
 
     pub fn acknowledge(&mut self, now: Duration) -> Option<Duration> {
-        self.outstanding.take().map(|sent| now.saturating_sub(sent))
+        self.outstanding
+            .pop_front()
+            .map(|sent| now.saturating_sub(sent))
     }
 }
 
@@ -473,6 +510,43 @@ mod tests {
         assert_eq!(session.sequence(), Some(8));
         session.invalid_session(false);
         assert!(!session.replayed_ready(&ready, 7));
+    }
+
+    #[test]
+    fn missing_dispatch_name_cannot_advance_the_cursor() {
+        let mut session = GatewaySession::default();
+        session
+            .dispatch("READY", &json!({"user":{"id":"42"}}), 7, 1, 1, |_| {
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(
+            session.dispatch("", &Value::Null, 8, 1, 1, |_| -> Result<(), ()> {
+                panic!("nameless dispatch applied")
+            }),
+            Ok(Sequence::Gap)
+        );
+        assert_eq!(session.sequence(), Some(7));
+    }
+
+    #[test]
+    fn repeated_protocol_errors_stop_replaying_the_same_bad_payload() {
+        for code in [4001, 4002, 4005] {
+            let mut host = GatewaySupervisor::default();
+            let mut session = GatewaySession::default();
+            let mut close = || {
+                host.disconnected(
+                    &mut session,
+                    ConnectionEnd::Closed(code),
+                    Duration::from_secs(1),
+                    0.5,
+                )
+            };
+            assert!(matches!(close(), Recovery::RetryAfter(_)));
+            assert!(
+                matches!(close(), Recovery::Halt(reason) if reason.contains(&code.to_string()))
+            );
+        }
     }
 
     #[test]
@@ -569,6 +643,9 @@ mod tests {
         assert!(beats.expired(sec(12)));
         assert_eq!(beats.acknowledge(sec(12)), Some(sec(10)));
         assert_eq!(beats.deadline(), sec(15));
+        // The first ACK cannot acknowledge the second outstanding heartbeat.
+        assert!(beats.expired(sec(15)));
+        assert_eq!(beats.acknowledge(sec(15)), Some(sec(10)));
         assert!(!beats.expired(sec(15)));
         assert!(Heartbeats::new(Duration::ZERO, 0.0).is_none());
         assert_eq!(reconnect_delay(30, 0.999), sec(60));

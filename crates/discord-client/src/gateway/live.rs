@@ -88,6 +88,7 @@ impl Live {
             .send_modify(|(state, _)| *state = Availability::Failed(reason));
     }
 
+    #[cfg(test)]
     pub fn mark_ready(&self) {
         self.ready
             .send_modify(|(state, _)| *state = Availability::Ready);
@@ -133,9 +134,52 @@ impl Live {
         }
     }
 
-    /// Applies a gateway dispatch event and returns the inbox operations it
-    /// implies.
-    pub fn handle(&self, event: &str, data: &Value) -> Vec<Op> {
+    /// Hold the readiness write lock through the projection commit. Readers
+    /// can observe the new state only after SQLite accepts the same sequence.
+    pub fn commit(
+        &self,
+        event: &str,
+        data: &Value,
+        recoverable: bool,
+        persist: impl FnOnce(&[Op]) -> Result<()>,
+    ) -> Result<()> {
+        let mut result = Ok(());
+        self.ready.send_if_modified(|(availability, epoch)| {
+            let mut state = self.state();
+            let mut ops = state.apply(event, data, snowflake::now());
+            result = (|| {
+                if recoverable && let Some(delta) = state.recovery_op(event, data, &ops)? {
+                    ops.push(delta);
+                }
+                persist(&ops)
+            })();
+            if result.is_err() {
+                *state = State::default();
+                *availability = Availability::Waiting;
+                *epoch += 1;
+                return true;
+            }
+            drop(state);
+            self.deliver_member_reply(event, data);
+            if matches!(event, "READY" | "RESUMED") {
+                *availability = Availability::Ready;
+                return true;
+            }
+            false
+        });
+        result
+    }
+
+    pub fn restore(&self, committed: State) {
+        *self.state() = committed;
+    }
+
+    #[cfg(test)]
+    fn handle(&self, event: &str, data: &Value) {
+        self.commit(event, data, false, |_| Ok(())).unwrap();
+    }
+
+    fn deliver_member_reply(&self, event: &str, data: &Value) {
         if event == "RATE_LIMITED"
             && data["opcode"] == 8
             && let Some(request) = data["meta"]["nonce"]
@@ -149,25 +193,23 @@ impl Live {
                 "Discord rate limited the member request (retry_after {wait})"
             )));
         }
-        if event == "GUILD_MEMBERS_CHUNK" {
-            if let Some(nonce) = data["nonce"].as_str() {
-                let mut requests = self.member_requests();
-                if let std::collections::hash_map::Entry::Occupied(mut entry) =
-                    requests.entry(nonce.to_owned())
-                {
-                    let accepted = entry.get_mut().chunks.accept(data);
-                    if !matches!(accepted, Ok(false)) {
-                        let request = entry.remove();
-                        drop(requests);
-                        let _ = request
-                            .reply
-                            .send(accepted.map(|_| request.chunks.finish()));
-                    }
+        if event == "GUILD_MEMBERS_CHUNK"
+            && let Some(nonce) = data["nonce"].as_str()
+        {
+            let mut requests = self.member_requests();
+            if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                requests.entry(nonce.to_owned())
+            {
+                let accepted = entry.get_mut().chunks.accept(data);
+                if !matches!(accepted, Ok(false)) {
+                    let request = entry.remove();
+                    drop(requests);
+                    let _ = request
+                        .reply
+                        .send(accepted.map(|_| request.chunks.finish()));
                 }
             }
-            return Vec::new();
         }
-        self.state().apply(event, data, snowflake::now())
     }
 
     /// See [`State::unread`].
@@ -221,11 +263,8 @@ impl Live {
         let nonce = format!("{:x}", OsRng.next_u64());
         let command = members::request(guilds, filter, presences, &nonce)?;
         let (reply_tx, reply_rx) = oneshot::channel();
-        {
+        self.when_ready(|_| {
             let mut pending = self.member_requests();
-            if !self.is_ready() {
-                bail!("Discord gateway is reconnecting");
-            }
             pending
                 .retain(|_, request| Instant::now() < request.until && !request.reply.is_closed());
             pending.insert(
@@ -236,8 +275,7 @@ impl Live {
                     chunks: MemberChunks::new(guilds),
                 },
             );
-            drop(pending);
-        }
+        })?;
         if self.commands.try_send(command).is_err() {
             self.member_requests().remove(&nonce);
             bail!("Discord gateway command queue is unavailable");
@@ -288,15 +326,19 @@ mod tests {
             &json!({
                 "user": {"id": "1"},
                 "users": [{"id": "2", "username": "bob"}],
-                "guilds": [{"id": "10", "properties": {"name": "G"}, "channels": [
-                    {"id": "100", "name": "general", "last_message_id": "500"},
-                    {"id": "101", "name": "quiet", "last_message_id": "600"},
+                "guilds": [{"id": "10", "properties": {"name": "G", "owner_id":"9"},
+                    "roles":[{"id":"10","name":"@everyone","permissions":"66560"},
+                             {"id":"77","name":"Members","permissions":"0"}],
+                    "channels": [
+                    {"id": "100", "name": "general", "type": 0, "last_message_id": "500"},
+                    {"id": "101", "name": "quiet", "type": 0, "last_message_id": "600"},
                 ]}],
+                "merged_members": [[{"user_id":"1","roles":[]}]],
                 "private_channels": [{"id": "200", "type": 1, "recipient_ids": ["2"], "last_message_id": "700"}],
                 "read_state": {"entries": [
                     {"id": "100", "last_message_id": "400", "mention_count": 0},
                     {"id": "101", "last_message_id": "500"},
-                    {"id": "200", "last_message_id": "700"},
+                    {"id": "200", "last_message_id": "700", "mention_count": 0},
                 ]},
                 "user_guild_settings": {"entries": [
                     {"guild_id": "10", "channel_overrides": [{"channel_id": "101", "muted": true}]},
@@ -320,14 +362,14 @@ mod tests {
 
         live.handle(
             "MESSAGE_ACK",
-            &json!({"channel_id": "200", "message_id": "800"}),
+            &json!({"channel_id": "200", "message_id": "800", "mention_count": 0}),
         );
         assert_eq!(names(live.unread(false)), ["#general"]);
         assert_eq!(live.find_known_users("BO")[0].id, "2");
 
         live.handle(
             "GUILD_ROLE_CREATE",
-            &json!({"guild_id": "10", "role": {"id": "55", "name": "Miners"}}),
+            &json!({"guild_id": "10", "role": {"id": "55", "name": "Miners", "permissions":"0"}}),
         );
         assert_eq!(
             live.resolve_mentions("hey <@&55> see <#100>, not <@&99> or <3"),
@@ -342,10 +384,13 @@ mod tests {
             "READY",
             &json!({
                 "user": {"id": "1"},
-                "guilds": [{"id": "10", "properties": {"name": "G"}, "channels": [
+                "guilds": [{"id": "10", "properties": {"name": "G", "owner_id":"9"},
+                    "roles":[{"id":"10","name":"@everyone","permissions":"66560"},
+                             {"id":"77","name":"Members","permissions":"0"}],
+                    "channels": [
                     {"id": "90", "name": "cat", "type": 4},
-                    {"id": "100", "name": "in-cat", "parent_id": "90", "last_message_id": "500"},
-                    {"id": "101", "name": "big", "last_message_id": "400"},
+                    {"id": "100", "name": "in-cat", "type": 0, "parent_id": "90", "last_message_id": "500"},
+                    {"id": "101", "name": "big", "type": 0, "last_message_id": "400"},
                 ]}],
                 "merged_members": [[{"user_id": "1", "roles": ["77"]}]],
                 "read_state": {"entries": [
@@ -384,6 +429,12 @@ mod tests {
         );
         assert_eq!(names().len(), 2);
 
+        // The passive head update left its mention count unknown. Discord
+        // reports the new baseline before the two messages below.
+        live.handle(
+            "MESSAGE_ACK",
+            &json!({"channel_id":"101","message_id":"600","mention_count":0}),
+        );
         // Suppressed @everyone doesn't count; a mention of the user's role does.
         let message = |id: &str, extra: Value| {
             let mut message =

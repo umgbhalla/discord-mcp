@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use discord_client::{Discord, clear_profile_login, data_dir, is_auth_error};
+use discord_client::{Discord, clear_profile_login, data_dir, is_auth_error, local_inbox};
 use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -26,6 +26,10 @@ Usage:
   discord-mcp sessions        List active Discord authentication sessions
   discord-mcp sessions logout HASH...  Revoke the listed sessions
   discord-mcp status          Show who is logged in
+  discord-mcp inbox list      List local account databases
+  discord-mcp inbox info ID   Inspect the selected local inbox
+  discord-mcp inbox export ID NEW_FILE  Export an offline SQLite snapshot
+  discord-mcp inbox delete ID  Delete the selected offline inbox database
   discord-mcp --version       Print the version
   discord-mcp help            Show this help
 
@@ -33,6 +37,8 @@ The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
 Set DISCORD_MCP_LOGIN_PORT to use a fixed loopback port for SSH forwarding of the QR page.
 Use --profile NAME before the command to select a keychain login.
 DISCORD_MCP_PROFILE sets its default (otherwise default).
+DISCORD_MCP_GATEWAY_VERSION selects 9 (default) or 10.
+DISCORD_MCP_GATEWAY_ENCODING selects json (default) or etf.
 DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
 DISCORD_MCP_GATEWAY_TIMEOUT_SECS sets the handshake and READY wait (default 20).
 DISCORD_MCP_MENTION_WAIT_SECS sets the mention resolution wait (default 5).
@@ -130,6 +136,20 @@ async fn main() -> Result<()> {
         ["sessions", "logout", hashes @ ..] => {
             client()?.revoke_sessions_with_mfa(hashes, prompt).await?;
             println!("Revoked {} sessions.", hashes.len());
+        }
+        ["inbox", "list"] => {
+            for account in local_inbox::accounts(&data_dir()?)? {
+                println!("{account}");
+            }
+        }
+        ["inbox", "info", id] => println!("{}", local_inbox::inspect(&data_dir()?, id.parse()?)?),
+        ["inbox", "export", id, path] => {
+            local_inbox::export(&data_dir()?, id.parse()?, std::path::Path::new(path))?;
+            println!("Exported account {id} to {path}.");
+        }
+        ["inbox", "delete", id] => {
+            local_inbox::delete(&data_dir()?, id.parse()?)?;
+            println!("Deleted the local inbox for account {id}.");
         }
         ["-V" | "--version"] => println!("discord-mcp {}", env!("CARGO_PKG_VERSION")),
         ["status"] => match client()?.whoami().await {

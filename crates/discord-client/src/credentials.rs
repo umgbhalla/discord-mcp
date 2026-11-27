@@ -90,12 +90,15 @@ fn clear(account: &str) -> Result<()> {
 /// Accepts a token as copied from browser devtools, with or without quotes.
 pub(crate) fn clean(token: &str) -> Result<String> {
     let token = token.trim().trim_matches(['"', '\'']).trim();
-    if token.starts_with("Bot ") {
+    if token
+        .split_once(' ')
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bot"))
+    {
         bail!(
             "this account client requires a user token; bot credentials cannot access personal read state or user login sessions"
         );
     }
-    if token.is_empty() || token.contains(char::is_whitespace) {
+    if token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
         bail!("that doesn't look like a Discord token");
     }
     Ok(token.to_owned())
@@ -271,6 +274,7 @@ impl Credentials {
         let account = self.login_account()?;
         let mut generation = self.generation();
         if *generation != expected {
+            drop(generation);
             bail!("login changed while waiting for Discord; start a new login");
         }
         store(account, &token)?;
@@ -311,11 +315,13 @@ impl Credentials {
 
     pub fn revoke(&self, token: &str) -> Result<()> {
         let mut generation = self.generation();
-        if self.token.borrow().as_deref() == Some(token) {
-            self.forget(&mut generation, token)?;
-        }
+        let result = if self.token.borrow().as_deref() == Some(token) {
+            self.forget(&mut generation, token)
+        } else {
+            Ok(())
+        };
         drop(generation);
-        Ok(())
+        result
     }
 
     pub fn reject_generation(&self, rejected: u64) {
@@ -363,6 +369,14 @@ fn remove_if_saved(account: &str, token: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provisioned_credentials_must_fit_a_user_authorization_header() {
+        assert_eq!(clean("  'fixture' ").unwrap(), "fixture");
+        for bad in ["", "a b", "a\0b", "a\u{7f}", "é", "bot fixture"] {
+            assert!(clean(bad).is_err());
+        }
+    }
 
     #[test]
     fn explicit_profiles_keep_default_compatibility() {

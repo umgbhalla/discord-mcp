@@ -14,6 +14,9 @@ mod gateway;
 pub mod gateway_protocol;
 pub mod inbox;
 mod json;
+#[cfg(feature = "native")]
+#[path = "session/local_inbox.rs"]
+pub mod local_inbox;
 mod model;
 #[cfg(feature = "native")]
 mod session;
@@ -32,9 +35,11 @@ pub use api::Query;
 #[cfg(feature = "native")]
 pub use credentials::{clear_profile_login, clear_saved_login};
 #[cfg(feature = "native")]
-pub use gateway::{MemberFilter, data_dir};
+pub use gateway::MemberFilter;
 pub use inbox::{FoundUser, Unread};
 pub use json::ValueExt;
+#[cfg(feature = "native")]
+pub use local_inbox::data_dir;
 pub use model::{Channel, Dm, Guild, Message, SearchResult, Thread, User, sidebar_order};
 #[cfg(feature = "native")]
 pub use session::{LoginSession, LoginStatus};
