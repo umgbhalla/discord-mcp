@@ -303,6 +303,15 @@ impl AccountInbox {
 
 impl Account {
     async fn read(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        if self.terminal.get() {
+            anyhow::bail!(
+                "{}",
+                self.gateway_error
+                    .borrow()
+                    .as_deref()
+                    .unwrap_or("Gateway verification failed")
+            );
+        }
         let view = self.tracker.view();
         if !view.healthy && matches!(name, contract::HISTORY | contract::SEARCH) {
             use discord_client::inbox::model::{Coverage, Freshness, Page};
@@ -459,6 +468,14 @@ impl Account {
         });
     }
 
+    fn invalidate(&self) -> std::result::Result<(), String> {
+        self.gateway_session.borrow_mut().invalid_session(false);
+        if let Some(store) = self.tracker.view().store {
+            store.invalidate_gateway().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
     fn notify_ready(&self) {
         for waiter in self.ready_waiters.take() {
             let _ = waiter.send(());
@@ -601,26 +618,36 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
         .await?;
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
-    let mut seq = account.gateway_session.borrow().sequence();
-    let mut interval = Duration::from_millis(41_250);
-    let mut acked = true;
+    use discord_client::gateway_protocol::Heartbeats;
+    let mut started = account.now_ms();
+    let elapsed = |start: i64| {
+        Duration::from_millis(u64::try_from(account.now_ms().saturating_sub(start)).unwrap_or(0))
+    };
+    let mut heartbeats: Option<Heartbeats> = None;
     loop {
         if account.idle() {
             let _ = ws.close(Some(1000), Some("idle"));
             return Ok(());
         }
         let next = events.next();
-        let beat = Delay::from(interval);
+        let deadline = heartbeats
+            .as_ref()
+            .map_or(Duration::from_secs(20), Heartbeats::deadline);
+        let beat = Delay::from(deadline.saturating_sub(elapsed(started)));
         futures::pin_mut!(next, beat);
         match select(next, beat).await {
             Either::Right(_) => {
-                if !acked {
+                let Some(beats) = heartbeats.as_mut() else {
+                    return Err("Gateway HELLO timed out".into());
+                };
+                let now = elapsed(started);
+                if beats.expired(now) {
                     let _ = ws.close(Some(4000), Some("heartbeat not acknowledged"));
                     return Err("heartbeat not acknowledged".into());
                 }
-                ws.send(&json!({"op": 1, "d": seq}))
+                ws.send(&json!({"op":1,"d":account.gateway_session.borrow().sequence()}))
                     .map_err(|e| e.to_string())?;
-                acked = false;
+                beats.sent(now, true);
             }
             Either::Left((Some(Ok(WebsocketEvent::Close(close))), _)) => {
                 use discord_client::gateway_protocol::{CloseAction, close_action};
@@ -629,7 +656,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                         account.terminal.set(true)
                     }
                     CloseAction::Identify => {
-                        account.gateway_session.borrow_mut().invalid_session(false)
+                        account.invalidate()?;
                     }
                     CloseAction::Resume => {}
                 }
@@ -645,13 +672,16 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 };
                 let packet: Value =
                     serde_json::from_str(&text).map_err(|_| "invalid gateway JSON")?;
-                if let Some(s) = packet["s"].as_u64() {
-                    seq = Some(s);
-                }
                 match packet["op"].as_u64() {
                     Some(10) => {
-                        interval = Duration::from_millis(
-                            packet["d"]["heartbeat_interval"].as_u64().unwrap_or(41_250),
+                        let interval = packet["d"]["heartbeat_interval"]
+                            .as_u64()
+                            .filter(|v| *v > 0)
+                            .ok_or("invalid heartbeat interval")?;
+                        started = account.now_ms();
+                        heartbeats = Heartbeats::new(
+                            Duration::from_millis(interval),
+                            js_sys::Math::random(),
                         );
                         if let Some(payload) = account
                             .gateway_session
@@ -669,10 +699,18 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                             "compress": false, "client_state": {"guild_versions": {}}}}))
                             .map_err(|e| e.to_string())?;
                     }
-                    Some(11) => acked = true,
-                    Some(1) => ws
-                        .send(&json!({"op": 1, "d": seq}))
-                        .map_err(|e| e.to_string())?,
+                    Some(11) => {
+                        if let Some(beats) = heartbeats.as_mut() {
+                            beats.acknowledge(elapsed(started));
+                        }
+                    }
+                    Some(1) => {
+                        ws.send(&json!({"op":1,"d":account.gateway_session.borrow().sequence()}))
+                            .map_err(|e| e.to_string())?;
+                        if let Some(beats) = heartbeats.as_mut() {
+                            beats.sent(elapsed(started), false);
+                        }
+                    }
                     Some(0) => {
                         let event = packet["t"].as_str().unwrap_or_default();
                         if let Err(reason) = account.dispatch(
@@ -685,10 +723,9 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                         }
                     }
                     Some(9) => {
-                        account
-                            .gateway_session
-                            .borrow_mut()
-                            .invalid_session(packet["d"] == true);
+                        if packet["d"] != true {
+                            account.invalidate()?;
+                        }
                         return Err("Gateway session invalidated".into());
                     }
                     Some(7) => return Err("Discord asked to reconnect".into()),

@@ -79,6 +79,13 @@ impl<B: Backend> Store<B> {
         })
     }
 
+    pub fn invalidate_gateway(&self) -> Result<()> {
+        self.tx(|db| {
+            db.query("UPDATE sync_checkpoint SET gateway=NULL WHERE ?1 IS NULL OR ?1=(SELECT value FROM meta WHERE key='writer')",&[self.writer.into()])?;
+            Ok(())
+        })
+    }
+
     pub fn gateway_checkpoint(&self) -> Result<Option<crate::gateway_protocol::SessionCheckpoint>> {
         self.tx(|db| {
             let rows = db.query("SELECT gateway FROM sync_checkpoint WHERE singleton=1", &[])?;

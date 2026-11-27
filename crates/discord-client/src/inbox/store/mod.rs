@@ -152,7 +152,7 @@ impl<B: Backend> Store<B> {
             if let Some(seq) = seq {
                 let saved = gateway.map(serde_json::to_string).transpose()?;
                 db.query(SAVE, &[session.into(), key(seq), saved.into()])?;
-            } else if baseline {
+            } else if !ops.is_empty() {
                 db.query("DELETE FROM sync_checkpoint", &[])?;
             }
             Ok(session)

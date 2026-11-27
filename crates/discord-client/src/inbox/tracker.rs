@@ -174,6 +174,11 @@ impl<B: Backend> Tracker<B> {
             _ => None,
         };
         let mut outcome = Dispatched::default();
+        if baseline == Some(0) {
+            current.healthy = false;
+            outcome.failure = Some("READY contained an invalid account ID".into());
+            return outcome;
+        }
         if baseline.is_none()
             && let Some(seq) = seq
         {
@@ -198,7 +203,11 @@ impl<B: Backend> Tracker<B> {
                     current.store = Some(Arc::new(store));
                     current.unavailable = None;
                 }
-                Err(e) => current.unavailable = Some(format!("{e:#}")),
+                Err(e) => {
+                    current.healthy = false;
+                    current.unavailable = Some(format!("{e:#}"));
+                    outcome.failure.clone_from(&current.unavailable);
+                }
             }
         }
         let Some(store) = current.store.clone() else {
