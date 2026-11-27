@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::json::ValueExt;
 
-use super::{message::readable_content, truncate};
+use super::Message;
 
 #[derive(Serialize, JsonSchema)]
 pub struct Channel {
@@ -27,8 +27,15 @@ impl From<&Value> for Channel {
             topic: v["topic"]
                 .as_str()
                 .filter(|t| !t.is_empty())
-                .map(|t| truncate(t, 150)), // T28: topic cut to 150 characters.
+                .map(channel_topic_preview),
         }
+    }
+}
+
+fn channel_topic_preview(topic: &str) -> String {
+    match topic.char_indices().nth(150) {
+        Some((cut, _)) => format!("{}...", &topic[..cut]),
+        None => topic.to_owned(),
     }
 }
 
@@ -141,6 +148,9 @@ pub struct Thread {
     /// Start of the first message (forum posts).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_message: Option<String>,
+    /// The complete first message returned by forum searches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_message_full: Option<Message>,
 }
 
 impl Thread {
@@ -148,16 +158,20 @@ impl Thread {
     /// lives in the thread's own channel.
     pub fn new(thread: &Value, first_messages: &Value) -> Self {
         let id = thread["id"].string(); // M278, M312
-        let first_message = first_messages
+        let first_message_full = first_messages
             .items()
             .find(|m| m["channel_id"].as_str() == Some(&id))
-            .map(|m| truncate(&readable_content(m), 300));
+            .map(Message::from);
+        let first_message = first_message_full
+            .as_ref()
+            .map(|message| message.excerpt(300));
         Self {
             name: thread["name"].string(),
             archived: thread["thread_metadata"]["archived"] == true, // N86: archived only; locked and the rest of thread metadata are not read.
             message_count: thread["message_count"].as_u64().unwrap_or(0),
             last_message_id: thread["last_message_id"].opt_string(),
             first_message,
+            first_message_full,
             id,
         }
     }

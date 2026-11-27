@@ -49,8 +49,11 @@ fn ready_states_every_scope_with_access() {
     assert_eq!(scope_of(&ops, 200).unwrap().kind, "dm");
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
-        last_acked_id: 400,
-        mention_count: Some(2)
+        last_acked_id: Some(400),
+        mention_count: Some(2),
+        flags: None,
+        last_viewed: None,
+        pin: None,
     }));
 
     // Losing the role revokes the private channel only.
@@ -153,8 +156,11 @@ fn messages_edits_and_deletes_become_ops() {
     ));
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
-        last_acked_id: 400,
-        mention_count: Some(3)
+        last_acked_id: Some(400),
+        mention_count: Some(3),
+        flags: None,
+        last_viewed: None,
+        pin: None,
     }));
     let own = state.apply(
         "MESSAGE_CREATE",
@@ -169,19 +175,356 @@ fn messages_edits_and_deletes_become_ops() {
     );
     assert_eq!(
         ops,
-        [Op::MessageDelete {
-            channel_id: 100,
-            message_ids: vec![600, 601]
-        }]
+        [
+            Op::MessageDelete {
+                channel_id: 100,
+                message_ids: vec![600, 601]
+            },
+            Op::DeletedHead {
+                channel_id: 100,
+                previous: 601,
+                remaining: 500
+            }
+        ]
     );
     let gone = state.apply("GUILD_DELETE", &json!({"id": "10"}), NOW);
-    assert!(gone.contains(&Op::ScopeGone { channel_id: 101 }));
+    assert!(gone.contains(&Op::GuildGone { guild_id: 10 }));
+    assert!(
+        state
+            .apply("GUILD_DELETE", &json!({"id":"11","unavailable":true}), NOW)
+            .contains(&Op::ScopeUncertain { guild_id: 11 })
+    );
+}
+
+#[test]
+fn private_thread_removal_and_guild_outage_withhold_unread() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let thread = json!({"id":"102","guild_id":"10","parent_id":"100","type":12,"member":{"user_id":"1"},"last_message_id":"500"});
+    state.apply("THREAD_CREATE", &thread, NOW);
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"102","message_id":"400"}),
+        NOW,
+    );
+    assert!(
+        state
+            .unread(false, NOW)
+            .iter()
+            .any(|r| r.channel_id == "102")
+    );
+    let ops = state.apply(
+        "THREAD_MEMBERS_UPDATE",
+        &json!({"id":"102","removed_member_ids":["1"]}),
+        NOW,
+    );
+    assert!(!scope_of(&ops, 102).unwrap().access.unwrap().view);
+    assert!(
+        !state
+            .unread(false, NOW)
+            .iter()
+            .any(|r| r.channel_id == "102")
+    );
+    state.apply("GUILD_DELETE", &json!({"id":"10","unavailable":true}), NOW);
+    assert!(state.unread(true, NOW).is_empty());
+    assert!(
+        state
+            .apply(
+                "GUILD_MEMBER_REMOVE",
+                &json!({"guild_id":"10","user":{"id":"1"}}),
+                NOW
+            )
+            .contains(&Op::GuildGone { guild_id: 10 })
+    );
+}
+
+#[test]
+fn unknown_counts_and_versioned_manual_acks() {
+    let mut data = ready_with_roles();
+    data["read_state"] = json!({"version":5,"entries":[{"id":"100","last_message_id":"400"}]});
+    let mut state = State::default();
+    state.apply("READY", &data, NOW);
+    assert_eq!(state.unread(false, NOW)[0].mentions, None);
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"500","mention_count":0,"version":6}),
+        NOW,
+    );
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"400","manual":true,"version":5}),
+        NOW,
+    );
+    assert!(state.unread(true, NOW).is_empty());
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"400","manual":true,"version":7}),
+        NOW,
+    );
+    assert_eq!(state.unread(true, NOW)[0].mentions, Some(0));
+}
+
+#[test]
+fn timed_mutes_respect_offsets_and_fractional_seconds() {
+    use crate::inbox::timestamp::micros;
     assert_eq!(
-        state.apply(
-            "GUILD_DELETE",
-            &json!({"id": "11", "unavailable": true}),
-            NOW
-        ),
-        [Op::ScopeUncertain { guild_id: 11 }]
+        micros("2026-10-31T20:45:26.001Z"),
+        micros("2026-11-01T02:15:26.001000+05:30")
+    );
+    assert!(micros("2026-02-30T00:00:00Z").is_none());
+}
+
+#[test]
+fn notification_overrides_and_low_importance_mentions() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["notification_settings"] = json!({"flags":48});
+    data["read_state"]["entries"][0]["mention_count"] = json!(0);
+    data["user_guild_settings"] =
+        json!([{"guild_id":"10","version":3,"flags":4096,"message_notifications":0}]);
+    state.apply("READY", &data, NOW);
+    assert!(state.unread(true, NOW).is_empty());
+    state.apply(
+        "USER_GUILD_SETTINGS_UPDATE",
+        &json!({"guild_id":"10","version":2,"flags":2048}),
+        NOW,
+    );
+    assert!(state.unread(true, NOW).is_empty());
+    let m = json!({"id":"600","channel_id":"100","guild_id":"10","author":{"id":"2"}});
+    state.apply("MESSAGE_CREATE", &m, NOW);
+    let row = &state.unread(false, NOW)[0];
+    assert_eq!((row.mentions, row.flags), (Some(1), Some(4)));
+}
+
+#[test]
+fn a_passive_head_without_bodies_invalidates_the_known_count() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "PASSIVE_UPDATE_V2",
+        &json!({"guild_id":"10","updated_channels":[{"id":"100","last_message_id":"600"}]}),
+        NOW,
+    );
+    assert!(ops.iter().any(|op| matches!(
+        op,
+        Op::ReadState {
+            channel_id: 100,
+            mention_count: None,
+            ..
+        }
+    )));
+    assert_eq!(state.unread(true, NOW)[0].mentions, None);
+}
+
+#[test]
+fn forum_overrides_and_partial_thread_members_update_only_supplied_fields() {
+    let mut data = ready_with_roles();
+    data["guilds"][0]["channels"][0]["type"] = json!(15);
+    data["user_guild_settings"] = json!([{"guild_id":"10","message_notifications":1,
+        "hide_muted_channels":true,"mobile_push":false,"notify_highlights":2,
+        "channel_overrides":[{"channel_id":"100","flags":18432,"collapsed":false,
+        "mute_config":{"selected_time_window":-1}}]}]);
+    let mut state = State::default();
+    state.apply("READY", &data, NOW);
+    let forum = state.scope("100", NOW).unwrap();
+    assert!(!forum.mentions_only);
+    let settings = &forum.metadata["notification_settings"];
+    assert_eq!(settings["favorited"], true);
+    assert_eq!(
+        settings["channel_override"]["mute_config"]["selected_time_window"],
+        -1
+    );
+    assert_eq!(settings["mobile_push"], false);
+    state.apply(
+        "THREAD_CREATE",
+        &json!({"id":"102","guild_id":"10","parent_id":"100","type":12,
+        "applied_tags":["55"],"message_count":10,"member":{"flags":4,"muted":true}}),
+        NOW,
+    );
+    let ops = state.apply("THREAD_MEMBER_UPDATE", &json!({"id":"102","flags":2}), NOW);
+    let thread = scope_of(&ops, 102).unwrap();
+    assert!(thread.muted);
+    assert_eq!(thread.metadata["applied_tags"], json!(["55"]));
+    assert_eq!(
+        thread.metadata["notification_settings"]["parent_collapsed"],
+        false
+    );
+    let ops = state.apply(
+        "THREAD_MEMBERS_UPDATE",
+        &json!({"id":"102","member_count":3}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 102).unwrap().metadata["member_count"], 3);
+}
+
+#[test]
+fn relationship_and_keyed_settings_updates_preserve_unmentioned_data() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "RELATIONSHIP_ADD",
+        &json!({"id":"2","type":3,"since":"yesterday","stranger_request":true}),
+        NOW,
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["stranger_request"],
+        true
+    );
+    let ops = state.apply(
+        "RELATIONSHIP_UPDATE",
+        &json!({"id":"2","is_spam_request":true}),
+        NOW,
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["since"],
+        "yesterday"
+    );
+    assert_eq!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]["is_spam_request"],
+        true
+    );
+    let ops = state.apply("RELATIONSHIP_ADD", &json!({"id":"2","type":1}), NOW);
+    assert!(
+        scope_of(&ops, 200).unwrap().metadata["relationship"]
+            .get("stranger_request")
+            .is_none()
+    );
+    state.apply("USER_GUILD_SETTINGS_UPDATE",&json!({"guild_id":"10","mobile_push":false,"channel_overrides":[{"channel_id":"100","muted":true},{"channel_id":"101","muted":true}]}),NOW);
+    state.apply(
+        "USER_GUILD_SETTINGS_UPDATE",
+        &json!({"guild_id":"10","channel_overrides":{"100":{"collapsed":true},"101":null}}),
+        NOW,
+    );
+    let scope = state.scope("100", NOW).unwrap();
+    assert!(scope.muted);
+    assert_eq!(
+        scope.metadata["notification_settings"]["channel_override"]["collapsed"],
+        true
+    );
+    assert_eq!(
+        scope.metadata["notification_settings"]["mobile_push"],
+        false
+    );
+    assert!(!state.scope("101", NOW).unwrap().muted);
+}
+
+#[test]
+fn a_partial_own_member_timeout_preserves_roles_and_expires() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let deadline = "2030-01-01T00:00:00Z";
+    let snowflake =
+        u64::try_from(crate::inbox::timestamp::micros(deadline).unwrap() / 1000).unwrap() << 22;
+    let ops = state.apply(
+        "GUILD_MEMBER_UPDATE",
+        &json!({"guild_id":"10","user":{"id":"1"},"communication_disabled_until":deadline}),
+        snowflake - 1,
+    );
+    let c = scope_of(&ops, 101).unwrap();
+    assert!(c.access.unwrap().view);
+    assert!(!c.access.unwrap().send);
+    assert!(c.send_after_ms.is_some());
+    assert!(state.scope("101", snowflake).unwrap().access.unwrap().send);
+    state.apply(
+        "GUILD_MEMBER_UPDATE",
+        &json!({"guild_id":"10","user":{"id":"1"},"pending":true}),
+        snowflake,
+    );
+    assert!(!state.scope("101", snowflake).unwrap().access.unwrap().send);
+}
+
+#[test]
+fn advertise_only_versions_with_a_complete_base_and_merge_partial_feature_markers() {
+    let mut data = ready_with_roles();
+    let mut state = State::default();
+    data["read_state"] = json!({"version":10,"entries":[{"id":"10","read_state_type":1,"last_acked_id":"77","badge_count":2},
+        {"id":"100","last_message_id":"400","mention_count":2}]});
+    data["user_guild_settings"] =
+        json!({"version":5,"entries":[{"guild_id":"10","mobile_push":true}]});
+    state.apply("READY", &data, NOW);
+    assert_eq!(
+        state.client_state(),
+        json!({"guild_versions":{},"read_state_version":10,"user_guild_settings_version":5})
+    );
+    data["guilds"][0]["guild_scheduled_events"] = json!([{"id":"88"}]);
+    data["read_state"] =
+        json!({"partial":true,"version":9,"entries":[{"id":"100","last_message_id":"1"}]});
+    data["user_guild_settings"] = json!({"partial":true,"version":6,"entries":[]});
+    state.apply("READY", &data, NOW);
+    assert_eq!(state.read_states["100"].last_acked_id, Some(400));
+    let feature = &state.features["10"][&1];
+    assert_eq!(
+        (feature.latest_id.as_deref(), feature.badge_count),
+        (Some("88"), Some(2))
+    );
+    assert_eq!(state.client_state()["read_state_version"], 10);
+    let mut cold = State::default();
+    cold.apply("READY", &data, NOW);
+    assert_eq!(cold.client_state(), json!({"guild_versions":{}}));
+}
+
+#[test]
+fn passive_heads_wait_for_verified_channel_details() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["read_state"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"105","last_message_id":"400","mention_count":1}));
+    state.apply("READY", &data, NOW);
+    state.apply(
+        "PASSIVE_UPDATE_V2",
+        &json!({"guild_id":"10","updated_channels":[{"id":"105","last_message_id":"701"}]}),
+        NOW,
+    );
+    assert!(state.scope("105", NOW).is_none());
+    let ops = state.apply(
+        "CHANNEL_CREATE",
+        &json!({"guild_id":"10","type":0,"id":"105","last_message_id":"500"}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 105).unwrap().last_message_id, 701);
+    assert_eq!(state.unread(true, NOW)[0].mentions, None);
+}
+
+#[test]
+fn unresolved_role_membership_invalidates_the_badge_but_a_direct_ping_is_known() {
+    let mut data = ready_with_roles();
+    data["merged_members"] = json!([]);
+    for (direct, expected) in [(false, None), (true, Some(3))] {
+        let mut state = State::default();
+        state.apply("READY", &data, NOW);
+        let mentions = if direct {
+            json!([{"id":"1"}])
+        } else {
+            json!([])
+        };
+        state.apply("MESSAGE_CREATE",&json!({"id":"701","channel_id":"100","author":{"id":"2"},"mentions":mentions,"mention_roles":["77"]}),NOW);
+        assert_eq!(state.read_states["100"].mention_count, expected);
+    }
+}
+
+#[test]
+fn use_the_private_channel_version_only_after_supplemental_inventory() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    assert!(
+        state
+            .client_state()
+            .get("private_channels_version")
+            .is_none()
+    );
+    state.apply(
+        "READY_SUPPLEMENTAL",
+        &json!({"lazy_private_channels":[{"id":"201","type":3,"last_message_id":"777"}]}),
+        NOW,
+    );
+    assert_eq!(state.client_state()["private_channels_version"], "777");
+    state.apply("CHANNEL_DELETE", &json!({"id":"201"}), NOW);
+    assert!(
+        state
+            .client_state()
+            .get("private_channels_version")
+            .is_none()
     );
 }

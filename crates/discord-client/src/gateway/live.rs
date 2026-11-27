@@ -313,7 +313,10 @@ mod tests {
             &json!({"id": "800", "channel_id": "200", "author": {"id": "2", "username": "bob"}, "mentions": [{"id": "1"}]}),
         );
         let unread = live.unread(false);
-        assert_eq!((unread[0].name.as_str(), unread[0].mentions), ("@bob", 1));
+        assert_eq!(
+            (unread[0].name.as_str(), unread[0].mentions),
+            ("@bob", Some(1))
+        );
 
         live.handle(
             "MESSAGE_ACK",
@@ -400,13 +403,13 @@ mod tests {
                 .unwrap()
                 .mentions
         };
-        assert_eq!(big(&live), 1);
+        assert_eq!(big(&live), Some(1));
 
         // An ack without mention_count keeps it.
         live.handle(
             "MESSAGE_ACK",
             &json!({"channel_id": "101", "message_id": "650"}),
         );
-        assert_eq!(big(&live), 1);
+        assert_eq!(big(&live), Some(1));
     }
 }

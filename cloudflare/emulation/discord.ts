@@ -59,6 +59,11 @@ Bun.serve<GatewayData>({
       if (gatewayMode === "429") {
         return Response.json({ retry_after: 1.25 }, { status: 429 });
       }
+      if (gatewayMode === "unavailable") {
+        return new Response(null, { status: 503 });
+      }
+      const proxyOrigin = req.headers.get("X-Fixture-Upstream");
+      if (proxyOrigin) requests.push(`PROXY ${proxyOrigin}`);
       if (server.upgrade(req, { data: { mode: gatewayMode } })) return;
     }
     if (url.pathname === "/control/network/gateway") {
@@ -95,6 +100,17 @@ Bun.serve<GatewayData>({
         case 109: return new Response("x".repeat(8 * 1024 * 1024 + 1));
         case 111: return Response.json({ code: 110000, retry_after: 2 }, { status: 202 });
         case 112: return new Response("<html>Too many requests</html>", { status: 429 });
+        case 113:
+          await Bun.sleep(4750);
+          return new Response(new ReadableStream({
+            async start(controller) {
+              const encoder = new TextEncoder();
+              controller.enqueue(encoder.encode("{"));
+              await Bun.sleep(1000);
+              controller.enqueue(encoder.encode('"retry_after":1.25}'));
+              controller.close();
+            },
+          }), { status: 429, headers: { "Content-Type": "application/json" } });
       }
       return Response.json(message(id));
     }
@@ -128,7 +144,8 @@ Bun.serve<GatewayData>({
     message(ws, raw) {
       const packet = JSON.parse(String(raw));
       requests.push(`WS op ${packet.op}`);
-      if (packet.op === 6 && ws.data.mode === "resume" && packet.d?.session_id === "fixture-session") {
+      if (packet.op === 6 && ws.data.mode === "resume" && packet.d?.session_id === "fixture-session"
+        && packet.d.token === "fixture-token" && packet.d.seq === 2) {
         ws.send(JSON.stringify({ op: 0, s: 3, t: "RESUMED", d: {} }));
         ws.close(1000, "fixture resumed");
       }

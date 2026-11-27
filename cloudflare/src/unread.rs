@@ -1,30 +1,40 @@
 //! A short-lived gateway session supplies the read states that REST does not expose.
+use discord_client::gateway_protocol::Heartbeats;
 use futures::{
     FutureExt, StreamExt,
     future::{Either, select},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
-use worker::{Date, DateInit, Delay, WebSocket, WebsocketEvent};
+use std::time::Duration;
+use worker::{Date, Delay, WebSocket, WebsocketEvent};
 
 pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
-    let work = snapshot(token).fuse();
-    let timeout = Delay::from(Duration::from_secs(20)).fuse();
-    futures::pin_mut!(work, timeout);
-    let ready = match select(work, timeout).await {
-        Either::Left((result, _)) => result?,
-        Either::Right(_) => return Err("Discord gateway did not become ready in time".into()),
-    };
-    if !(ready["read_state"].is_array() || ready["read_state"]["entries"].is_array()) {
-        return Err("Discord READY did not include account read states".into());
+    let mut reducer = discord_client::inbox::State::default();
+    {
+        let work = snapshot(token, &mut reducer).fuse();
+        let timeout = Delay::from(Duration::from_secs(20)).fuse();
+        futures::pin_mut!(work, timeout);
+        if let Either::Left((result, _)) = select(work, timeout).await {
+            result?;
+        }
     }
-    let mut result = reduce(&ready, args["include_muted"].as_bool().unwrap_or(false));
-    let limit = args["limit"].as_u64().unwrap_or(30).min(1000) as usize;
-    result.truncate(limit);
-    Ok(json!({"unread": result}))
+    if reducer.my_id().is_empty() {
+        return Err("Discord gateway did not become ready in time".into());
+    }
+    let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
+    Ok(render(
+        reducer.unread(args["include_muted"].as_bool().unwrap_or(false), now),
+        args,
+    ))
 }
 
-async fn snapshot(token: &str) -> Result<Value, String> {
+pub(super) fn render(mut result: Vec<discord_client::inbox::Unread>, args: &Value) -> Value {
+    let limit = usize::try_from(args["limit"].as_u64().unwrap_or(30)).unwrap_or(usize::MAX);
+    result.truncate(limit);
+    json!({"unread": result})
+}
+
+async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Result<(), String> {
     let ws = WebSocket::connect(
         "wss://gateway.discord.gg/?encoding=json&v=9"
             .parse()
@@ -41,10 +51,40 @@ async fn snapshot(token: &str) -> Result<Value, String> {
     let _close = CloseSocket(&ws);
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
-    while let Some(event) = events.next().await {
-        let event = event.map_err(|e| e.to_string())?;
-        let WebsocketEvent::Message(message) = event else {
-            return Err("Discord gateway closed before READY".into());
+    let mut last_seq: Option<u64> = None;
+    let mut started = Date::now().as_millis();
+    let elapsed = |start: u64| Duration::from_millis(Date::now().as_millis().saturating_sub(start));
+    let mut heartbeats: Option<Heartbeats> = None;
+    loop {
+        let next = if let Some(beats) = &mut heartbeats {
+            let timer = Delay::from(beats.deadline().saturating_sub(elapsed(started)));
+            let packet = events.next();
+            futures::pin_mut!(timer, packet);
+            match select(packet, timer).await {
+                Either::Left((event, _)) => event,
+                Either::Right(_) => {
+                    let now = elapsed(started);
+                    if beats.expired(now) {
+                        return Err("snapshot heartbeat not acknowledged".into());
+                    }
+                    ws.send(&json!({"op":1,"d":last_seq}))
+                        .map_err(|e| e.to_string())?;
+                    beats.sent(now, true);
+                    continue;
+                }
+            }
+        } else {
+            events.next().await
+        };
+        let Some(event) = next else {
+            break;
+        };
+        let message = match event.map_err(|e| e.to_string())? {
+            WebsocketEvent::Message(message) => message,
+            WebsocketEvent::Close(close) if close.code() == 1000 => break,
+            WebsocketEvent::Close(close) => {
+                return Err(format!("Discord closed the gateway ({})", close.code()));
+            }
         };
         let Some(text) = message.text() else {
             return Err("Discord gateway returned an unexpected binary message".into());
@@ -53,154 +93,57 @@ async fn snapshot(token: &str) -> Result<Value, String> {
             serde_json::from_str(&text).map_err(|_| "Discord gateway returned invalid JSON")?;
         match packet["op"].as_u64() {
             Some(10) => {
+                let interval = packet["d"]["heartbeat_interval"]
+                    .as_u64()
+                    .filter(|v| *v > 0)
+                    .ok_or("invalid heartbeat interval")?;
+                started = Date::now().as_millis();
+                heartbeats =
+                    Heartbeats::new(Duration::from_millis(interval), js_sys::Math::random());
                 // Identify honestly as this client; do not impersonate a browser.
                 ws.send(&json!({"op": 2, "d": {"token": token, "capabilities": 1734653,
                     "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
                     "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
                     "compress": false, "client_state": {"guild_versions": {}}}})).map_err(|e| e.to_string())?;
             }
-            Some(1) => ws
-                .send(&json!({"op": 1, "d": packet["s"]}))
-                .map_err(|e| e.to_string())?,
-            Some(0) if packet["t"] == "READY" => {
-                return Ok(packet["d"].clone());
+            Some(1) => {
+                ws.send(&json!({"op": 1, "d": last_seq}))
+                    .map_err(|e| e.to_string())?;
+                if let Some(beats) = &mut heartbeats {
+                    beats.sent(elapsed(started), false);
+                }
+            }
+            Some(11) => {
+                if let Some(beats) = &mut heartbeats {
+                    beats.acknowledge(elapsed(started));
+                }
+            }
+            Some(0) => {
+                let seq = packet["s"].as_u64().ok_or("missing dispatch sequence")?;
+                if last_seq.is_some_and(|last| seq <= last) {
+                    continue;
+                }
+                if last_seq.is_some_and(|last| last.checked_add(1) != Some(seq)) {
+                    return Err("Discord gateway snapshot has a sequence gap".into());
+                }
+                last_seq = Some(seq);
+                let event = packet["t"].as_str().unwrap_or_default();
+                reducer.apply(
+                    event,
+                    &packet["d"],
+                    discord_client::snowflake_at(Date::now().as_millis() as i64),
+                );
+                if event == "READY_SUPPLEMENTAL" {
+                    return Ok(());
+                }
             }
             Some(7 | 9) => return Err("Discord gateway rejected or interrupted the session".into()),
             _ => {}
         }
     }
-    Err("Discord gateway closed before READY".into())
-}
-
-fn items(v: &Value) -> &[Value] {
-    v.as_array().map(Vec::as_slice).unwrap_or(&[])
-}
-fn entries(v: &Value) -> &[Value] {
-    if v.is_array() {
-        items(v)
+    if reducer.my_id().is_empty() {
+        Err("Discord gateway closed before READY".into())
     } else {
-        items(&v["entries"])
+        Ok(())
     }
-}
-fn id(v: &Value) -> &str {
-    v.as_str().unwrap_or("")
-}
-fn snow(v: &Value) -> u64 {
-    id(v).parse().unwrap_or(0)
-}
-fn muted(v: &Value) -> bool {
-    if v["muted"] != true {
-        return false;
-    }
-    match v["mute_config"]["end_time"].as_str() {
-        Some(end) => {
-            Date::new(DateInit::String(end.to_owned())).as_millis() > Date::now().as_millis()
-        }
-        None => true,
-    }
-}
-
-fn reduce(ready: &Value, include_muted: bool) -> Vec<Value> {
-    let mut users = HashMap::new();
-    for user in items(&ready["users"])
-        .iter()
-        .chain(items(&ready["relationships"]).iter().map(|r| &r["user"]))
-    {
-        users.insert(id(&user["id"]), id(&user["username"]));
-    }
-    let states: HashMap<&str, &Value> = entries(&ready["read_state"])
-        .iter()
-        .filter(|r| r["read_state_type"].as_u64().unwrap_or(0) == 0)
-        .map(|r| (id(&r["id"]), r))
-        .collect();
-    let settings: HashMap<&str, &Value> = entries(&ready["user_guild_settings"])
-        .iter()
-        .map(|s| (id(&s["guild_id"]), s))
-        .collect();
-    let mut channels: HashMap<&str, (&Value, Option<&Value>)> = HashMap::new();
-    for guild in items(&ready["guilds"]) {
-        for channel in items(&guild["channels"])
-            .iter()
-            .chain(items(&guild["threads"]))
-        {
-            channels.insert(id(&channel["id"]), (channel, Some(guild)));
-        }
-    }
-    for channel in items(&ready["private_channels"]) {
-        channels.insert(id(&channel["id"]), (channel, None));
-    }
-    let mut result = Vec::new();
-    for (channel_id, (channel, guild)) in &channels {
-        let Some(read) = states.get(channel_id) else {
-            continue;
-        };
-        let last = snow(&channel["last_message_id"]);
-        let acked = snow(&read["last_message_id"]);
-        let mentions = read["mention_count"].as_u64().unwrap_or(0);
-        if last <= acked {
-            continue;
-        }
-        let guild_id = guild.map(|g| id(&g["id"])).unwrap_or("");
-        if !include_muted && mentions == 0 {
-            if let Some(settings) = settings.get(guild_id) {
-                if muted(settings) {
-                    continue;
-                }
-                let mut parent = Some(*channel_id);
-                let mut hidden = false;
-                // Parent chains are bounded to guard malformed gateway data.
-                for _ in 0..32 {
-                    let Some(current) = parent else {
-                        break;
-                    };
-                    if items(&settings["channel_overrides"])
-                        .iter()
-                        .any(|o| id(&o["channel_id"]) == current && muted(o))
-                    {
-                        hidden = true;
-                        break;
-                    }
-                    parent = channels
-                        .get(current)
-                        .and_then(|(c, _)| c["parent_id"].as_str());
-                }
-                if hidden {
-                    continue;
-                }
-            }
-        }
-        let name = match channel["name"].as_str().filter(|s| !s.is_empty()) {
-            Some(n) if guild.is_some() => format!("#{n}"),
-            Some(n) => n.to_owned(),
-            None => items(&channel["recipient_ids"])
-                .iter()
-                .map(|v| {
-                    let i = id(v);
-                    users
-                        .get(i)
-                        .map(|u| format!("@{u}"))
-                        .unwrap_or_else(|| i.to_owned())
-                })
-                .chain(
-                    items(&channel["recipients"])
-                        .iter()
-                        .map(|u| format!("@{}", id(&u["username"]))),
-                )
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
-        let mut entry = json!({"channel_id": channel_id, "name": name, "mentions": mentions, "last_read_message_id": acked.to_string()});
-        if let Some(guild) = guild {
-            entry["guild_id"] = json!(guild_id);
-            if let Some(name) = guild["properties"]["name"]
-                .as_str()
-                .or_else(|| guild["name"].as_str())
-            {
-                entry["guild"] = json!(name);
-            }
-        }
-        result.push((mentions, last, entry));
-    }
-    result.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    result.into_iter().map(|(_, _, entry)| entry).collect()
 }

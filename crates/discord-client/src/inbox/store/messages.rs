@@ -5,7 +5,6 @@ use super::{
 use crate::inbox::coverage;
 
 use crate::inbox::coverage::Interval;
-use crate::inbox::reduce::Reaction;
 use crate::inbox::sql::{Arg, Backend, Db, Row, count, key};
 use anyhow::Result;
 use serde_json::{Map, Value};
@@ -17,11 +16,32 @@ pub enum SearchScope {
 }
 
 impl<B: Backend> Store<B> {
+    /// Confirm which reducer unread rows still pass the durable access fence.
+    pub fn verified_unread(
+        &self,
+        session: i64,
+        rows: &mut Vec<crate::inbox::Unread>,
+    ) -> Result<()> {
+        let ids: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.channel_id.parse::<u64>().ok())
+            .map(|id| format!("{id:020}"))
+            .collect();
+        let allowed = self.readable_channels(&ids, session, i64::MAX)?;
+        rows.retain(|r| {
+            r.channel_id
+                .parse::<u64>()
+                .is_ok_and(|id| allowed.contains(&id))
+        });
+        Ok(())
+    }
+
     /// A message's current body, unless deleted or only partly known.
     pub fn message(&self, channel_id: u64, message_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND message_id = ?2
                    AND deleted = 0 AND partial = 0",
                 &[key(channel_id), key(message_id)],
             )?;
@@ -29,11 +49,29 @@ impl<B: Backend> Store<B> {
         })
     }
 
+    pub(crate) async fn share_history(
+        &self,
+        scope: &super::ScopeRow,
+        before: Option<u64>,
+        limit: usize,
+        fetch: impl std::future::Future<Output = Result<crate::inbox::model::Raw>>,
+    ) -> Result<std::sync::Arc<crate::inbox::model::Raw>> {
+        let key = crate::inbox::requests::PageKey {
+            session: scope.session,
+            access: scope.acl_generation,
+            channel: scope.channel_id,
+            before,
+            limit,
+        };
+        self.requests.share(key, fetch).await
+    }
+
     /// The newest complete message of a channel.
     pub fn latest(&self, channel_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message WHERE channel_id = ?1 AND deleted = 0 AND partial = 0
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND deleted = 0 AND partial = 0
                  ORDER BY message_id DESC LIMIT 1",
                 &[key(channel_id)],
             )?;
@@ -52,13 +90,42 @@ impl<B: Backend> Store<B> {
     ) -> Result<Vec<Value>> {
         self.tx(|db| {
             let rows = db.query(
-                "SELECT body FROM message
-                 WHERE channel_id = ?1 AND message_id > ?2 AND message_id < ?3
+                "SELECT body FROM message JOIN scope s USING(channel_id)
+                 WHERE s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND channel_id = ?1 AND message_id > ?2 AND message_id < ?3
                    AND deleted = 0 AND partial = 0
                  ORDER BY message_id DESC LIMIT ?4",
                 &[key(channel_id), key(lo), key(before), count(limit)],
             )?;
             Ok(bodies(&rows))
+        })
+    }
+
+    pub(crate) fn recorded_page(
+        &self,
+        channel_id: u64,
+        fence: Fence,
+        ids: &[u64],
+    ) -> Result<Vec<Value>> {
+        let keys: Vec<_> = ids.iter().map(|id| format!("{id:020}")).collect();
+        self.tx(|db| Ok(bodies(&db.query("SELECT m.body FROM json_each(?1) j JOIN message m ON m.message_id=j.value
+            JOIN scope s ON s.channel_id=m.channel_id WHERE m.channel_id=?2 AND NOT m.partial AND NOT m.deleted
+            AND s.session=?3 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_generation=?4
+            AND coalesce((SELECT value FROM meta WHERE key='writer'),0)=?5 ORDER BY j.key",
+            &[serde_json::to_string(&keys)?.into(), key(channel_id), fence.session.into(),fence.acl_generation.into(),self.writer.unwrap_or(0).into()])?)))
+    }
+
+    pub(crate) fn readable_channels(
+        &self,
+        ids: &[String],
+        session: i64,
+        start: i64,
+    ) -> Result<std::collections::HashSet<u64>> {
+        self.tx(|db|{
+            let rows=db.query("SELECT s.channel_id FROM json_each(?1) j JOIN scope s ON s.channel_id=j.value
+                WHERE s.session=?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible AND s.history AND s.acl_revision<=?3
+                AND coalesce((SELECT value FROM meta WHERE key='writer'),0)=?4",
+                &[serde_json::to_string(ids)?.into(),session.into(),start.into(),self.writer.unwrap_or(0).into()])?;
+            Ok(rows.iter().map(|r|r[0].id()).collect())
         })
     }
 
@@ -84,7 +151,7 @@ impl<B: Backend> Store<B> {
             let rows = db.query(
                 &format!(
                     "SELECT g.body FROM message g JOIN scope s ON s.channel_id = g.channel_id
-                     WHERE {column} = ?1 AND s.session = ?2 AND s.visible = 1 AND s.history = 1
+                     WHERE {column} = ?1 AND s.session = ?2 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.visible = 1 AND s.history = 1
                        AND g.deleted = 0 AND g.partial = 0
                        AND instr(lower(json_extract(g.body, '$.content')), lower(?3)) > 0
                        AND (?4 IS NULL OR json_extract(g.body, '$.author.id') = ?4)
@@ -115,41 +182,121 @@ impl<B: Backend> Store<B> {
         mentions: bool,
     ) -> Result<bool> {
         self.tx(|db| {
-            let current = db.query(
-                "SELECT session, acl_generation, visible FROM scope WHERE channel_id = ?1",
-                &[key(channel_id)],
-            )?;
-            let matches = current.first().is_some_and(|r| {
-                r[0].int() == fence.session && r[1].int() == fence.acl_generation && r[2].bool()
-            });
-            if !matches {
+            if !self.owns_writer(db)? {
                 return Ok(false);
             }
-            let revision = bump(db)?;
-            for body in pages {
-                let message_id = id_of(&body["id"]);
-                upsert_fetched(db, channel_id, message_id, body, fence.start_revision, revision)?;
-                if mentions {
-                    db.query(
-                        "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
-                        &[key(channel_id), key(message_id), Arg::Int(revision)],
-                    )?;
-                }
-            }
-            if let Some(interval) = interval {
-                let mut all = coverage_of(db, channel_id)?;
-                coverage::merge(&mut all, interval);
-                db.query("DELETE FROM coverage WHERE channel_id = ?1", &[key(channel_id)])?;
-                for i in all {
-                    db.query(
-                        "INSERT INTO coverage (channel_id, lo, hi, terminal) VALUES (?1, ?2, ?3, ?4)",
-                        &[key(channel_id), key(i.lo), key(i.hi), i.terminal.into()],
-                    )?;
-                }
-            }
-            Ok(true)
+            merge_page(db, channel_id, fence, pages, interval, mentions)
         })
     }
+}
+
+pub(super) fn merge_page(
+    db: &mut dyn Db,
+    channel_id: u64,
+    fence: Fence,
+    pages: &[Value],
+    interval: Option<Interval>,
+    mentions: bool,
+) -> Result<bool> {
+    let current = db.query(
+                "SELECT session, acl_generation, visible AND history FROM scope WHERE channel_id = ?1 AND session=(SELECT value FROM meta WHERE key='session')",
+                &[key(channel_id)],
+            )?;
+    let matches = current.first().is_some_and(|r| {
+        r[0].int() == fence.session && r[1].int() == fence.acl_generation && r[2].bool()
+    });
+    if !matches {
+        return Ok(false);
+    }
+    let revision = bump(db)?;
+    for body in pages {
+        let message_id = id_of(&body["id"]);
+        upsert_fetched(
+            db,
+            channel_id,
+            message_id,
+            body,
+            fence.start_revision,
+            revision,
+        )?;
+        if mentions {
+            index_mention(db, channel_id, message_id, Some(body), None, revision)?;
+        }
+    }
+    if let Some(interval) = interval {
+        let mut all = coverage_of(db, channel_id)?;
+        coverage::merge(&mut all, interval);
+        db.query(
+            "DELETE FROM coverage WHERE channel_id = ?1",
+            &[key(channel_id)],
+        )?;
+        for i in all {
+            db.query(
+                "INSERT INTO coverage (channel_id, lo, hi, terminal) VALUES (?1, ?2, ?3, ?4)",
+                &[key(channel_id), key(i.lo), key(i.hi), i.terminal.into()],
+            )?;
+        }
+    }
+    Ok(true)
+}
+
+/// Re-evaluate the canonical stored body. A concurrent edit or tombstone can
+/// supersede the raw hit returned by the recent-mentions endpoint.
+pub(super) fn index_mention(
+    db: &mut dyn Db,
+    channel: u64,
+    id: u64,
+    endorsed: Option<&Value>,
+    now: Option<u64>,
+    revision: i64,
+) -> Result<()> {
+    const INSERT: &str = "INSERT INTO mention(channel_id,message_id,revision)
+        SELECT s.channel_id,?2,?3 FROM scope s LEFT JOIN read_state r USING(channel_id)
+        LEFT JOIN mention_roles mr ON mr.guild_id=s.guild_id
+        WHERE s.channel_id=?1 AND s.inbox_visible AND (r.last_acked_id IS NULL OR r.last_acked_id<?2)
+          AND NOT EXISTS(SELECT 1 FROM dismissed_mention WHERE message_id=?2)
+          AND NOT EXISTS(SELECT 1 FROM excluded_author WHERE user_id=?4)
+          AND NOT EXISTS(SELECT 1 FROM owner WHERE account_id=?4)
+          AND (s.guild_id IS NOT NULL OR coalesce(?5->>'type',0) != 2)
+          AND (EXISTS(SELECT 1 FROM json_each(?5,'$.mentions') u JOIN owner o ON u.value->>'id'=ltrim(o.account_id,'0'))
+            OR (?6 AND coalesce(?5->>'mention_everyone',0)=0 AND coalesce(json_array_length(?5,'$.mention_roles'),0)=0)
+            OR (s.guild_id IS NULL AND ?7 IS NOT NULL AND (NOT s.muted OR s.mute_until<=?7))
+            OR (s.guild_id IS NOT NULL AND ?5->>'mention_everyone' AND NOT coalesce(s.metadata->>'suppress_everyone',0))
+            OR (s.guild_id IS NOT NULL AND NOT coalesce(s.metadata->>'suppress_roles',0) AND EXISTS
+                (SELECT 1 FROM json_each(?5,'$.mention_roles') roles JOIN json_each(mr.roles) own ON own.value=roles.value)))";
+    let ids = [key(channel), key(id)];
+    db.query(
+        "DELETE FROM mention WHERE channel_id=?1 AND message_id=?2",
+        &ids,
+    )?;
+    let rows=db.query("SELECT body FROM message WHERE channel_id=?1 AND message_id=?2 AND NOT deleted AND NOT partial", &ids)?;
+    let Some(text) = rows.first().and_then(|r| r[0].text()) else {
+        return Ok(());
+    };
+    let body: Value = serde_json::from_str(text)?;
+    let endorsed = endorsed.is_some_and(|hit| {
+        [
+            "edited_timestamp",
+            "mentions",
+            "mention_roles",
+            "mention_everyone",
+        ]
+        .iter()
+        .all(|k| hit.get(*k) == body.get(*k))
+    });
+    db.query(
+        INSERT,
+        &[
+            key(channel),
+            key(id),
+            revision.into(),
+            key(id_of(&body["author"]["id"])),
+            text.into(),
+            endorsed.into(),
+            now.map(key).into(),
+        ],
+    )?;
+    Ok(())
 }
 
 pub(super) fn bodies(rows: &[Row]) -> Vec<Value> {
@@ -190,13 +337,18 @@ pub(super) fn upsert_fetched(
     )?;
     let merged = match existing.first() {
         Some(r) if r[1].bool() => return Ok(()),
-        Some(r) if r[2].bool() || r[3].int() > start_revision => {
-            let mut newer: Value = r[0]
-                .text()
-                .and_then(|t| serde_json::from_str(t).ok())
-                .unwrap_or_default();
-            fill_missing(&mut newer, body);
-            newer
+        Some(r) => {
+            let mut previous: Value = serde_json::from_str(r[0].text().unwrap_or("{}"))?;
+            let old_edit = edit_time(&previous);
+            let new_edit = edit_time(body);
+            if old_edit > new_edit
+                || (new_edit == old_edit && (r[2].bool() || r[3].int() > start_revision))
+            {
+                fill_missing(&mut previous, body);
+                previous
+            } else {
+                body.clone()
+            }
         }
         _ => body.clone(),
     };
@@ -228,6 +380,11 @@ pub(super) fn patch_message(
         "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
         &[key(channel_id), key(message_id)],
     )?;
+    // Discord reports false for tts on every update. Only a full message establishes it.
+    let mut patch = fields.clone();
+    if let Some(fields) = patch.as_object_mut() {
+        fields.remove("tts");
+    }
     let (body, partial) = match existing.first() {
         Some(r) if r[1].bool() => return Ok(()),
         Some(r) => {
@@ -235,12 +392,15 @@ pub(super) fn patch_message(
                 .text()
                 .and_then(|t| serde_json::from_str(t).ok())
                 .unwrap_or_default();
-            if let (Some(body), Some(fields)) = (body.as_object_mut(), fields.as_object()) {
+            if fields.get("edited_timestamp").is_some() && edit_time(fields) < edit_time(&body) {
+                return Ok(());
+            }
+            if let (Some(body), Some(fields)) = (body.as_object_mut(), patch.as_object()) {
                 body.extend(fields.clone());
             }
             (body, false)
         }
-        None => (fields.clone(), true),
+        None => (patch, true),
     };
     db.query(
         "INSERT INTO message (channel_id, message_id, body, partial, deleted, revision)
@@ -260,15 +420,15 @@ pub(super) fn patch_message(
 
 /// Applies a reaction change to a cached, undeleted message; reactions on
 /// messages the store never saw are dropped.
-pub(super) fn react(
+pub(super) fn change_cached(
     db: &mut dyn Db,
     channel_id: u64,
     message_id: u64,
-    change: &Reaction,
+    change: impl FnOnce(&mut Value),
     revision: i64,
 ) -> Result<()> {
     let rows = db.query(
-        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0",
+        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0 AND partial=0",
         &[key(channel_id), key(message_id)],
     )?;
     let Some(mut body) = rows
@@ -278,7 +438,7 @@ pub(super) fn react(
     else {
         return Ok(());
     };
-    change.apply_to(&mut body);
+    change(&mut body);
     db.query(
         "UPDATE message SET body = ?3, revision = ?4 WHERE channel_id = ?1 AND message_id = ?2",
         &[
@@ -289,6 +449,12 @@ pub(super) fn react(
         ],
     )?;
     Ok(())
+}
+
+fn edit_time(body: &Value) -> Option<i64> {
+    body["edited_timestamp"]
+        .as_str()
+        .and_then(crate::inbox::timestamp::micros)
 }
 
 fn fill_missing(target: &mut Value, source: &Value) {

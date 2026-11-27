@@ -1,104 +1,412 @@
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::json::ValueExt;
-
-use super::{attachment, embed, reaction, sticker, truncate, user::User};
+use super::{
+    render,
+    wire::{MessageData, PinData, PinPageData, SearchData},
+};
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Message {
-    pub id: String, // M1-M75, M165-M313: the 15-field message projection.
+    pub id: String,
     pub channel_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub guild_id: Option<String>, // M3: omitted when absent.
+    pub guild_id: Option<String>,
     pub author: String,
     pub author_id: String,
     pub timestamp: String,
-    /// Mentions are shown as @name and #channel.
-    pub content: String, // M11, M291: mentions are rewritten into content.
+    /// Readable content. Mentions with available names are resolved. Original
+    /// text, including mention IDs and Markdown, is in `details.content`.
+    pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     /// "author: text" of the message this one replies to.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub reply_preview: Option<String>, // M28-M32, M310-M311: preview format and 200-char cut.
+    pub reply_preview: Option<String>,
     /// The content was forwarded from another message.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub forwarded: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// Pin time when supplied by the pin endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub attachments: Vec<String>, // M178-M201: attachment URLs only.
+    pub attachments: Vec<String>,
     /// Titles/descriptions of embeds (link previews, bot cards).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub embeds: Vec<String>, // M202-M221: title and description only.
+    pub embeds: Vec<String>,
     /// "emoji count" for each reaction.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub reactions: Vec<String>, // M252-M265: emoji name and count only.
+    pub reactions: Vec<String>,
+    /// Human-readable context for Discord system messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_notice: Option<String>,
+    /// Original Discord fields with structured values and unrecognized additions preserved.
+    details: MessageData,
 }
 
 impl From<&Value> for Message {
-    fn from(v: &Value) -> Self {
-        let author = User::from(&v["author"]); // M165; M1-M75, M165-M313: every field listed in 01-message-metadata.md but absent here is dropped.
-        // A forward carries its content in a snapshot of the original message. // M26, M33-M43: forward snapshot handling.
-        let snapshot = &v["message_snapshots"][0]["message"];
-        let forwarded = snapshot.is_object();
-        let body = if forwarded { snapshot } else { v };
-        let referenced = &v["referenced_message"];
-        Self {
-            id: v["id"].string(),
-            channel_id: v["channel_id"].string(),
-            guild_id: v["guild_id"].opt_string(), // M3
-            author: match &author.display_name {
-                Some(name) => format!("{name} (@{})", author.username), // M165: display name and username flattened into one string.
-                None => author.username.clone(),
-            },
-            author_id: author.id,
-            timestamp: v["timestamp"].string(),
-            content: readable_content(body), // M11, M279-M308: token rewriting.
-            edited: v["edited_timestamp"].opt_string(), // M73
-            reply_to: v["message_reference"]["message_id"] // M23-M26: only message_id, and never for a forward.
-                .opt_string()
-                .filter(|_| !forwarded),
-            reply_preview: referenced.is_object().then(|| {
-                let text = truncate(&readable_content(referenced), 200); // M27-M32: null referenced_message is indistinguishable from absent.
-                format!("{}: {text}", referenced["author"]["username"].string())
-            }),
-            forwarded,
-            pinned: v["pinned"] == true, // M44, M276: pinned boolean; pinned_at is dropped.
-            attachments: attachment::urls(&body["attachments"]), // M178-M201
-            embeds: body["embeds"].items().filter_map(embed::summary).collect(), // M202-M221
-            reactions: reaction::summaries(&v["reactions"]), // M252-M265
-        }
+    fn from(value: &Value) -> Self {
+        Self::from_data(MessageData::deserialize(value).unwrap_or_default())
     }
 }
 
-/// Message text with user mentions as `@username` and stickers named.
-pub(super) fn readable_content(message: &Value) -> String {
-    let mut text = message["content"].string(); // M11-M13, M279-M308: only user mentions and sticker names are rewritten.
-    for user in message["mentions"].items() {
-        let (id, name) = (user["id"].string(), user["username"].string());
-        text = text
-            .replace(&format!("<@{id}>"), &format!("@{name}"))
-            .replace(&format!("<@!{id}>"), &format!("@{name}"));
+impl Message {
+    /// The readable text and the reply preview, for naming mentions in place.
+    pub fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.content).chain(self.reply_preview.as_mut())
     }
-    sticker::append_names(&mut text, &message["sticker_items"]);
-    text
+
+    /// `author: text`, cut to `limit` characters with `...` when longer.
+    /// `None` keeps the whole text.
+    #[must_use]
+    pub fn author_line(&self, limit: Option<usize>) -> String {
+        let Some(limit) = limit else {
+            return format!("{}: {}", self.author, self.content);
+        };
+        let mut chars = self.content.chars();
+        let text: String = chars.by_ref().take(limit).collect();
+        let suffix = if chars.next().is_some() { "..." } else { "" };
+        format!("{}: {text}{suffix}", self.author)
+    }
+
+    pub(super) fn from_data(details: MessageData) -> Self {
+        let forwarded = render::is_forward(&details);
+        let body = forwarded
+            .then(|| render::forward_snapshot(&details))
+            .flatten()
+            .unwrap_or(&details);
+        let reply = render::is_reply(&details, forwarded);
+        let reply_to = if reply {
+            details
+                .message_reference
+                .value()
+                .and_then(|reference| reference.message_id.value())
+                .cloned()
+        } else {
+            None
+        };
+        let reply_preview = if reply {
+            details
+                .referenced_message
+                .value()
+                .map(|referenced| render::preview(referenced, 200))
+        } else {
+            None
+        };
+        Self {
+            id: details.id.value().cloned().unwrap_or_default(),
+            channel_id: details.channel_id.value().cloned().unwrap_or_default(),
+            guild_id: details.guild_id.value().cloned(),
+            author: render::author(&details),
+            author_id: details
+                .author
+                .value()
+                .and_then(|user| user.id.value())
+                .cloned()
+                .unwrap_or_default(),
+            timestamp: details.timestamp.value().cloned().unwrap_or_default(),
+            content: render::display_text(body),
+            edited: details.edited_timestamp.value().cloned(),
+            reply_to,
+            reply_preview,
+            forwarded,
+            pinned: details.pinned.value() == Some(&true),
+            pinned_at: details.pinned_at.value().cloned(),
+            attachments: body
+                .attachments
+                .value()
+                .into_iter()
+                .flatten()
+                .map(|attachment| attachment.cdn_url().unwrap_or_default().to_owned())
+                .collect(),
+            embeds: body
+                .embeds
+                .value()
+                .into_iter()
+                .flatten()
+                .filter_map(|embed| render::embed_summary(embed, body))
+                .collect(),
+            reactions: details
+                .reactions
+                .value()
+                .into_iter()
+                .flatten()
+                .map(|reaction| {
+                    let count = reaction.count.value().copied().unwrap_or_default();
+                    let name = reaction.emoji.value().and_then(|emoji| {
+                        emoji
+                            .name
+                            .value()
+                            .cloned()
+                            .or_else(|| emoji.id.value().map(|id| format!("emoji {id}")))
+                    });
+                    let name = name.as_deref().unwrap_or("Unknown emoji");
+                    format!("{name} {count}")
+                })
+                .collect(),
+            system_notice: render::system_notice(&details),
+            details,
+        }
+    }
+
+    /// Project a pin item while retaining its pin time. Omitted reaction data
+    /// remains absent in `details.reactions`.
+    #[must_use]
+    pub fn from_pin(value: &Value) -> Option<Self> {
+        Self::project_pin(&PinData::deserialize(value).ok()?)
+    }
+
+    fn project_pin(pin: &PinData) -> Option<Self> {
+        let mut message = Self::from_data(*pin.message.value()?.clone());
+        message.pinned_at = pin.pinned_at.value().cloned().or(message.pinned_at);
+        Some(message)
+    }
+
+    /// Decode a page of pin items, retaining the original wrapper and cursor.
+    #[must_use]
+    pub fn pin_page(value: &Value) -> PinPage {
+        let details = PinPageData::deserialize(value).unwrap_or_default();
+        let messages = details
+            .items
+            .value()
+            .into_iter()
+            .flatten()
+            .filter_map(Self::project_pin)
+            .collect();
+        PinPage { messages, details }
+    }
+
+    /// Discord message fields before display formatting.
+    #[must_use]
+    pub const fn details(&self) -> &MessageData {
+        &self.details
+    }
+
+    /// Display fields that can use names from the live Discord cache.
+    pub fn mention_texts(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.content)
+            .chain(self.reply_preview.as_mut())
+            .chain(self.embeds.iter_mut())
+            .chain(self.system_notice.as_mut())
+    }
+
+    pub(super) fn excerpt(&self, max_chars: usize) -> String {
+        render::truncate(&render::preview_text(&self.details), max_chars)
+    }
+
+    /// Short display text for inbox and thread summaries, including non-text messages.
+    #[must_use]
+    pub fn preview(&self, max_chars: usize) -> String {
+        render::preview(&self.details, max_chars)
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct SearchResult {
-    pub total_results: u64, // M269-M275, T54: total_results plus messages.
+    pub total_results: u64,
     pub messages: Vec<Message>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PinPage {
+    pub messages: Vec<Message>,
+    pub details: PinPageData,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SearchPage {
+    #[serde(flatten)]
+    pub result: SearchResult,
+    pub details: SearchData,
+}
+
+impl SearchResult {
+    /// Project marked hits and preserve the upstream wrapper and all context
+    /// groups. A group without a marked hit can still be read from `details`.
+    #[must_use]
+    pub fn from_discord(value: &Value) -> SearchPage {
+        let details = SearchData::deserialize(value).unwrap_or_default();
+        let total_results = details.total_results.value().copied().unwrap_or_default();
+        let messages = details
+            .messages
+            .value()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| {
+                group
+                    .split_hit()
+                    .map(|(hit, _, _)| Message::from_data(hit.clone()))
+            })
+            .collect();
+        SearchPage {
+            result: Self {
+                total_results,
+                messages,
+            },
+            details,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
+    use super::super::wire::{Field, MessageType};
     use super::*;
+
+    const FIXTURE: &str =
+        include_str!("../../tests/fixtures/discord/rest/d3a-message-metadata.json");
+
+    fn assert_details_round_trip(fixture: &str) -> Vec<Message> {
+        let body: Value = serde_json::from_str(fixture).unwrap();
+        let bodies = body
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(&body), Vec::as_slice);
+        bodies
+            .iter()
+            .map(|body| {
+                let output = Message::from(body);
+                let serialized = serde_json::to_value(&output).unwrap();
+                assert_eq!(&serialized["details"], body);
+                output
+            })
+            .collect()
+    }
+
+    #[test]
+    fn metadata_references_and_unknowns_round_trip() {
+        let messages = assert_details_round_trip(FIXTURE);
+        let reply = &messages[0];
+        assert!(matches!(reply.details.referenced_message, Field::Null));
+        assert_eq!(reply.details.kind.value(), Some(&MessageType::Reply));
+        assert_eq!(reply.reply_to.as_deref(), Some("7"));
+        let pin_notice = Message::from(&json!({
+            "type": 6, "author": {"username": "reader"},
+            "message_reference": {"message_id": "7"},
+        }));
+        assert_eq!(
+            pin_notice.system_notice.as_deref(),
+            Some("reader pinned a message")
+        );
+        assert!(pin_notice.reply_to.is_none());
+
+        let forward = &messages[1];
+        assert!(matches!(forward.details.referenced_message, Field::Missing));
+        assert_eq!(
+            forward.details.kind.value(),
+            Some(&MessageType::Unknown(9876))
+        );
+        assert!(forward.forwarded && forward.reply_to.is_none());
+
+        for fixture in [
+            include_str!("../../tests/fixtures/discord/rest/message-references.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-forward-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types-local-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-flags.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-unknown-type-flag.json"),
+        ] {
+            assert_details_round_trip(fixture);
+        }
+    }
+
+    #[test]
+    fn media_components_polls_reactions_and_stickers_round_trip() {
+        for fixture in [
+            include_str!("../../tests/fixtures/discord/rest/message-attachments.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-embeds.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-components-v1.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-components-v2.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-polls.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-poll-layout-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-reactions.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-stickers.json"),
+        ] {
+            assert_details_round_trip(fixture);
+        }
+
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-attachments.json"
+        ));
+        let attachment = &messages[0].details.attachments.value().unwrap()[0];
+        assert!(attachment.is_spoiler());
+        assert_eq!(attachment.expires_at(), Some(0x70db_d880));
+    }
+
+    #[test]
+    fn search_and_pin_wrappers_retain_context_and_unknown_reactions() {
+        let search: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/discord/rest/search-legacy-context.json"
+        ))
+        .unwrap();
+        let page = SearchResult::from_discord(&search);
+        assert_eq!(page.result.messages.len(), 2);
+        assert_eq!(serde_json::to_value(&page.details).unwrap(), search);
+        assert_eq!(page.result.messages[0].id, search["messages"][0][1]["id"]);
+
+        let pins: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/discord/rest/pins-page.json"
+        ))
+        .unwrap();
+        let page = Message::pin_page(&pins);
+        assert_eq!(serde_json::to_value(&page.details).unwrap(), pins);
+        assert_eq!(
+            page.messages[0].pinned_at.as_deref(),
+            pins["items"][0]["pinned_at"].as_str()
+        );
+        assert!(matches!(page.messages[0].details.reactions, Field::Missing));
+    }
+
+    #[test]
+    fn structured_schema_handles_recursive_message_data() {
+        let schema = serde_json::to_value(schemars::schema_for!(Message)).unwrap();
+        assert!(schema["properties"]["details"].is_object());
+        assert!(schema["$defs"]["MessageData"]["properties"]["referenced_message"].is_object());
+    }
+
+    #[test]
+    fn fixture_tokens_and_non_text_previews() {
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-formatting.json"
+        ));
+        let content = &messages[0].content;
+        for visible in [
+            "@Reader",
+            "/fixture sub",
+            ":fixture_spark:",
+            "Browse channels",
+            "[spoiler]",
+            "reader@fixture.invalid",
+            "2030-01-01",
+        ] {
+            assert!(content.contains(visible), "{content}");
+        }
+        assert!(!content.contains("||hidden||"));
+
+        let messages = assert_details_round_trip(include_str!(
+            "../../tests/fixtures/discord/rest/message-components-v2.json"
+        ));
+        assert!(messages[0].preview(120).contains("Fixture panel"));
+        let attachment = Message::from(&json!({
+            "attachments": [{"filename": "picture.png"}],
+        }));
+        assert_eq!(attachment.preview(120), "[Attachment: picture.png]");
+        let reply = Message::from(&json!({
+            "type": 19,
+            "referenced_message": {"author": {"username": "reader", "global_name": "Reader"},
+                "message_reference": {"type": 1}, "message_snapshots": [{"message": {"content": "Forwarded text"}}]},
+        }));
+        assert_eq!(
+            reply.reply_preview.as_deref(),
+            Some("Reader (@reader): Forwarded text")
+        );
+    }
 
     #[test]
     fn messages_resolve_mentions_replies_and_forwards() {

@@ -21,6 +21,10 @@ impl<B: Backend> Store<B> {
                 "DELETE FROM cursor WHERE expires_at < ?1",
                 &[Arg::Int(expires_at - CURSOR_HORIZON_MS)],
             )?;
+            // Replaying any live continuation extends its shared snapshot.
+            if let Some(handle) = state["stored"]["id"].as_str() {
+                db.query("UPDATE inbox_manifest SET expires_at=?2 WHERE id=?1 AND expires_at<?2", &[handle.into(),expires_at.into()])?;
+            }
             db.query(
                 "INSERT INTO cursor (id, binding, channel_id, state, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                 &[

@@ -1,11 +1,12 @@
 // Compiled into the local emulation artifact only.
+use discord_client::gateway_protocol::close_action;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use worker::{
     DurableObject, Env, Request, Response, Result, State, WebsocketEvent, durable_object,
 };
 
-use crate::discord::{DiscordNetwork, gateway_close};
+use crate::discord::DiscordNetwork;
 
 #[durable_object(fetch)]
 pub struct NetworkProbe {
@@ -41,7 +42,7 @@ async fn gateway(env: &Env, resume_url: Option<&str>) -> std::result::Result<Val
             WebsocketEvent::Close(event) => {
                 let code = event.code();
                 return Ok(json!({
-                    "code": code, "action": format!("{:?}", gateway_close(code)), "resumed": resumed
+                    "code": code, "action": format!("{:?}", close_action(code)), "resumed": resumed
                 }));
             }
             WebsocketEvent::Message(message) => {

@@ -135,7 +135,7 @@ async fn main() -> Result<()> {
         ["status"] => match client()?.whoami().await {
             Ok(user) => println!("Logged in as {} (id {}).", user.username, user.id),
             Err(e) if is_auth_error(&e) => {
-                println!("Not logged in: {e}. Use discord-mcp login or replace DISCORD_TOKEN.")
+                println!("Not logged in: {e}. Use discord-mcp login or replace DISCORD_TOKEN.");
             }
             Err(e) => return Err(e).context("could not verify Discord login status"),
         },
