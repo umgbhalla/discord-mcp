@@ -154,6 +154,14 @@ fn cold_warm_stale_and_resumed_inbox_with_zero_requests() {
 
     let mut state = State::default();
     host.dispatch(Some(1), &state.apply("READY", &ready(), NOW));
+    let view = host.view();
+    assert!(
+        view.live_store()
+            .unwrap()
+            .next_job_due(view.session)
+            .unwrap()
+            .is_some()
+    );
     let warm = inbox(&host, &query).unwrap();
     assert_eq!(warm.freshness, Freshness::Current);
     // Newest activity first; the fully read channel is left out.
@@ -358,10 +366,462 @@ fn preload_records_mentions_and_recent_pages() {
     block_on(preload(&host)).unwrap();
     assert!(host.requests.borrow()[1].starts_with("GET /channels/200/messages"));
     let page = inbox(&host, &InboxQuery::default()).unwrap();
-    assert_eq!(page.coverage.state, CoverageState::Complete);
+    assert_eq!(page.coverage.state, CoverageState::Partial);
     assert!(
         page.items
             .iter()
             .any(|i| i.kind == InboxKind::Mention && i.message_id.as_deref() == Some("450"))
     );
+}
+
+#[test]
+fn pin_only_unread_clears_after_versioned_pin_ack() {
+    let (host, mut state) = connected();
+    let pin = "2026-11-26T01:20:30.005+00:00";
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "CHANNEL_PINS_UPDATE",
+            &json!({"channel_id":"101","last_pin_timestamp":pin}),
+            NOW,
+        ),
+    );
+    let page = inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(
+        page.items
+            .iter()
+            .any(|i| i.channel_id == "101" && i.pins_unread && i.unread == Some(true))
+    );
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "CHANNEL_PINS_ACK",
+            &json!({"channel_id":"101","timestamp":pin,"version":3}),
+            NOW,
+        ),
+    );
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.channel_id != "101")
+    );
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn pages_non_channel_badges_and_applies_feature_ack() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    let mut data = ready();
+    data["read_state"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"1","read_state_type":2,"last_acked_id":"30","badge_count":0}),
+            json!({"id":"10","read_state_type":1,"last_acked_id":"40","badge_count":2}),
+        ]);
+    data["guilds"][0]["guild_scheduled_events"] = json!([{"id":"42"}]);
+    host.dispatch(Some(1), &state.apply("READY", &data, NOW));
+    host.dispatch(
+        Some(2),
+        &state.apply("RELATIONSHIP_ADD", &json!({"id":"2","type":3}), NOW),
+    );
+    let query = InboxQuery {
+        include_feature_states: true,
+        ..InboxQuery::default()
+    };
+    let page = inbox(&host, &query).unwrap();
+    assert_eq!(page.feature_read_states[0].badge_count, Some(1));
+    assert_eq!(page.feature_read_states[1].unread, Some(true));
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "GUILD_FEATURE_ACK",
+            &json!({"resource_id":"10","entity_id":"42","version":9,"ack_type":1}),
+            NOW,
+        ),
+    );
+    let page = inbox(&host, &query).unwrap();
+    assert_eq!(page.feature_read_states[1].unread, Some(false));
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .feature_read_states
+            .is_empty()
+    );
+}
+
+#[test]
+fn requests_are_opt_in_and_keep_discord_classification() {
+    let mut state = State::default();
+    let host = Fixture::new();
+    let mut data = ready();
+    data["private_channels"][0]["is_message_request"] = json!(true);
+    data["private_channels"][0]["is_spam"] = json!(true);
+    data["private_channels"][0]["safety_warnings"] = json!([{"id":"88","type":2}]);
+    host.dispatch(Some(1), &state.apply("READY", &data, NOW));
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.channel_id != "200")
+    );
+    let page = inbox(
+        &host,
+        &InboxQuery {
+            include_requests: true,
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    let request = page.items.iter().find(|i| i.channel_id == "200").unwrap();
+    assert_eq!(request.kind, InboxKind::SpamRequest);
+    assert_eq!(request.channel_metadata["safety_warnings"][0]["id"], "88");
+}
+
+#[test]
+fn edits_and_bulk_deletes_keep_the_badge_and_inbox_mentions_in_sync() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |event: &str, fields: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(event, &fields, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    let count = || store.read_state(100).unwrap().unwrap().mention_count;
+    let mentions = || store.mentions(view.session, 5).unwrap();
+    let message = json!({"id":"600","channel_id":"100","author":{"id":"2"},"tts":true});
+    dispatch("MESSAGE_CREATE", message);
+    let edit = json!({"id":"600","channel_id":"100","mentions":[{"id":"1"}],
+        "tts":false,"edited_timestamp":"2025-01-01T11:00:00Z"});
+    dispatch("MESSAGE_UPDATE", edit.clone());
+    dispatch("MESSAGE_UPDATE", edit);
+    assert_eq!(count(), Some(2));
+    assert_eq!(mentions(), [(100, 600)]);
+    assert_eq!(store.message(100, 600).unwrap().unwrap()["tts"], true);
+    dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"600","channel_id":"100","mentions":[],
+        "edited_timestamp":"2025-01-01T10:00:00Z"}),
+    );
+    assert_eq!(count(), Some(2));
+    dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"600","channel_id":"100","mentions":[],
+        "edited_timestamp":"2025-01-01T12:00:00Z"}),
+    );
+    assert_eq!(count(), Some(1));
+    assert!(mentions().is_empty());
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"601","channel_id":"100","author":{"id":"2"},"mentions":[{"id":"1"}]}),
+    );
+    for _ in 0..2 {
+        dispatch(
+            "MESSAGE_DELETE_BULK",
+            json!({"ids":["600","601"],"channel_id":"100","guild_id":"10"}),
+        );
+    }
+    assert_eq!(count(), Some(1));
+    assert!(mentions().is_empty());
+    assert_eq!(store.scope(100).unwrap().unwrap().last_message_id, 500);
+    dispatch("MESSAGE_DELETE", json!({"id":"450","channel_id":"100"}));
+    assert_eq!(count(), None);
+}
+
+#[test]
+fn missing_deletes_fence_guild_until_reconciled_and_recheck_surviving_roles() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |t: &str, data: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(t, &data, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"800","channel_id":"100","content":"guild content"}),
+    );
+    assert!(store.message(100, 800).unwrap().is_some());
+    dispatch(
+        "GUILD_CREATE",
+        json!({"id":"10","unable_to_sync_deletes":true}),
+    );
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch(
+        "DELETED_ENTITY_IDS",
+        json!({"guild_id":"10","channels":["101"]}),
+    );
+    assert!(!store.scope(100).unwrap().unwrap().grants.view);
+    assert!(store.scope(101).unwrap().unwrap().grants.view);
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch(
+        "GUILD_CREATE",
+        json!({"id":"10","partial_updates":{"deleted_role_ids":["10"]}}),
+    );
+    assert_eq!(store.scope(101).unwrap().unwrap().session, 0);
+}
+
+#[test]
+fn losing_age_eligibility_purges_cached_history() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |t: &str, data: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(t, &data, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":true}));
+    dispatch("CHANNEL_UPDATE", json!({"id":"100","nsfw":true}));
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"800","channel_id":"100","content":"guild content"}),
+    );
+    assert!(store.message(100, 800).unwrap().is_some());
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":false}));
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":true}));
+    assert!(store.message(100, 800).unwrap().is_none());
+}
+
+#[test]
+fn first_inbox_page_reports_only_current_outage_metadata_even_without_rows() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    host.dispatch(Some(1), &state.apply("READY", &json!({"user":{"id":"1"},"guilds":[{"id":"10","unavailable":true,"name":"not authorized"}]}), NOW));
+    let page = || inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(page().items.is_empty());
+    assert_eq!(page().coverage.unavailable_guilds[0].name, None);
+    host.dispatch(Some(2), &state.apply("GUILD_DELETE", &json!({"id":"10","unavailable":true,"geo_restricted":true,"name":"Restricted","icon":"hash"}), NOW));
+    assert!(page().coverage.unavailable_guilds[0].geo_restricted);
+    assert_eq!(
+        page().coverage.unavailable_guilds[0].name.as_deref(),
+        Some("Restricted")
+    );
+    host.dispatch(
+        Some(3),
+        &state.apply("GUILD_DELETE", &json!({"id":"10"}), NOW),
+    );
+    assert!(page().coverage.unavailable_guilds.is_empty());
+}
+
+#[test]
+fn a_large_inbox_pages_past_500_with_frozen_order_and_current_access() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    let channels: Vec<_> = (1..=520)
+        .map(|id| json!({"type":1,"id":id.to_string(),"last_message_id":(1000+id).to_string()}))
+        .collect();
+    host.dispatch(
+        Some(1),
+        &state.apply(
+            "READY",
+            &json!({"user":{"id":"1"},"private_channels":channels}),
+            NOW,
+        ),
+    );
+    let mut query = InboxQuery {
+        limit: Some(100),
+        ..InboxQuery::default()
+    };
+    let mut found = Vec::new();
+    loop {
+        let page = inbox(&host, &query).unwrap();
+        found.extend(
+            page.items
+                .iter()
+                .map(|r| r.channel_id.parse::<u64>().unwrap()),
+        );
+        if query.cursor.is_none() {
+            host.dispatch(
+                Some(2),
+                &state.apply("CHANNEL_DELETE", &json!({"id":"2"}), NOW),
+            );
+            host.dispatch(
+                Some(3),
+                &state.apply(
+                    "CHANNEL_CREATE",
+                    &json!({"id":"999","type":1,"last_message_id":"5000"}),
+                    NOW,
+                ),
+            );
+        }
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        found,
+        (1..=520).rev().filter(|id| *id != 2).collect::<Vec<_>>()
+    );
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn a_history_denial_purges_cached_pages_and_survives_passive_activity() {
+    let (host, mut state) = connected();
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "MESSAGE_CREATE",
+            &json!({"id":"600","channel_id":"100","content":"withheld"}),
+            NOW,
+        ),
+    );
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    assert!(store.message(100, 600).unwrap().is_some());
+    host.respond(403, json!({}));
+    let page = block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "100".into(),
+            limit: Some(5),
+            cursor: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(page.freshness, Freshness::Inaccessible);
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "PASSIVE_UPDATE_V2",
+            &json!({"guild_id":"10","updated_channels":[{"id":"100","last_message_id":"701"}]}),
+            NOW,
+        ),
+    );
+    assert!(store.message(100, 600).unwrap().is_none());
+    assert!(!store.scope(100).unwrap().unwrap().grants.view);
+    let mut unread = state.unread(true, NOW);
+    store.verified_unread(view.session, &mut unread).unwrap();
+    assert!(unread.iter().all(|r| r.channel_id != "100"));
+    assert!(unread.iter().any(|r| r.channel_id == "200"));
+}
+
+#[test]
+fn edits_of_backfilled_messages_reindex_the_stored_body_without_guessing_the_count() {
+    let (host, mut state) = connected();
+    host.respond(200, page_of(450..=450));
+    block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "100".into(),
+            limit: Some(1),
+            cursor: None,
+        },
+    ))
+    .unwrap();
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    for (seq, mentions, expected) in [(2, json!([{"id":"1"}]), true), (3, json!([]), false)] {
+        host.dispatch(
+            Some(seq),
+            &state.apply(
+                "MESSAGE_UPDATE",
+                &json!({"id":"450","channel_id":"100","mentions":mentions}),
+                NOW,
+            ),
+        );
+        assert_eq!(
+            store
+                .mentions(view.session, 5)
+                .unwrap()
+                .contains(&(100, 450)),
+            expected
+        );
+        assert_eq!(store.read_state(100).unwrap().unwrap().mention_count, None);
+    }
+}
+
+#[test]
+fn full_preload_pages_continue_from_the_committed_boundary_and_stop_on_429() {
+    let (host, _) = connected();
+    host.respond(200, page_of(476..=500));
+    host.respond(200, json!([]));
+    host.respond(200, page_of(476..=500));
+    host.respond(200, json!([]));
+    host.respond(429, json!({"retry_after":12.5}));
+    assert!(
+        block_on(preload(&host))
+            .unwrap_err()
+            .to_string()
+            .contains("12500")
+    );
+    let calls = host.requests.borrow();
+    assert!(calls[3].starts_with("GET /users/@me/mentions?"));
+    assert!(calls[3].contains("before=476"));
+    assert!(calls[4].contains("/channels/100/messages?") && calls[4].contains("before=476"));
+    block_on(preload(&host)).unwrap();
+    assert_eq!(calls.len(), 5);
+}
+
+#[test]
+fn vote_and_debounced_reaction_dispatches_update_cached_results_once() {
+    let (host, mut state) = connected();
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    let mut seq = 1;
+    let mut event = |t: &str, d: Value| {
+        seq += 1;
+        let ops = state.apply(t, &d, NOW);
+        host.dispatch(Some(seq), &ops);
+        host.dispatch(Some(seq), &ops);
+    };
+    event(
+        "MESSAGE_CREATE",
+        json!({"id":"600","channel_id":"100","poll":{"results":{"is_finalized":false,"answer_counts":[]}},"reactions":[]}),
+    );
+    let vote = json!({"message_id":"600","channel_id":"100","answer_id":2,"user_id":"1"});
+    event("MESSAGE_POLL_VOTE_ADD", vote.clone());
+    let body = || store.message(100, 600).unwrap().unwrap();
+    assert_eq!(
+        body()["poll"]["results"]["answer_counts"][0],
+        json!({"id":2,"count":1,"me_voted":true})
+    );
+    event("MESSAGE_POLL_VOTE_REMOVE", vote);
+    assert_eq!(body()["poll"]["results"]["answer_counts"][0]["count"], 0);
+    let emoji = json!({"name":"a","id":null});
+    event(
+        "MESSAGE_REACTION_ADD_MANY",
+        json!({"message_id":"600","channel_id":"100","reactions":[{"emoji":emoji,"users":["2","1","2"]}]}),
+    );
+    event(
+        "MESSAGE_REACTION_ADD",
+        json!({"message_id":"600","channel_id":"100","emoji":emoji,"type":1,"burst_colors":["#aaa"],"user_id":"1"}),
+    );
+    let entry = body()["reactions"][0].clone();
+    assert_eq!(entry["count_details"], json!({"normal":2,"burst":1}));
+    assert_eq!(entry["burst_colors"], json!(["#aaa"]));
+    assert_eq!(
+        (entry["me"].as_bool(), entry["me_burst"].as_bool()),
+        (Some(true), Some(true))
+    );
+}
+
+#[test]
+fn full_preview_projects_the_forwarded_text_with_mentions_and_author() {
+    let (host, mut state) = connected();
+    let text = format!("{} <@2>", "é".repeat(130));
+    host.dispatch(Some(2),&state.apply("MESSAGE_CREATE",&json!({"id":"801","channel_id":"200",
+        "author":{"username":"bob","global_name":"B","id":"2"},"content":"outer",
+        "message_snapshots":[{"message":{"content":text,"mentions":[{"id":"2","username":"bob"}],"embeds":[{"description":"omit"}]}}]}),NOW));
+    let small = inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(small.items[0].preview.as_deref().unwrap().ends_with("..."));
+    let full = inbox(
+        &host,
+        &InboxQuery {
+            preview_length: crate::inbox::model::PreviewLength::Full,
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    let expected = format!("B (@bob): {} @bob", "é".repeat(130));
+    assert_eq!(full.items[0].preview.as_deref(), Some(expected.as_str()));
 }

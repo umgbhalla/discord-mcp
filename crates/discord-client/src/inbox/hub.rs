@@ -49,27 +49,42 @@ impl Inbox {
 
     /// Commits one gateway dispatch; see [`Tracker::dispatch`].
     pub fn dispatch(&self, seq: Option<u64>, ops: &[Op]) {
+        if let Err(error) = self.dispatch_checkpoint(seq, ops, None) {
+            tracing::warn!(target: "discord_mcp::inbox", "{error}");
+        }
+    }
+
+    pub fn dispatch_checkpoint(
+        &self,
+        seq: Option<u64>,
+        ops: &[Op],
+        checkpoint: Option<&crate::gateway_protocol::SessionCheckpoint>,
+    ) -> anyhow::Result<()> {
         let Some(dir) = self
             .dir
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
         else {
-            return;
+            return Ok(());
         };
-        let outcome = self.tracker.dispatch(seq, ops, |account_id| {
-            Store::new(NativeDb::open(&dir, account_id)?, account_id)
-        });
+        let outcome = self
+            .tracker
+            .dispatch_checkpoint(seq, ops, checkpoint, |account_id| {
+                Store::new(NativeDb::open(&dir, account_id)?, account_id)
+            });
         if let Some(failure) = outcome.failure {
-            tracing::warn!(target: "discord_mcp::inbox", "{failure}");
+            anyhow::bail!("{failure}");
         }
         if outcome.new_session {
             self.preload.notify_one();
         }
+        Ok(())
     }
 
     pub fn resumed(&self) {
         self.tracker.resumed();
+        self.preload.notify_one();
     }
 
     pub fn disconnected(&self) {
@@ -80,8 +95,24 @@ impl Inbox {
         self.tracker.set_preloaded(session);
     }
 
-    /// Waits until a new session asks for preloading.
+    /// Wake for a new session, a persisted cooldown, or an expired job lease.
     pub async fn preload_requested(&self) {
-        self.preload.notified().await;
+        let view = self.view();
+        if let Some(store) = view.live_store().filter(|_| view.healthy)
+            && let Ok(Some(deadline)) = store.next_job_due(view.session)
+        {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+            let wait = u64::try_from(deadline.saturating_sub(now)).unwrap_or(0);
+            if wait > 0 {
+                tokio::select! {
+                    ()=self.preload.notified()=>{},
+                    ()=tokio::time::sleep(std::time::Duration::from_millis(wait))=>{},
+                }
+            }
+        } else {
+            self.preload.notified().await;
+        }
     }
 }

@@ -23,11 +23,28 @@ pub fn page_size(requested: Option<usize>) -> usize {
 
 // ---- queries ----
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewLength {
+    #[default]
+    Short,
+    Full,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct InboxQuery {
     /// Include muted servers and channels (muted ones with mentions are always shown).
     #[serde(default)]
     pub include_muted: bool,
+    /// Also page account and guild feature badges alongside channel rows.
+    #[serde(default)]
+    pub include_feature_states: bool,
+    /// Include message requests and spam requests as explicitly classified rows.
+    #[serde(default)]
+    pub include_requests: bool,
+    /// Return the full preview text instead of limiting it to 120 characters.
+    #[serde(default)]
+    pub preview_length: PreviewLength,
     /// Items per page, 1-100, default 25.
     pub limit: Option<usize>,
     /// `next_cursor` of the previous page. The other fields must match the first request.
@@ -137,6 +154,18 @@ pub struct IdRange {
     pub through: String,
 }
 
+/// Discord's current availability report. Names and icons come only from
+/// the unavailable-guild event, never from cached protected scopes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnavailableGuild {
+    pub guild_id: String,
+    pub geo_restricted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
 /// What part of a scope the result is known to cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Coverage {
@@ -150,6 +179,9 @@ pub struct Coverage {
     pub ranges: Vec<IdRange>,
     /// Known holes up to the latest message.
     pub gaps: Vec<IdRange>,
+    /// Current guild outages reported on the first page of an inbox snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_guilds: Vec<UnavailableGuild>,
 }
 
 impl Coverage {
@@ -160,6 +192,7 @@ impl Coverage {
             state: CoverageState::Unknown,
             ranges: Vec::new(),
             gaps: Vec::new(),
+            unavailable_guilds: Vec::new(),
         }
     }
 }
@@ -207,10 +240,22 @@ impl DomainError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeatureReadState {
+    pub resource_id: String,
+    pub read_state_type: u8,
+    pub last_acked_id: Option<String>,
+    pub latest_id: Option<String>,
+    pub badge_count: Option<u64>,
+    pub unread: Option<bool>,
+}
+
 /// One page of a guarded read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Page<T> {
     pub items: Vec<T>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feature_read_states: Vec<FeatureReadState>,
     /// Pass back as `cursor` for the next page; absent at the end.
     pub next_cursor: Option<String>,
     /// Local store revision the page was read at.
@@ -233,6 +278,7 @@ impl<T> Page<T> {
     pub fn empty(freshness: Freshness, coverage: Coverage, as_of: String) -> Self {
         Self {
             items: Vec::new(),
+            feature_read_states: Vec::new(),
             next_cursor: None,
             snapshot_id: "none".into(),
             as_of,
@@ -265,6 +311,8 @@ pub enum InboxKind {
     Channel,
     Dm,
     GroupDm,
+    MessageRequest,
+    SpamRequest,
     /// A message that mentioned the account.
     Mention,
 }
@@ -272,6 +320,9 @@ pub enum InboxKind {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct InboxItem {
     pub kind: InboxKind,
+    /// Optional Discord channel attributes known for this scope.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub channel_metadata: Value,
     pub channel_id: String,
     /// The mentioning message, for mention rows.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -290,6 +341,12 @@ pub struct InboxItem {
     pub unread: Option<bool>,
     /// Null when unknown.
     pub mention_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_state_flags: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_viewed: Option<u64>,
+    #[serde(default)]
+    pub pins_unread: bool,
     pub muted: bool,
     /// "author: text" of the latest known message.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -359,6 +416,17 @@ pub struct ReplyOutcome {
     pub reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<DomainError>,
+}
+
+/// An unretried Discord response.
+pub struct Raw {
+    pub status: u16, // N110-N122
+    /// The JSON body; `Null` when it wasn't JSON.
+    pub body: Value,
+    /// Seconds, from the body or the `Retry-After` header.
+    pub retry_after: Option<f64>,
+    /// Discord's description of a failure (status 400 and up).
+    pub message: Option<String>,
 }
 
 #[cfg(test)]
