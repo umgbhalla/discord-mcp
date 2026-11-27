@@ -87,6 +87,9 @@ impl State {
     }
 
     pub(super) fn on_supplemental(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        if data["lazy_private_channels"].is_array() {
+            self.private_channels_complete = true;
+        }
         let mut ops = Vec::new();
         for channel in data["lazy_private_channels"].items() {
             for user in channel["recipients"].items() {
@@ -112,6 +115,17 @@ impl State {
         }
         if let Some(version) = self.settings_version.filter(|_| self.complete_settings) {
             state["user_guild_settings_version"] = version.into();
+        }
+        if self.private_channels_complete
+            && let Some(head) = self
+                .channels
+                .values()
+                .filter(|c| c.guild_id.is_none() && matches!(c.kind, 1 | 3 | 18))
+                .map(|c| c.last_message_id)
+                .max()
+                .filter(|id| *id > 0)
+        {
+            state["private_channels_version"] = head.to_string().into();
         }
         state
     }

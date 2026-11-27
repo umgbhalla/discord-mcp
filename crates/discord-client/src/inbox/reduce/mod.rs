@@ -182,6 +182,8 @@ pub struct State {
     settings_version: Option<u64>,
     #[serde(default)]
     complete_settings: bool,
+    #[serde(default)]
+    private_channels_complete: bool,
     notification_flags: u64,
     nsfw_allowed: Option<bool>,
     features:

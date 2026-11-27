@@ -118,7 +118,7 @@ impl State {
     /// Channels with messages after the last acknowledged one, those with
     /// newest activity first. Include muted channels on request or for a mention.
     pub fn unread(&self, include_muted: bool, now: u64) -> Vec<Unread> {
-        let mut unread: Vec<(u64, Unread)> = self // N110-N121: unread projection.
+        let mut unread: Vec<_> = self // N110-N121: unread projection.
             .channels
             .iter()
             .filter_map(|(id, channel)| {
@@ -155,13 +155,23 @@ impl State {
                             pins_unread,
                             muted: scope.muted,
                         };
-                        (channel.last_message_id, unread)
+                        let rank = match scope.kind {
+                            "dm" => 1,
+                            "group_dm" => 2,
+                            _ => 3,
+                        };
+                        (
+                            (
+                                std::cmp::Reverse(channel.last_message_id),
+                                rank,
+                                scope.channel_id,
+                            ),
+                            unread,
+                        )
                     })
             })
             .collect();
-        unread.sort_by(|(a_last, a), (b_last, b)| {
-            b_last.cmp(a_last).then(a.channel_id.cmp(&b.channel_id))
-        });
+        unread.sort_by_key(|(key, _)| *key);
         unread.into_iter().map(|(_, u)| u).collect()
     }
 }

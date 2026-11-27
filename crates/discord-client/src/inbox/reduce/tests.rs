@@ -503,3 +503,28 @@ fn unresolved_role_membership_invalidates_the_badge_but_a_direct_ping_is_known()
         assert_eq!(state.read_states["100"].mention_count, expected);
     }
 }
+
+#[test]
+fn use_the_private_channel_version_only_after_supplemental_inventory() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    assert!(
+        state
+            .client_state()
+            .get("private_channels_version")
+            .is_none()
+    );
+    state.apply(
+        "READY_SUPPLEMENTAL",
+        &json!({"lazy_private_channels":[{"id":"201","type":3,"last_message_id":"777"}]}),
+        NOW,
+    );
+    assert_eq!(state.client_state()["private_channels_version"], "777");
+    state.apply("CHANNEL_DELETE", &json!({"id":"201"}), NOW);
+    assert!(
+        state
+            .client_state()
+            .get("private_channels_version")
+            .is_none()
+    );
+}
