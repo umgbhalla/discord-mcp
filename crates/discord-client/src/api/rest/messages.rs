@@ -28,12 +28,14 @@ pub struct MessagePage {
 impl MessagePage {
     pub fn query(&self) -> Result<Query> {
         let query = Query::new().set_opt("limit", limit(self.limit, 1, 100)?);
-        Ok(match self.cursor {
+        let query = match self.cursor {
             Some(MessageCursor::Before(id)) => query.set("before", id),
             Some(MessageCursor::After(id)) => query.set("after", id),
             Some(MessageCursor::Around(id)) => query.set("around", id),
             None => query,
-        })
+        };
+        validate_message_cursor(&query)?;
+        Ok(query)
     }
 }
 
@@ -147,12 +149,12 @@ pub enum ReactionType {
 impl Discord {
     /// Messages oldest first (Discord returns newest first).
     pub async fn messages(&self, channel_id: &str, query: &Query) -> Result<Vec<Message>> {
-        validate_id(channel_id)?;
-        validate_message_cursor(query)?;
-        let messages = self
-            .get(&format!("/channels/{channel_id}/messages"), query)
-            .await?;
-        Ok(messages.items().rev().map(Message::from).collect())
+        let body = self.rest().list_messages(channel_id, query).await?;
+        Ok(objects::<Message>(body)?
+            .into_iter()
+            .rev()
+            .map(|message| message.model)
+            .collect())
     }
 
     pub async fn pins(&self, channel_id: &str) -> Result<Vec<Message>> {
@@ -295,12 +297,22 @@ impl Rest<'_> {
         page: &MessagePage,
     ) -> Result<Vec<ReadObject<Message>>> {
         objects(
-            self.get(&format!("/channels/{channel_id}/messages"), &page.query()?)
+            self.list_messages(&channel_id.to_string(), &page.query()?)
                 .await?,
         )
     }
 
-    /// Fetches one message for credentials that Discord permits on this route.
+    async fn list_messages(&self, channel_id: &str, query: &Query) -> Result<Value> {
+        validate_id(channel_id)?;
+        validate_message_cursor(query)?;
+        if let Some(value) = query.value("limit") {
+            limit(Some(value.parse::<u8>().context("invalid limit")?), 1, 100)?;
+        }
+        self.get(&format!("/channels/{channel_id}/messages"), query)
+            .await
+    }
+
+    /// Fetches one message with the application-only Get Message endpoint.
     pub async fn message(&self, channel_id: u64, message_id: u64) -> Result<ReadObject<Message>> {
         Ok(ReadObject::new(
             self.get(
@@ -309,6 +321,22 @@ impl Rest<'_> {
             )
             .await?,
         ))
+    }
+
+    /// Looks up one message with List Messages, which accepts user accounts.
+    /// An empty page or a neighboring message yields `None`.
+    pub async fn lookup_message(
+        &self,
+        channel_id: u64,
+        message_id: u64,
+    ) -> Result<Option<ReadObject<Message>>> {
+        let query = MessagePage {
+            limit: Some(1),
+            cursor: Some(MessageCursor::Around(message_id)),
+        }
+        .query()?;
+        let body = self.list_messages(&channel_id.to_string(), &query).await?;
+        exact_message(body, channel_id, message_id)
     }
 
     pub async fn pin_page(&self, channel_id: u64, page: &PinQuery) -> Result<PinPage> {
@@ -413,16 +441,32 @@ impl Rest<'_> {
 }
 
 fn validate_message_cursor(query: &Query) -> Result<()> {
-    ensure!(
-        query
-            .0
-            .iter()
-            .filter(|(key, _)| matches!(*key, "before" | "after" | "around"))
-            .count()
-            <= 1,
-        "Supply only one of before, after, or around"
-    );
+    let mut cursors = query
+        .0
+        .iter()
+        .filter(|(key, _)| matches!(*key, "before" | "after" | "around"));
+    if let Some((_, value)) = cursors.next() {
+        ensure!(
+            cursors.next().is_none(),
+            "Supply only one of before, after, or around"
+        );
+        validate_id(value)?;
+    }
     Ok(())
+}
+
+fn exact_message(
+    body: Value,
+    channel_id: u64,
+    message_id: u64,
+) -> Result<Option<ReadObject<Message>>> {
+    Ok(decode::<Vec<Value>>(body)?
+        .into_iter()
+        .find(|message| {
+            message["id"].snowflake() == message_id
+                && message["channel_id"].snowflake() == channel_id
+        })
+        .map(ReadObject::new))
 }
 
 /// Percent-encodes a path segment, keeping `:` for `name:id` emoji.
@@ -468,6 +512,31 @@ mod tests {
         assert!(
             validate_message_cursor(&Query::new().set("before", 101).set("after", 99)).is_err()
         );
+        assert!(validate_message_cursor(&Query::new().set("before", 0)).is_err());
+    }
+
+    #[test]
+    fn lookup_requires_the_exact_message_and_channel_and_keeps_reactions() {
+        let channel = 1_985_523_115_622_400_006;
+        let id = 1_985_523_115_622_400_405;
+        let hit: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/message-lookup-hit.json"
+        ))
+        .unwrap();
+        let message = exact_message(hit.clone(), channel, id).unwrap().unwrap();
+        assert_eq!(message.model.id, id.to_string());
+        assert_eq!(message.raw["reactions"][0]["count"], 2);
+        assert!(exact_message(hit, channel + 1, id).unwrap().is_none());
+        for body in [
+            include_str!("../../../tests/fixtures/discord/rest/message-lookup-miss.json"),
+            include_str!("../../../tests/fixtures/discord/rest/message-lookup-empty.json"),
+        ] {
+            assert!(
+                exact_message(serde_json::from_str(body).unwrap(), channel, id)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]
