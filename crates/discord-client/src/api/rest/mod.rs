@@ -109,10 +109,14 @@ pub enum RestError {
 }
 
 fn read_response(path: &str, raw: Raw) -> Result<Value> {
+    let retry_after = raw
+        .retry_after
+        .or_else(|| raw.body["retry_after"].as_f64())
+        .filter(|delay| delay.is_finite() && *delay >= 0.0);
     match raw.status {
         202 => Err(RestError::Indexing {
             path: path.to_owned(),
-            retry_after: raw.retry_after,
+            retry_after,
             code: raw.body["code"].as_u64(),
             documents_indexed: raw.body["documents_indexed"].as_u64(),
             message: raw.body["message"].as_str().map(str::to_owned),
@@ -120,7 +124,7 @@ fn read_response(path: &str, raw: Raw) -> Result<Value> {
         .into()),
         429 => Err(RestError::RateLimited {
             path: path.to_owned(),
-            retry_after: raw.retry_after,
+            retry_after,
             global: raw.body["global"].as_bool(),
         }
         .into()),
@@ -269,13 +273,12 @@ mod tests {
     fn retryable_responses_surface_the_delay_and_keep_zero_for_indexing() {
         let response = |status, fixture: &str| {
             let body: Value = serde_json::from_str(fixture).unwrap();
-            let retry_after = body["retry_after"].as_f64();
             read_response(
                 "/fixture",
                 Raw {
                     status,
                     body,
-                    retry_after,
+                    retry_after: None,
                     message: None,
                 },
             )

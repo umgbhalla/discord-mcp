@@ -130,6 +130,38 @@ impl SearchFilters {
         ] {
             bounded(key, size, 100)?;
         }
+        for (key, values, allowed, can_exclude) in [
+            (
+                "author_type",
+                &self.author_type,
+                &["user", "bot", "webhook"][..],
+                true,
+            ),
+            (
+                "has",
+                &self.has,
+                &[
+                    "image", "sound", "video", "file", "sticker", "embed", "link", "poll",
+                    "snapshot",
+                ],
+                true,
+            ),
+            (
+                "embed_type",
+                &self.embed_type,
+                &["image", "video", "gif", "sound", "article"],
+                false,
+            ),
+        ] {
+            for value in values {
+                let value = if can_exclude {
+                    value.strip_prefix('-').unwrap_or(value)
+                } else {
+                    value
+                };
+                ensure!(allowed.contains(&value), "invalid {key}: {value}");
+            }
+        }
         for (key, items, max) in [
             ("embed_provider", &self.embed_provider, 256),
             ("link_hostname", &self.link_hostname, 256),
@@ -142,6 +174,7 @@ impl SearchFilters {
             }
         }
         if let Some(command) = &self.command {
+            ensure!(command.id > 0, "command_id must be a Discord ID");
             bounded("command_name", command.name.chars().count(), 32)?;
             ensure!(!command.name.is_empty(), "command_name cannot be empty");
         }
@@ -157,9 +190,11 @@ impl SearchFilters {
             .iter()
             .map(|mention| match mention {
                 Mention::User(id) => Ok(id.to_string()),
-                Mention::Me => own_id
-                    .map(str::to_owned)
-                    .context("mention filter needs the current user ID"),
+                Mention::Me => {
+                    let id = own_id.context("mention filter needs the current user ID")?;
+                    validate_id(id)?;
+                    Ok(id.to_owned())
+                }
             })
             .collect::<Result<Vec<_>>>()?;
         let fields = [
@@ -225,7 +260,10 @@ impl SearchFilters {
             matches!(cursor, TabCursor::Score { .. }) == relevance,
             "cursor type must match sort_by"
         );
-        Ok(())
+        validate_id(match cursor {
+            TabCursor::Timestamp { timestamp } => timestamp,
+            TabCursor::Score { score } => &score.timestamp,
+        })
     }
 
     pub fn query(&self, own_id: Option<&str>) -> Result<Query> {
@@ -525,6 +563,21 @@ impl Discord {
         channel_id: Option<&str>,
         query: &Query,
     ) -> Result<SearchResult> {
+        let page = self.search_page(guild_id, channel_id, query).await?;
+        Ok(SearchResult {
+            total_results: page.total_results,
+            messages: page.hits.into_iter().map(|hit| hit.message.model).collect(),
+        })
+    }
+
+    /// Searches a guild or private channel, keeping any context and page metadata.
+    /// Guild channel constraints go in the query as repeated `channel_id` values.
+    pub async fn search_page(
+        &self,
+        guild_id: Option<&str>,
+        channel_id: Option<&str>,
+        query: &Query,
+    ) -> Result<MessageSearchPage> {
         let path = match (guild_id, channel_id) {
             (Some(guild), _) => {
                 validate_id(guild)?;
@@ -536,6 +589,16 @@ impl Discord {
             }
             (None, None) => bail!("search needs guild_id or channel_id"),
         };
+        let channels = query.0.iter().filter(|(key, _)| *key == "channel_id");
+        let count = channels.clone().count();
+        ensure!(
+            guild_id.is_some() || count == 0,
+            "channel filters require guild search"
+        );
+        bounded("channel_id", count, 500)?;
+        for (_, channel) in channels {
+            validate_id(channel)?;
+        }
         for (key, max) in [("limit", 25), ("offset", 9975), ("slop", 100)] {
             if let Some(value) = query.value(key) {
                 let value = value
@@ -548,11 +611,7 @@ impl Discord {
         if let Some(content) = query.value("content") {
             bounded("content length", content.chars().count(), 1024)?;
         }
-        let page = MessageSearchPage::decode(self.get(&path, query).await?)?;
-        Ok(SearchResult {
-            total_results: page.total_results,
-            messages: page.hits.into_iter().map(|hit| hit.message.model).collect(),
-        })
+        MessageSearchPage::decode(self.get(&path, query).await?)
     }
 }
 
@@ -594,7 +653,7 @@ impl Rest<'_> {
     async fn search_own_id(&self, needed: bool) -> Result<Option<String>> {
         if needed {
             let id = self.current_user().await?.model.id;
-            ensure!(!id.is_empty(), "Discord did not return the current user ID");
+            validate_id(&id).context("Discord did not return the current user ID")?;
             Ok(Some(id))
         } else {
             Ok(None)
@@ -607,6 +666,13 @@ fn validate_scope(scope: SearchScope, channel_ids: &[u64]) -> Result<()> {
     ensure!(
         matches!(scope, SearchScope::Guild(_)) || channel_ids.is_empty(),
         "channel filters require guild search"
+    );
+    ensure!(
+        !matches!(
+            scope,
+            SearchScope::Guild(0) | SearchScope::PrivateChannel(0)
+        ) && !channel_ids.contains(&0),
+        "expected a Discord ID"
     );
     Ok(())
 }
@@ -669,6 +735,70 @@ mod tests {
     }
 
     #[test]
+    fn search_preserves_filter_values_and_scope_limits() {
+        let filters = SearchFilters {
+            limit: Some(1),
+            slop: Some(100),
+            before: Some("2030-02-28T23:00:00-01:00".to_owned()),
+            after: Some("1".to_owned()),
+            author_type: vec!["user".into(), "-webhook".into()],
+            author_ids: vec![10, 11],
+            mentioned_role_ids: vec![12],
+            mention_everyone: Some(false),
+            replied_to_user_ids: vec![13],
+            replied_to_message_ids: vec![14],
+            embed_type: vec!["gif".into()],
+            embed_provider: vec!["Tenor".into()],
+            link_hostname: vec!["example.com".into()],
+            attachment_filename: vec!["report.TXT".into()],
+            attachment_extension: vec!["TXT".into()],
+            command: Some(SearchCommand {
+                id: 16,
+                name: "preview".into(),
+            }),
+            sort_by: Some(SearchSort::Timestamp),
+            sort_order: Some(SortOrder::Asc),
+            ..SearchFilters::default()
+        };
+        let query = filters.query(None).unwrap();
+        assert_eq!(
+            query
+                .0
+                .iter()
+                .filter(|(key, _)| *key == "author_id")
+                .count(),
+            2
+        );
+        let before = search_bound("2030-03-01").unwrap();
+        for (key, value) in [
+            ("limit", "1"),
+            ("slop", "100"),
+            ("max_id", &before),
+            ("min_id", "1"),
+            ("author_type", "user"),
+            ("mention_everyone", "false"),
+            ("mentions_role_id", "12"),
+            ("replied_to_user_id", "13"),
+            ("replied_to_message_id", "14"),
+            ("embed_type", "gif"),
+            ("embed_provider", "Tenor"),
+            ("link_hostname", "example.com"),
+            ("attachment_filename", "report.TXT"),
+            ("attachment_extension", "TXT"),
+            ("command_id", "16"),
+            ("command_name", "preview"),
+            ("sort_by", "timestamp"),
+            ("sort_order", "asc"),
+        ] {
+            assert_eq!(query.value(key), Some(value));
+        }
+        assert!(query.0.contains(&("author_type", "-webhook".into())));
+        assert!(validate_scope(SearchScope::Guild(1), &[2; 500]).is_ok());
+        assert!(validate_scope(SearchScope::Guild(1), &[2; 501]).is_err());
+        assert!(validate_scope(SearchScope::PrivateChannel(1), &[2]).is_err());
+    }
+
+    #[test]
     fn search_keeps_marked_hits_and_context() {
         let raw: Value = serde_json::from_str(include_str!(
             "../../../tests/fixtures/discord/rest/search-legacy-context.json"
@@ -681,6 +811,34 @@ mod tests {
         assert_eq!(&page.hits[0].message.raw, marked);
         assert_eq!(page.hits[0].context.len(), group.len() - 1);
         assert_eq!(page.raw, raw);
+    }
+
+    #[test]
+    fn search_keeps_guild_and_private_response_metadata() {
+        let guild = MessageSearchPage::decode(
+            serde_json::from_str(include_str!(
+                "../../../tests/fixtures/discord/rest/search-indexed.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(guild.total_results, 1);
+        assert_eq!(guild.threads.len(), 1);
+        assert_eq!(guild.members.len(), 1);
+        assert_eq!(guild.documents_indexed, Some(42));
+        assert_eq!(guild.doing_deep_historical_index, Some(true));
+        assert!(guild.analytics_id.is_some());
+
+        let private = MessageSearchPage::decode(
+            serde_json::from_str(include_str!(
+                "../../../tests/fixtures/discord/rest/search-indexed-private.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(private.channels.len(), 1);
+        assert_eq!(private.documents_indexed, None);
+        assert_eq!(private.doing_deep_historical_index, Some(false));
     }
 
     #[test]
