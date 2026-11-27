@@ -96,6 +96,16 @@ impl Credentials {
         })
     }
 
+    #[cfg(test)]
+    pub fn fixture(token: &str) -> Self {
+        Self {
+            token: watch::Sender::new(Some(token.to_owned())),
+            from_env: true,
+            generation: Mutex::new(0),
+            invalidate_gateway: Box::new(|| {}),
+        }
+    }
+
     pub fn has_token(&self) -> bool {
         self.token.borrow().is_some()
     }

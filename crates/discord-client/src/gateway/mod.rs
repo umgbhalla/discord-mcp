@@ -64,6 +64,7 @@ struct Wants {
     commands: mpsc::Receiver<Value>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum End {
     /// Connect again after a backoff, resuming if the session allows.
     Reconnect,
@@ -212,7 +213,7 @@ impl Gateway {
             let result = connect(
                 &transport,
                 &credentials,
-                self.as_ref(),
+                (&self.live, &self.inbox),
                 &token,
                 &mut session,
                 &mut writer,
@@ -296,7 +297,7 @@ impl Wants {
 async fn connect(
     transport: &Transport,
     credentials: &Credentials,
-    gateway: &Gateway,
+    (live, inbox): (&Live, &Inbox),
     token: &str,
     session: &mut GatewaySession,
     writer: &mut Option<writer::Writer>,
@@ -320,7 +321,8 @@ async fn connect(
         inflater: Inflater::new(),
         transport,
         credentials,
-        gateway,
+        live,
+        inbox,
         token: token.to_owned(),
         generation: key.0,
         sent: VecDeque::new(),
@@ -331,24 +333,42 @@ async fn connect(
         result = tokio::time::timeout(READY_TIMEOUT, connection.hello()) => result.context("Gateway HELLO timed out")??,
     };
     if session.resume_origin().is_none() {
-        gateway.live.reset();
+        live.reset();
     }
     connection.identify_or_resume(session).await?;
     connection.run(session, writer, wants, interval, key).await
 }
 
-struct Connection<'a> {
-    ws: WebSocket,
+trait GatewaySocket {
+    async fn send(&mut self, message: Message) -> Result<()>;
+    async fn recv(&mut self) -> Option<Result<Message>>;
+}
+
+impl GatewaySocket for WebSocket {
+    async fn send(&mut self, message: Message) -> Result<()> {
+        Ok(Self::send(self, message).await?)
+    }
+
+    async fn recv(&mut self) -> Option<Result<Message>> {
+        Self::recv(self)
+            .await
+            .map(|result| result.map_err(Into::into))
+    }
+}
+
+struct Connection<'a, S> {
+    ws: S,
     inflater: Inflater,
     transport: &'a Transport,
     credentials: &'a Credentials,
-    gateway: &'a Gateway,
+    live: &'a Live,
+    inbox: &'a Inbox,
     token: String,
     generation: u64,
     sent: VecDeque<Instant>,
 }
 
-impl Connection<'_> {
+impl<S: GatewaySocket> Connection<'_, S> {
     async fn hello(&mut self) -> Result<Duration> {
         let hello = loop {
             if let Some(payload) = self.read().await? {
@@ -404,7 +424,7 @@ impl Connection<'_> {
                 return Ok(self.stop(1000).await);
             }
             self.expire_sent();
-            let can_send = self.gateway.live.is_ready() && self.sent.len() < 118;
+            let can_send = self.live.is_ready() && self.sent.len() < 118;
             tokio::select! {
                 biased;
                 _ = wants.token.changed() => (),
@@ -422,12 +442,12 @@ impl Connection<'_> {
                     identify_at = None;
                     handshake_deadline = Instant::now() + READY_TIMEOUT;
                 }
-                () = tokio::time::sleep_until(handshake_deadline), if identify_at.is_none() && !self.gateway.live.is_ready() => {
+                () = tokio::time::sleep_until(handshake_deadline), if identify_at.is_none() && !self.live.is_ready() => {
                     self.close(4000).await;
                     return Ok(End::Reconnect);
                 }
                 Some(command) = wants.commands.recv(), if can_send => {
-                    if self.gateway.live.pending(&command) {
+                    if self.live.pending(&command) {
                         self.send(op::REQUEST_GUILD_MEMBERS, command["d"].clone()).await?;
                     }
                 }
@@ -448,8 +468,8 @@ impl Connection<'_> {
                             return Ok(End::ReconnectNow);
                         }
                         Some(op::INVALID_SESSION) => {
-                            self.gateway.live.disconnected();
-                            self.gateway.inbox.disconnected();
+                            self.live.disconnected();
+                            self.inbox.disconnected();
                             let resumable = payload["d"].as_bool().context("INVALID_SESSION needs a boolean")?;
                             let was_resuming = session.resume_origin().is_some();
                             session.invalid_session(resumable);
@@ -466,7 +486,7 @@ impl Connection<'_> {
                                 self.close(4000).await;
                                 return Ok(end);
                             }
-                            if self.gateway.live.is_ready() { invalid = 0; }
+                            if self.live.is_ready() { invalid = 0; }
                             // Allow a long replay while contiguous dispatches keep arriving.
                             handshake_deadline = Instant::now() + READY_TIMEOUT;
                         }
@@ -520,16 +540,16 @@ impl Connection<'_> {
             }
         }
         let applied = self.credentials.with_generation(self.generation, || {
-            let ops = self.gateway.live.handle(event, data);
-            self.gateway.inbox.dispatch(Some(seq), &ops);
+            let ops = self.live.handle(event, data);
+            self.inbox.dispatch(Some(seq), &ops);
             if event == "READY" {
                 session.ready(data, seq, self.generation);
-                self.gateway.live.mark_ready();
+                self.live.mark_ready();
             } else {
                 session.commit(seq);
                 if event == "RESUMED" {
-                    self.gateway.inbox.resumed();
-                    self.gateway.live.mark_ready();
+                    self.inbox.resumed();
+                    self.live.mark_ready();
                 }
             }
         });
@@ -652,7 +672,122 @@ fn jitter() -> f64 {
 mod tests {
     use flate2::{Compress, Compression, FlushCompress};
 
-    use super::Inflater;
+    use super::*;
+    use crate::gateway_protocol::SessionCheckpoint;
+
+    #[derive(Default)]
+    struct FixtureSocket {
+        events: VecDeque<Value>,
+        sent: Vec<Value>,
+        closes: Vec<u16>,
+    }
+
+    impl GatewaySocket for FixtureSocket {
+        async fn send(&mut self, message: Message) -> Result<()> {
+            match message {
+                Message::Text(text) => self.sent.push(serde_json::from_str(text.as_str())?),
+                Message::Close(Some(close)) => self.closes.push(close.code.into()),
+                _ => (),
+            }
+            Ok(())
+        }
+
+        async fn recv(&mut self) -> Option<Result<Message>> {
+            match self.events.pop_front() {
+                Some(event) => Some(Ok(Message::text(event.to_string()))),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_resumes_replays_and_detects_a_missing_ack() {
+        let credentials = Credentials::fixture("fixture");
+        let transport = Transport::new().unwrap();
+        let inbox = Inbox::new();
+        let (live, commands) = Live::new();
+        let (online, wanted) = watch::channel((true, 0));
+        let mut wants = Wants {
+            token: credentials.subscribe(),
+            online: wanted,
+            commands,
+        };
+        let mut connection = Connection {
+            ws: FixtureSocket::default(),
+            inflater: Inflater::new(),
+            transport: &transport,
+            credentials: &credentials,
+            live: &live,
+            inbox: &inbox,
+            token: "fixture".to_owned(),
+            generation: 0,
+            sent: VecDeque::new(),
+        };
+        let mut session = GatewaySession::default();
+        let mut writer = None;
+        connection.ws.events.extend([
+            json!({"op":0,"t":"READY","s":9,"d":{"user":{"id":"123421"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg"}}),
+            json!({"op":7,"d":null}),
+        ]);
+        let interval = Duration::from_secs(30);
+        assert_eq!(
+            connection
+                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .await
+                .unwrap(),
+            End::ReconnectNow
+        );
+        assert_eq!(connection.ws.closes, [4000]);
+        live.disconnected();
+        let disk = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
+        let saved: SessionCheckpoint = serde_json::from_slice(&disk).unwrap();
+        let mut session = GatewaySession::restore(saved, 123421, 0).unwrap();
+        connection.identify_or_resume(&mut session).await.unwrap();
+        assert_eq!(
+            connection.ws.sent.last().unwrap(),
+            &json!({"op":6,"d":{"session_id":"s","seq":9,"token":"fixture"}})
+        );
+        connection.ws.events.extend([
+            json!({"op":0,"t":"MESSAGE_CREATE","s":9,"d":{}}),
+            json!({"op":0,"t":"RESUMED","s":10,"d":{}}),
+            json!({"op":1,"d":null}),
+        ]);
+        let end = tokio::time::timeout(
+            Duration::from_secs(2),
+            connection.run(
+                &mut session,
+                &mut writer,
+                &mut wants,
+                Duration::from_millis(10),
+                (0, 0),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(end, End::Reconnect);
+        assert_eq!(connection.ws.closes.last(), Some(&4000));
+        assert!(connection.ws.sent.contains(&json!({"op":1,"d":10})));
+        connection.ws.events.push_back(json!({"op":9,"d":true}));
+        assert_eq!(
+            connection
+                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .await
+                .unwrap(),
+            End::Reconnect
+        );
+        assert_eq!(session.sequence(), Some(10));
+        connection.ws.events.push_back(json!({"op":9,"d":false}));
+        assert_eq!(
+            connection
+                .run(&mut session, &mut writer, &mut wants, interval, (0, 0))
+                .await
+                .unwrap(),
+            End::Reconnect
+        );
+        assert!(session.resume_payload("fixture").is_none());
+        drop(online);
+    }
 
     /// Payloads share one zlib context and may arrive split across frames.
     #[test]
