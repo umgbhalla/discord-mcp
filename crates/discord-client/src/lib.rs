@@ -4,7 +4,6 @@
 //! keychain, login and the SQLite inbox store. Without it the crate holds the
 //! portable inbox contract, gateway reducer and response models.
 
-#[cfg(feature = "native")]
 mod api;
 #[cfg(feature = "native")]
 mod credentials;
@@ -31,8 +30,7 @@ use std::sync::Arc;
 #[cfg(feature = "native")]
 use anyhow::Result;
 
-#[cfg(feature = "native")]
-pub use api::Query;
+pub use api::{Query, rest};
 #[cfg(feature = "native")]
 pub use credentials::{clear_profile_login, clear_saved_login};
 #[cfg(feature = "native")]

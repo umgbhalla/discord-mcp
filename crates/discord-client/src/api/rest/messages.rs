@@ -1,15 +1,19 @@
 use super::Rest;
 use super::{Query, ReadObject, bounded, decode, ids, limit, objects, validate_id};
+#[cfg(feature = "native")]
+use crate::Discord;
+#[cfg(feature = "native")]
+use crate::snowflake;
 use crate::{
-    Discord,
     json::ValueExt,
     model::{Message, User},
-    snowflake,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(feature = "native")]
 use std::collections::HashSet;
+#[cfg(feature = "native")]
 use wreq::Method;
 
 #[derive(Debug, Clone, Copy)]
@@ -153,6 +157,7 @@ pub enum ReactionType {
     Burst = 1,
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     /// Messages oldest first (Discord returns newest first).
     pub async fn messages(&self, channel_id: &str, query: &Query) -> Result<Vec<Message>> {

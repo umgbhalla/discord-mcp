@@ -2,15 +2,18 @@ use super::Rest;
 use std::collections::BTreeMap;
 
 use super::{Query, ReadObject, bounded, decode, ids, limit, validate_id};
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(feature = "native")]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+#[cfg(feature = "native")]
+use crate::{Discord, model::SearchResult};
 use crate::{
-    Discord,
     inbox::read::search_hits,
     json::ValueExt,
-    model::{Channel, Message, SearchResult},
+    model::{Channel, Message},
     snowflake,
 };
 
@@ -468,6 +471,7 @@ impl TabSearchResults {
     }
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     /// Compatibility projection of search results for the existing MCP tool.
     pub async fn search(

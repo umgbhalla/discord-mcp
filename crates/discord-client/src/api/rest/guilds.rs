@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{Query, ReadObject, bounded, decode, ids, limit, objects, validate_id};
-use crate::{Discord, model::Guild};
+#[cfg(feature = "native")]
+use crate::Discord;
+use crate::model::Guild;
 
 #[derive(Debug, Clone, Copy)]
 pub enum SnowflakeCursor {
@@ -146,6 +148,7 @@ impl GuildResource {
     }
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     pub async fn guilds(&self) -> Result<Vec<Guild>> {
         Ok(self

@@ -1,6 +1,8 @@
-//! Discord REST operations, including the inbox operations that call
-//! Discord. Native only; the response models are in [`crate::model`].
+//! Discord REST operations. The typed read endpoints are portable over the
+//! platform `Http` port; the inbox operations and writes are native only. The
+//! response models are in [`crate::model`].
 
+#[cfg(feature = "native")]
 mod inbox;
 pub mod rest;
 

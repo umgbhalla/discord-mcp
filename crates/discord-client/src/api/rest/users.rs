@@ -6,10 +6,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{Query, ReadObject, decode, limit};
-use crate::{
-    Discord,
-    model::{Message, User},
-};
+#[cfg(feature = "native")]
+use crate::Discord;
+use crate::model::{Message, User};
 
 #[derive(Debug, Clone, Copy)]
 pub enum ProfileView {
@@ -150,6 +149,7 @@ pub struct ProtobufSettings {
     pub extra: Map<String, Value>,
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     pub async fn whoami(&self) -> Result<User> {
         Ok(self.rest().current_user().await?.model)

@@ -9,8 +9,9 @@ use super::validate_id;
 use super::{
     Query, ReadObject, bounded, decode, ids, limit, messages::UserPage, search::SortOrder,
 };
+#[cfg(feature = "native")]
+use crate::Discord;
 use crate::{
-    Discord,
     json::ValueExt,
     model::{Message, Thread},
 };
@@ -252,6 +253,7 @@ pub struct ForumPost {
     pub raw: Value,
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     /// Compatibility projection for the existing MCP tool.
     pub async fn threads(&self, channel_id: &str, query: &Query) -> Result<Vec<Thread>> {

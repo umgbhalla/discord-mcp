@@ -9,15 +9,18 @@ pub mod search;
 pub mod threads;
 pub mod users;
 
+#[cfg(feature = "native")]
+use crate::Discord;
+#[cfg(feature = "native")]
+use crate::transport::{AuthError, rejected_credential};
 use crate::{
-    Discord,
     inbox::read::Raw,
     platform::{self, Http, Request},
-    transport::{AuthError, rejected_credential},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+#[cfg(feature = "native")]
 use wreq::Method;
 
 /// Query string parameters; `None` values are left out.
@@ -193,6 +196,7 @@ impl<'a, H: Http> Rest<'a, H> {
     }
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     pub fn rest(&self) -> Rest<'_, Discord> {
         Rest::new(self)
@@ -249,6 +253,7 @@ impl Discord {
 }
 
 /// The native host's REST port: one unretried call with the saved credential.
+#[cfg(feature = "native")]
 impl Http for Discord {
     async fn send(&self, request: Request) -> Result<Raw> {
         let method = match request.method {

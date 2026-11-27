@@ -1,12 +1,14 @@
 use super::Rest;
-use super::{Query, ReadObject, bounded, decode, objects, validate_id};
-use anyhow::{Result, bail, ensure};
+use super::{Query, ReadObject, bounded, decode, objects};
+use anyhow::{Result, ensure};
+#[cfg(feature = "native")]
+use {super::validate_id, anyhow::bail};
 
-use crate::{
-    Discord,
-    json::ValueExt,
-    model::{self, Channel, Dm, Message},
-};
+#[cfg(feature = "native")]
+use crate::Discord;
+use crate::model::{Channel, Dm, Message};
+#[cfg(feature = "native")]
+use crate::{json::ValueExt, model};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -24,6 +26,7 @@ struct WireMessageRequest {
     extra: Map<String, Value>,
 }
 
+#[cfg(feature = "native")]
 impl Discord {
     /// See [`model::sidebar_order`].
     pub async fn channels(&self, guild_id: &str, query: Option<&str>) -> Result<Vec<Channel>> {
@@ -117,6 +120,7 @@ impl<H: crate::platform::Http> Rest<'_, H> {
     }
 }
 
+#[cfg(feature = "native")]
 fn channel_guild(channel: &Value) -> Result<Option<String>> {
     match channel.get("guild_id") {
         Some(Value::String(id)) => {
