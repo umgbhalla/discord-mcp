@@ -514,7 +514,8 @@ impl<S: GatewaySocket> Connection<'_, S> {
                                 if *wanted == (true, key.1) { self.dispatch(&payload, session, writer)? } else { Some(End::Stopped) }
                             };
                             if let Some(end) = end {
-                                self.close(4000).await;
+                                let code = if matches!(end, End::Stopped | End::Halt(_)) { 1000 } else { 4000 };
+                                self.close(code).await;
                                 return Ok(end);
                             }
                             if self.live.is_ready() { invalid = 0; }
