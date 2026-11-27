@@ -12,12 +12,16 @@ import rejected from "./rejected";
 import alarm from "./alarm";
 import rateLimit from "./rate-limit";
 import parity from "./parity";
+import accountMismatch from "./account-mismatch";
+import invalidSession from "./invalid-session";
+import sharedMiss from "./shared-miss";
 
 const journeys = [
   ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
   ["eviction", eviction], ["protocol", protocol], ["revoked-access", revokedAccess],
   ["warm-read", warmRead], ["migration", migration], ["rejected", rejected],
   ["alarm", alarm], ["rate-limit", rateLimit], ["parity", parity],
+  ["account-mismatch", accountMismatch], ["invalid-session", invalidSession], ["shared-miss", sharedMiss],
 ] as const;
 const names = process.argv.slice(2);
 if (names.some((name) => !journeys.some(([id]) => id === name))) {

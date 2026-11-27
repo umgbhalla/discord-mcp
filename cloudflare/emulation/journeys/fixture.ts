@@ -51,6 +51,7 @@ export function startDiscordProxy(upstream: URL) {
   let searchIndexing = false;
   let revoked = false;
   let rejected = false;
+  let refuseResume = false;
   let limited: { path: string; retryAfter: number } | undefined;
 
   const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
@@ -122,6 +123,10 @@ export function startDiscordProxy(upstream: URL) {
           dispatch(ws, 2, "MESSAGE_CREATE", message(501, privateText));
         }
         if (packet.op === 6) {
+          if (refuseResume) {
+            send(ws, { op: 9, d: false });
+            return;
+          }
           if (packet.d?.token !== accountToken || packet.d.session_id !== session || packet.d.seq !== 2) {
             send(ws, { op: 9, d: false });
             return;
@@ -166,6 +171,10 @@ export function startDiscordProxy(upstream: URL) {
           permission_overwrites: [{ id: "10", type: 0, allow: "0", deny: permissions }],
         });
       }
+    },
+    /** Answer every Resume with INVALID_SESSION (d: false). */
+    refuseResume() {
+      refuseResume = true;
     },
     /** Answer 429 for `path` until `unlimit()`. */
     rateLimit(path: string, retryAfter: number) {
