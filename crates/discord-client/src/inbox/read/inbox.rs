@@ -59,26 +59,30 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     if query.include_feature_states {
         binding.push_str("|features");
     }
+    let mut first_rows = None;
     let manifest = match &query.cursor {
         Some(cursor) => match store.cursor(cursor, &binding, host.now_ms())? {
             Some(state) => serde_json::from_value::<Manifest>(state)?,
             None => return Ok(expired("inbox", as_of)),
         },
         None => {
-            let (revision, rows) =
-                store.manifest(view.session, query.include_muted, now, MANIFEST_ROWS)?;
-            let keys = rows
+            let page =
+                store.first_page(view.session, query.include_muted, now, MANIFEST_ROWS, limit)?;
+            first_rows = Some(page.rows);
+            let revision = page.revision;
+            let keys = page
+                .keys
                 .into_iter()
-                .map(|(channel, message, activity, kind)| RowKey {
-                    kind: match kind.as_str() {
+                .map(|row| RowKey {
+                    kind: match row.kind.as_str() {
                         "mention" => InboxKind::Mention,
                         "dm" => InboxKind::Dm,
                         "group_dm" => InboxKind::GroupDm,
                         _ => InboxKind::Channel,
                     },
-                    channel,
-                    message,
-                    activity,
+                    channel: row.channel,
+                    message: row.message,
+                    activity: row.activity,
                 })
                 .collect();
             Manifest {
@@ -94,17 +98,21 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         .saturating_add(limit)
         .min(manifest.keys.len());
     let keys = &manifest.keys[manifest.offset..end];
-    let wanted: Vec<_> = keys
-        .iter()
-        .map(|k| {
-            (
-                format!("{:020}", k.channel),
-                k.message.map(|m| format!("{m:020}")),
-            )
-        })
-        .collect();
-    let items = store
-        .inbox_page(view.session, &wanted, query.include_muted, now)?
+    let rows = if let Some(rows) = first_rows {
+        rows
+    } else {
+        let wanted: Vec<_> = keys
+            .iter()
+            .map(|k| {
+                (
+                    format!("{:020}", k.channel),
+                    k.message.map(|m| format!("{m:020}")),
+                )
+            })
+            .collect();
+        store.inbox_page(view.session, &wanted, query.include_muted, now)?
+    };
+    let items = rows
         .into_iter()
         .map(|row| item(&keys[row.position], row))
         .collect();

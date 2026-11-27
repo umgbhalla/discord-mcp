@@ -37,25 +37,28 @@ pub(crate) struct InboxRow {
     pub body: Option<serde_json::Value>,
 }
 
-impl<B: Backend> Store<B> {
-    pub(crate) fn manifest(
-        &self,
-        session: i64,
-        muted: bool,
-        now: u64,
-        limit: usize,
-    ) -> Result<(i64, Vec<(u64, Option<u64>, u64, String)>)> {
-        self.tx(|db| {
-            let rows = db.query(
-                "WITH channels AS (
+pub(crate) struct ManifestKey {
+    pub channel: u64,
+    pub message: Option<u64>,
+    pub activity: u64,
+    pub kind: String,
+}
+
+pub(crate) struct FirstPage {
+    pub keys: Vec<ManifestKey>,
+    pub rows: Vec<InboxRow>,
+    pub revision: i64,
+}
+
+const CANDIDATES:&str="channels AS (
                     SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
                            CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND (s.last_message_id>?4 OR s.pin IS NOT NULL)
+                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND (s.last_message_id>?5 OR s.pin IS NOT NULL)
                       AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id OR s.pin>coalesce(r.pin,-1))
                       AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL)
-                      AND (?2 OR NOT s.muted OR s.mute_until<=?5 OR r.mention_count>0)
-                    ORDER BY activity DESC, rank, s.channel_id LIMIT ?3
+                      AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0)
+                    ORDER BY activity DESC, rank, s.channel_id LIMIT ?4
                 ), mentions AS (
                     SELECT m.channel_id, m.message_id, m.message_id AS activity, 'mention', 0
                     FROM mention m JOIN scope s USING(channel_id)
@@ -63,19 +66,68 @@ impl<B: Backend> Store<B> {
                     LEFT JOIN read_state r USING(channel_id)
                     WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
                       AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
-                    ORDER BY m.message_id DESC, m.channel_id LIMIT ?3
-                ) SELECT * FROM channels UNION ALL SELECT * FROM mentions
-                  ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?3",
-                &[session.into(), muted.into(), count(limit), key(0),key(now)],
-            )?;
-            Ok((super::checkpoint::meta(db,"revision")?, rows.iter().map(|r|
-                (r[0].id(),r[1].opt_id(),r[2].id(),r[3].string().unwrap_or_default())
-            ).collect()))
+                    ORDER BY m.message_id DESC, m.channel_id LIMIT ?4
+                ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions
+                  ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?4)";
+const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.name, s.last_message_id, s.visible, s.history, s.can_send, s.muted, s.session, s.acl_generation, r.last_acked_id, r.mention_count, w.position, g.body,
+                      s.muted AND (s.mute_until IS NULL OR s.mute_until>?3) AS muted_now, r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1) AS pins_unread
+                    FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
+                    LEFT JOIN read_state r ON r.channel_id=s.channel_id
+                    LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
+                      AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
+                          WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
+                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history
+                      AND ((w.message_id IS NULL AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
+                        OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
+                            AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))";
+
+fn inbox_row(row: &Row) -> Result<InboxRow> {
+    Ok(InboxRow {
+        position: usize::try_from(row[14].int())?,
+        scope: ScopeRow {
+            muted: row[16].bool(),
+            ..scope_row(row)
+        },
+        read: read_row(&row[12], &row[13]),
+        body: row[15].text().map(serde_json::from_str).transpose()?,
+        flags: row[17].opt_id(),
+        last_viewed: row[18].opt_id(),
+        pins_unread: row[19].bool(),
+    })
+}
+
+impl<B: Backend> Store<B> {
+    /// Freeze the manifest and hydrate just the requested page in the same SELECT.
+    /// Older identities carry no body and cost no message lookups.
+    pub(crate) fn first_page(
+        &self,
+        session: i64,
+        muted: bool,
+        now: u64,
+        manifest_limit: usize,
+        page_limit: usize,
+    ) -> Result<FirstPage> {
+        self.tx(|db| {
+            let sql=format!("WITH {CANDIDATES},
+                ordered AS MATERIALIZED (SELECT *, row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1 AS position FROM candidates),
+                wanted AS (SELECT * FROM ordered WHERE position<?6), hydrated AS MATERIALIZED ({HYDRATE})
+                SELECT h.*, o.channel_id,o.message_id,o.activity,o.kind,meta.value
+                FROM meta LEFT JOIN ordered o ON 1 LEFT JOIN hydrated h ON h.position=o.position
+                WHERE meta.key='revision' ORDER BY o.position");
+            let records=db.query(&sql,&[session.into(),muted.into(),key(now),count(manifest_limit),key(0),count(page_limit)])?;
+            let mut page=FirstPage{keys:Vec::new(),rows:Vec::new(),revision:0};
+            for row in records {
+                page.revision=row[24].int();
+                if let Some(channel)=row[20].opt_id() {
+                    page.keys.push(ManifestKey{channel,message:row[21].opt_id(),activity:row[22].id(),kind:row[23].string().unwrap_or_default()});
+                    if row[14]!=Arg::Null {page.rows.push(inbox_row(&row)?);}
+                }
+            }
+            Ok(page)
         })
     }
 
-    /// Bind IDs as fixed-width JSON strings so JavaScript and SQLite never
-    /// round large snowflakes. The ordinal retains the manifest's ordering.
+    /// Bind fixed-width strings so neither SQLite nor JavaScript rounds IDs.
     pub(crate) fn inbox_page(
         &self,
         session: i64,
@@ -83,27 +135,10 @@ impl<B: Backend> Store<B> {
         include_muted: bool,
         now: u64,
     ) -> Result<Vec<InboxRow>> {
-        self.tx(|db| {
-            let rows = db.query(&format!("WITH wanted AS (
-                        SELECT key AS position, value->>0 AS channel_id, value->>1 AS message_id FROM json_each(?1)
-                    ) SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count, w.position, g.body, s.muted AND (s.mute_until IS NULL OR s.mute_until>?4), r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1)
-                    FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
-                    LEFT JOIN read_state r ON r.channel_id=s.channel_id
-                    LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
-                      AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
-                          WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
-                    WHERE s.session=?2 AND s.inbox_visible AND s.visible AND s.history
-                      AND ((w.message_id IS NULL AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL) AND (?3 OR NOT s.muted OR s.mute_until<=?4 OR r.mention_count>0))
-                        OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
-                            AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))
-                    ORDER BY w.position"), &[serde_json::to_string(keys)?.into(), session.into(), include_muted.into(), key(now)])?;
-            rows.iter().map(|r| Ok(InboxRow {
-                flags:r[17].opt_id(),last_viewed:r[18].opt_id(),pins_unread:r[19].bool(),
-                position: usize::try_from(r[14].int())?,
-                scope: ScopeRow {muted:r[16].bool(), ..scope_row(r)},
-                read: read_row(&r[12], &r[13]),
-                body: r[15].text().map(serde_json::from_str).transpose()?,
-            })).collect()
+        self.tx(|db|{
+            let sql=format!("WITH wanted AS (SELECT key AS position,value->>0 AS channel_id,value->>1 AS message_id FROM json_each(?4))
+                {HYDRATE} ORDER BY w.position");
+            db.query(&sql,&[session.into(),include_muted.into(),key(now),serde_json::to_string(keys)?.into()])?.iter().map(inbox_row).collect()
         })
     }
 
