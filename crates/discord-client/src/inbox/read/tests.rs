@@ -589,3 +589,24 @@ fn losing_age_eligibility_purges_cached_history() {
     dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":true}));
     assert!(store.message(100, 800).unwrap().is_none());
 }
+
+#[test]
+fn first_inbox_page_reports_only_current_outage_metadata_even_without_rows() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    host.dispatch(Some(1), &state.apply("READY", &json!({"user":{"id":"1"},"guilds":[{"id":"10","unavailable":true,"name":"not authorized"}]}), NOW));
+    let page = || inbox(&host, &InboxQuery::default()).unwrap();
+    assert!(page().items.is_empty());
+    assert_eq!(page().coverage.unavailable_guilds[0].name, None);
+    host.dispatch(Some(2), &state.apply("GUILD_DELETE", &json!({"id":"10","unavailable":true,"geo_restricted":true,"name":"Restricted","icon":"hash"}), NOW));
+    assert!(page().coverage.unavailable_guilds[0].geo_restricted);
+    assert_eq!(
+        page().coverage.unavailable_guilds[0].name.as_deref(),
+        Some("Restricted")
+    );
+    host.dispatch(
+        Some(3),
+        &state.apply("GUILD_DELETE", &json!({"id":"10"}), NOW),
+    );
+    assert!(page().coverage.unavailable_guilds.is_empty());
+}

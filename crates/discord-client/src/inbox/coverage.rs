@@ -95,6 +95,7 @@ pub fn describe(scope: String, intervals: &[Interval], head: u64) -> Coverage {
         },
         ranges: intervals.iter().map(|i| range(i.lo, i.hi)).collect(),
         gaps,
+        unavailable_guilds: Vec::new(),
     }
 }
 

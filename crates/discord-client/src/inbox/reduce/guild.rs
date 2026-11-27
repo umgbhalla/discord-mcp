@@ -41,6 +41,7 @@ impl State {
             }
         }
         self.add_guild(data);
+        ops.push(availability(data));
         let patches = &data["partial_updates"];
         for channel in patches["channels"].items() {
             self.add_channel(channel, Some(guild.clone()));
@@ -188,11 +189,14 @@ impl State {
 
     pub(super) fn on_guild_delete(&mut self, data: &Value) -> Vec<Op> {
         let guild_id = data["id"].string();
-        if data["unavailable"] == true {
+        if data["unavailable"] == true || data["geo_restricted"] == true {
             self.unavailable.insert(guild_id.clone());
-            return vec![Op::ScopeUncertain {
-                guild_id: guild_id.parse().unwrap_or(0),
-            }];
+            return vec![
+                Op::ScopeUncertain {
+                    guild_id: data["id"].snowflake(),
+                },
+                availability(data),
+            ];
         }
         // Without `unavailable`, the user left or was removed.
         self.leave_guild(&guild_id)
@@ -226,7 +230,7 @@ impl State {
         let Some(guild_id) = guild["id"].opt_string() else {
             return; // N94-N96
         };
-        if guild["unavailable"] == true {
+        if guild["unavailable"] == true || guild["geo_restricted"] == true {
             self.unavailable.insert(guild_id);
             return;
         }
@@ -289,5 +293,21 @@ impl State {
                 .roles
                 .insert(role["id"].string(), perms::bits(&role["permissions"]));
         }
+    }
+}
+
+pub(super) fn availability(guild: &Value) -> Op {
+    let restricted = guild["geo_restricted"] == true;
+    let report = (restricted || guild["unavailable"] == true).then(|| {
+        crate::inbox::model::UnavailableGuild {
+            guild_id: guild["id"].string(),
+            geo_restricted: restricted,
+            name: guild["name"].opt_string().filter(|_| restricted),
+            icon: guild["icon"].opt_string().filter(|_| restricted),
+        }
+    });
+    Op::GuildAvailability {
+        guild_id: guild["id"].snowflake(),
+        report,
     }
 }

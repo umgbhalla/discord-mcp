@@ -143,6 +143,18 @@ pub struct IdRange {
     pub through: String,
 }
 
+/// Discord's current availability report. Names and icons come only from
+/// the unavailable-guild event, never from cached protected scopes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct UnavailableGuild {
+    pub guild_id: String,
+    pub geo_restricted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
 /// What part of a scope the result is known to cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Coverage {
@@ -156,6 +168,9 @@ pub struct Coverage {
     pub ranges: Vec<IdRange>,
     /// Known holes up to the latest message.
     pub gaps: Vec<IdRange>,
+    /// Current guild outages reported on the first page of an inbox snapshot.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable_guilds: Vec<UnavailableGuild>,
 }
 
 impl Coverage {
@@ -166,6 +181,7 @@ impl Coverage {
             state: CoverageState::Unknown,
             ranges: Vec::new(),
             gaps: Vec::new(),
+            unavailable_guilds: Vec::new(),
         }
     }
 }

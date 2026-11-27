@@ -52,6 +52,10 @@ pub enum Op {
     ScopeUncertain {
         guild_id: u64,
     },
+    GuildAvailability {
+        guild_id: u64,
+        report: Option<crate::inbox::model::UnavailableGuild>,
+    },
     Feature(crate::inbox::model::FeatureReadState),
     MentionRoles {
         guild_id: u64,

@@ -33,6 +33,15 @@ impl State {
         let mut ops = vec![Op::Baseline {
             account_id: self.my_id.clone(),
         }];
+        for guild in data["guilds"]
+            .items()
+            .filter(|g| self.unavailable.contains(&g["id"].string()))
+        {
+            ops.push(Op::ScopeUncertain {
+                guild_id: guild["id"].snowflake(),
+            });
+            ops.push(super::guild::availability(guild));
+        }
         let ids: Vec<String> = self.channels.keys().cloned().collect();
         ops.extend(self.scopes(ids.iter().map(String::as_str), now));
         self.refresh_requests();

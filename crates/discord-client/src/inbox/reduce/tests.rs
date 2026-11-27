@@ -189,13 +189,10 @@ fn messages_edits_and_deletes_become_ops() {
     );
     let gone = state.apply("GUILD_DELETE", &json!({"id": "10"}), NOW);
     assert!(gone.contains(&Op::GuildGone { guild_id: 10 }));
-    assert_eq!(
-        state.apply(
-            "GUILD_DELETE",
-            &json!({"id": "11", "unavailable": true}),
-            NOW
-        ),
-        [Op::ScopeUncertain { guild_id: 11 }]
+    assert!(
+        state
+            .apply("GUILD_DELETE", &json!({"id":"11","unavailable":true}), NOW)
+            .contains(&Op::ScopeUncertain { guild_id: 11 })
     );
 }
 

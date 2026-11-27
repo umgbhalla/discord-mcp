@@ -119,3 +119,7 @@ pub(super) const V12: &[&str] = &[
     "CREATE TABLE excluded_author(user_id TEXT PRIMARY KEY)",
     "CREATE TABLE dismissed_mention(message_id TEXT PRIMARY KEY)",
 ];
+
+pub(super) const V13: &[&str] = &[
+    "CREATE TABLE guild_outage(guild_id TEXT PRIMARY KEY, session INTEGER NOT NULL, body TEXT NOT NULL) WITHOUT ROWID",
+];

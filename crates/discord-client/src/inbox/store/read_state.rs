@@ -46,6 +46,7 @@ pub(crate) struct ManifestKey {
 }
 
 pub(crate) struct FirstPage {
+    pub outages: Vec<crate::inbox::model::UnavailableGuild>,
     pub keys: Vec<ManifestKey>,
     pub rows: Vec<InboxRow>,
     pub revision: i64,
@@ -118,13 +119,18 @@ impl<B: Backend> Store<B> {
             let sql=format!("WITH {CANDIDATES},
                 ordered AS MATERIALIZED (SELECT *, row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1 AS position FROM candidates),
                 wanted AS (SELECT * FROM ordered WHERE position<?6), hydrated AS MATERIALIZED ({HYDRATE})
-                SELECT h.*, o.channel_id,o.message_id,o.activity,o.kind,meta.value
+                SELECT h.*, o.channel_id,o.message_id,o.activity,o.kind,meta.value,
+                    CASE WHEN coalesce(o.position,0)=0 THEN
+                    (SELECT json_group_array(json(body) ORDER BY guild_id) FROM guild_outage WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session')) END
                 FROM meta LEFT JOIN ordered o ON 1 LEFT JOIN hydrated h ON h.position=o.position
                 WHERE meta.key='revision' ORDER BY o.position");
             let records=db.query(&sql,&[session.into(),muted.into(),key(now),count(manifest_limit),key(0),count(page_limit),include_requests.into()])?;
-            let mut page=FirstPage{keys:Vec::new(),rows:Vec::new(),revision:0};
+            let mut page=FirstPage{outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
             for row in records {
                 page.revision=row[25].int();
+                if let Some(outages) = row[26].text() {
+                    page.outages = serde_json::from_str(outages)?;
+                }
                 if let Some(channel)=row[21].opt_id() {
                     page.keys.push(ManifestKey{channel,message:row[22].opt_id(),activity:row[23].id(),kind:row[24].string().unwrap_or_default()});
                     if row[14]!=Arg::Null {page.rows.push(inbox_row(&row)?);}

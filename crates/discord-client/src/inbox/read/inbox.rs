@@ -63,6 +63,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         binding.push_str("|features");
     }
     let mut first_rows = None;
+    let mut outages = Vec::new();
     let manifest = if let Some(cursor) = &query.cursor {
         let Some(state) = store.cursor(cursor, &binding, host.now_ms())? else {
             return Ok(expired("inbox", as_of));
@@ -78,6 +79,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             limit,
         )?;
         first_rows = Some(page.rows);
+        outages = page.outages;
         let revision = page.revision;
         let keys = page
             .keys
@@ -163,6 +165,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     };
     let mut coverage = Coverage::unknown("inbox");
     coverage.state = CoverageState::Partial;
+    coverage.unavailable_guilds = outages;
     Ok(Page {
         items,
         feature_read_states,

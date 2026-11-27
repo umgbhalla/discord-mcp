@@ -44,6 +44,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             }
         }
         Op::Baseline { .. } => {
+            db.query("DELETE FROM guild_outage", &[])?;
             db.query("DELETE FROM read_state", &[])?;
             db.query("DELETE FROM mention_roles", &[])?;
             db.query("DELETE FROM excluded_author", &[])?;
@@ -86,7 +87,28 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[key(*message_id)],
             )?;
         }
+        Op::GuildAvailability { guild_id, report } => {
+            if let Some(report) = report {
+                db.query(
+                    "INSERT OR REPLACE INTO guild_outage VALUES(?1,?2,?3)",
+                    &[
+                        key(*guild_id),
+                        session.into(),
+                        serde_json::to_string(report)?.into(),
+                    ],
+                )?;
+            } else {
+                db.query(
+                    "DELETE FROM guild_outage WHERE guild_id=?1",
+                    &[key(*guild_id)],
+                )?;
+            }
+        }
         Op::GuildGone { guild_id } => {
+            db.query(
+                "DELETE FROM guild_outage WHERE guild_id=?1",
+                &[key(*guild_id)],
+            )?;
             db.query(
                 "DELETE FROM mention_roles WHERE guild_id=?1",
                 &[key(*guild_id)],
