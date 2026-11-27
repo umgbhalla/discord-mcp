@@ -761,3 +761,46 @@ fn full_preload_pages_continue_from_the_committed_boundary_and_stop_on_429() {
     block_on(preload(&host)).unwrap();
     assert_eq!(calls.len(), 5);
 }
+
+#[test]
+fn vote_and_debounced_reaction_dispatches_update_cached_results_once() {
+    let (host, mut state) = connected();
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    let mut seq = 1;
+    let mut event = |t: &str, d: Value| {
+        seq += 1;
+        let ops = state.apply(t, &d, NOW);
+        host.dispatch(Some(seq), &ops);
+        host.dispatch(Some(seq), &ops);
+    };
+    event(
+        "MESSAGE_CREATE",
+        json!({"id":"600","channel_id":"100","poll":{"results":{"is_finalized":false,"answer_counts":[]}},"reactions":[]}),
+    );
+    let vote = json!({"message_id":"600","channel_id":"100","answer_id":2,"user_id":"1"});
+    event("MESSAGE_POLL_VOTE_ADD", vote.clone());
+    let body = || store.message(100, 600).unwrap().unwrap();
+    assert_eq!(
+        body()["poll"]["results"]["answer_counts"][0],
+        json!({"id":2,"count":1,"me_voted":true})
+    );
+    event("MESSAGE_POLL_VOTE_REMOVE", vote);
+    assert_eq!(body()["poll"]["results"]["answer_counts"][0]["count"], 0);
+    let emoji = json!({"name":"a","id":null});
+    event(
+        "MESSAGE_REACTION_ADD_MANY",
+        json!({"message_id":"600","channel_id":"100","reactions":[{"emoji":emoji,"users":["2","1","2"]}]}),
+    );
+    event(
+        "MESSAGE_REACTION_ADD",
+        json!({"message_id":"600","channel_id":"100","emoji":emoji,"type":1,"burst_colors":["#aaa"],"user_id":"1"}),
+    );
+    let entry = body()["reactions"][0].clone();
+    assert_eq!(entry["count_details"], json!({"normal":2,"burst":1}));
+    assert_eq!(entry["burst_colors"], json!(["#aaa"]));
+    assert_eq!(
+        (entry["me"].as_bool(), entry["me_burst"].as_bool()),
+        (Some(true), Some(true))
+    );
+}

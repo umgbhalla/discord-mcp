@@ -10,8 +10,6 @@ mod features;
 mod guild;
 mod member;
 mod message;
-mod message_changes;
-mod observations;
 mod reaction;
 mod read_state;
 mod ready;
@@ -112,6 +110,13 @@ pub enum Op {
     MessageDelete {
         channel_id: u64,
         message_ids: Vec<u64>,
+    },
+    PollVote {
+        channel_id: u64,
+        message_id: u64,
+        answer: u64,
+        add: bool,
+        mine: bool,
     },
     /// A reaction changed on a message; applied only to a cached message.
     Reaction {
@@ -241,7 +246,7 @@ struct ChannelInfo {
     explicit_name: bool,
     last_create: u64,
     #[serde(default)]
-    observations: observations::Observations,
+    observations: message::observations::Observations,
     #[serde(default)]
     metadata: Value,
     spam: bool,
@@ -321,7 +326,9 @@ impl State {
             "MESSAGE_CREATE" => self.on_message(data, now),
             "MESSAGE_UPDATE" => self.on_message_update(data, now),
             "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => self.on_message_delete(data),
-            "MESSAGE_REACTION_ADD"
+            "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => self.on_vote(event, data),
+            "MESSAGE_REACTION_ADD_MANY"
+            | "MESSAGE_REACTION_ADD"
             | "MESSAGE_REACTION_REMOVE"
             | "MESSAGE_REACTION_REMOVE_EMOJI"
             | "MESSAGE_REACTION_REMOVE_ALL" => self.on_reaction(event, data),

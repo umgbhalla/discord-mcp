@@ -1,6 +1,6 @@
 use super::{
     checkpoint::increment,
-    messages::{id_of, patch_message, react, upsert_fetched},
+    messages::{change_cached, id_of, patch_message, upsert_fetched},
     read_state::{purge, upsert_scope},
 };
 
@@ -16,6 +16,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
         | Op::ReindexMention { channel_id, .. }
         | Op::MessagePatch { channel_id, .. }
         | Op::MessageDelete { channel_id, .. }
+        | Op::PollVote { channel_id, .. }
         | Op::Reaction { channel_id, .. } => Some(channel_id),
         _ => None,
     };
@@ -244,11 +245,32 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             message_id,
             fields,
         } => patch_message(db, *channel_id, *message_id, fields, revision)?,
+        Op::PollVote {
+            channel_id,
+            message_id,
+            answer,
+            add,
+            mine,
+        } => {
+            change_cached(
+                db,
+                *channel_id,
+                *message_id,
+                |body| apply_vote(body, *answer, *add, *mine),
+                revision,
+            )?;
+        }
         Op::Reaction {
             channel_id,
             message_id,
             change,
-        } => react(db, *channel_id, *message_id, change, revision)?,
+        } => change_cached(
+            db,
+            *channel_id,
+            *message_id,
+            |body| change.apply_to(body),
+            revision,
+        )?,
         Op::MessageDelete {
             channel_id,
             message_ids,
@@ -288,5 +310,38 @@ impl<B: crate::inbox::sql::Backend> super::Store<B> {
             }
             Ok(())
         })
+    }
+}
+
+fn apply_vote(body: &mut serde_json::Value, answer: u64, add: bool, mine: bool) {
+    let Some(results) = body.get_mut("poll").and_then(|p| p.get_mut("results")) else {
+        return;
+    };
+    if results["is_finalized"] == true {
+        return;
+    }
+    let Some(counts) = results
+        .get_mut("answer_counts")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    if let Some(entry) = counts.iter_mut().find(|e| e["id"] == answer) {
+        if mine && entry["me_voted"].as_bool() == Some(add) {
+            return;
+        }
+        if let Some(count) = entry["count"].as_u64() {
+            entry["count"] = if add {
+                count.saturating_add(1)
+            } else {
+                count.saturating_sub(1)
+            }
+            .into();
+        }
+        if mine {
+            entry["me_voted"] = add.into();
+        }
+    } else if add {
+        counts.push(serde_json::json!({"id":answer,"count":1,"me_voted":mine}));
     }
 }

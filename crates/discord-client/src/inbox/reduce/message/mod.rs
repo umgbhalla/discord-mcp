@@ -1,8 +1,24 @@
+mod changes;
+pub(super) mod observations;
+
 use super::{Op, ReadState, State};
 use crate::json::ValueExt;
 use serde_json::Value;
 
 impl State {
+    pub(super) fn on_vote(&self, event: &str, data: &Value) -> Vec<Op> {
+        let Some(answer) = data["answer_id"].as_u64() else {
+            return Vec::new();
+        };
+        vec![Op::PollVote {
+            channel_id: data["channel_id"].snowflake(),
+            message_id: data["message_id"].snowflake(),
+            answer,
+            add: event == "MESSAGE_POLL_VOTE_ADD",
+            mine: data["user_id"].as_str() == Some(&self.my_id),
+        }]
+    }
+
     pub(super) fn on_head(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let Some(id) = data["channel_id"].as_str().or_else(|| data["id"].as_str()) else {
             return Vec::new();

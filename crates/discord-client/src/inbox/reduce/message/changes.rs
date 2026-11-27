@@ -1,8 +1,8 @@
 //! A bounded record of the inputs to the unread counter. No content or
 //! recipient lists are retained. Outside the observed window an edit or a
 //! deletion can invalidate the count until Discord supplies it again.
+use super::super::{Op, State};
 use super::observations::{Importance, Observation};
-use super::{Op, State};
 use crate::json::ValueExt;
 use serde_json::Value;
 
@@ -69,7 +69,11 @@ impl State {
         };
     }
 
-    pub(super) fn on_message_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+    pub(in crate::inbox::reduce) fn on_message_update(
+        &mut self,
+        data: &Value,
+        now: u64,
+    ) -> Vec<Op> {
         let channel = data["channel_id"].string();
         let id = data["id"].snowflake();
         let channel_id = data["channel_id"].snowflake();
@@ -136,7 +140,7 @@ impl State {
         ops
     }
 
-    pub(super) fn on_message_delete(&mut self, data: &Value) -> Vec<Op> {
+    pub(in crate::inbox::reduce) fn on_message_delete(&mut self, data: &Value) -> Vec<Op> {
         let key = data["channel_id"].string();
         let channel_id = data["channel_id"].snowflake();
         let ids: Vec<_> = data["ids"].as_array().map_or_else(

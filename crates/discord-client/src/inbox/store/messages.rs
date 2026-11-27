@@ -5,7 +5,6 @@ use super::{
 use crate::inbox::coverage;
 
 use crate::inbox::coverage::Interval;
-use crate::inbox::reduce::Reaction;
 use crate::inbox::sql::{Arg, Backend, Db, Row, count, key};
 use anyhow::Result;
 use serde_json::{Map, Value};
@@ -421,11 +420,11 @@ pub(super) fn patch_message(
 
 /// Applies a reaction change to a cached, undeleted message; reactions on
 /// messages the store never saw are dropped.
-pub(super) fn react(
+pub(super) fn change_cached(
     db: &mut dyn Db,
     channel_id: u64,
     message_id: u64,
-    change: &Reaction,
+    change: impl FnOnce(&mut Value),
     revision: i64,
 ) -> Result<()> {
     let rows = db.query(
@@ -439,7 +438,7 @@ pub(super) fn react(
     else {
         return Ok(());
     };
-    change.apply_to(&mut body);
+    change(&mut body);
     db.query(
         "UPDATE message SET body = ?3, revision = ?4 WHERE channel_id = ?1 AND message_id = ?2",
         &[
