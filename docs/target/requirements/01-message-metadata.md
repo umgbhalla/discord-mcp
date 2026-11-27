@@ -9,7 +9,7 @@ state in this repository. *What a caller loses* is the observable gap.
 **Acceptance.** A row is met when its loss no longer reproduces. A family is
 closed when its stated criterion holds and every row in it is met.
 
-**Counts.** Of the 326 requirements across 14 families, 139 are met and 187 are open.
+**Counts.** Of the 326 requirements across 14 families, 171 are met and 155 are open.
 
 Status values: `met` (acceptance criterion satisfied), `missing` (absent), `partial` (present, incomplete), `limit`
 (present, capped or reformatted), `dropped` (returned by Discord, discarded
@@ -180,25 +180,25 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 
 | Req | Discord does | Today | What a caller loses | Evidence |
 |---|---|---|---|---|
-| M146 | `1<<0` CROSSPOSTED | dropped | Whether an announcement was published to followers is lost. | as table header |
-| M147 | `1<<1` IS_CROSSPOST | dropped | A crosspost is not marked as coming from another guild (M145). | as table header |
-| M148 | `1<<2` SUPPRESS_EMBEDS | dropped | Embeds the author hid are not marked. | as table header |
-| M149 | `1<<3` SOURCE_MESSAGE_DELETED | dropped | A crosspost whose source was deleted is not marked. | as table header |
-| M150 | `1<<4` URGENT | dropped | Urgent system messages are not marked. | as table header |
-| M151 | `1<<5` HAS_THREAD | dropped | Callers cannot tell that a thread hangs off a message. | as table header. Docs: the thread has "the same ID as the message". |
-| M152 | `1<<6` EPHEMERAL | dropped | "Only you can see this" messages are not marked. | as table header |
-| M153 | `1<<7` LOADING | dropped | A "bot is thinking" placeholder reads as an empty message. | as table header |
-| M154 | `1<<8` FAILED_TO_MENTION_SOME_ROLES_IN_THREAD | dropped | Lost. | as table header |
-| M155 | `1<<9` GUILD_FEED_HIDDEN | dropped | Lost. | as table header |
-| M156 | `1<<10` SHOULD_SHOW_LINK_NOT_DISCORD_WARNING | dropped | The link-not-Discord warning is not passed on. | as table header. Docs: "contains a link that imitates Discord". |
-| M157 | `1<<12` SUPPRESS_NOTIFICATIONS (`@silent`) | dropped | Silent messages look the same as notifying ones. | as table header |
-| M158 | `1<<13` IS_VOICE_MESSAGE | dropped | A voice message appears as a bare attachment URL. | as table header. Attachment `duration_secs` and `waveform` are also dropped (M190, M191). |
-| M159 | `1<<14` HAS_SNAPSHOT | dropped | See M26. | as table header. Forwards are inferred from the snapshot object (`crates/discord-client/src/model.rs:208-209`). |
-| M160 | `1<<15` IS_COMPONENTS_V2 | dropped | V2 messages read as empty, and their inbox previews are `author: ` with no text (`crates/discord-client/src/inbox/read.rs:763-772`). | as table header. V2 text lives in TEXT_DISPLAY components (https://docs.discord.food/resources/components), which are dropped (M65). |
-| M161 | `1<<16` SENT_BY_SOCIAL_LAYER_INTEGRATION | dropped | Messages relayed from a game or app are not marked. | as table header |
-| M162 | `1<<17` HIDDEN_SUSPENDED_USER | dropped | Messages hidden because the author is suspended are returned unmarked. | as table header |
-| M163 | `1<<18` IS_FIRST_BOOSTER | dropped | Lost. | as table header |
-| M164 | `1<<19` IS_GUILD_OFFICIAL | dropped | Official guild messages are not marked. | as table header |
+| M146 | `1<<0` CROSSPOSTED | met | Whether an announcement was published to followers is lost. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M147 | `1<<1` IS_CROSSPOST | met | A crosspost is not marked as coming from another guild (M145). | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M148 | `1<<2` SUPPRESS_EMBEDS | met | Embeds the author hid are not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M149 | `1<<3` SOURCE_MESSAGE_DELETED | met | A crosspost whose source was deleted is not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M150 | `1<<4` URGENT | met | Urgent system messages are not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M151 | `1<<5` HAS_THREAD | met | Callers cannot tell that a thread hangs off a message. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M152 | `1<<6` EPHEMERAL | met | "Only you can see this" messages are not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M153 | `1<<7` LOADING | met | A "bot is thinking" placeholder reads as an empty message. | Loading flag and readable placeholder at `crates/discord-client/src/model/render/mod.rs:65`. |
+| M154 | `1<<8` FAILED_TO_MENTION_SOME_ROLES_IN_THREAD | met | Lost. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M155 | `1<<9` GUILD_FEED_HIDDEN | met | Lost. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M156 | `1<<10` SHOULD_SHOW_LINK_NOT_DISCORD_WARNING | met | The link-not-Discord warning is not passed on. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M157 | `1<<12` SUPPRESS_NOTIFICATIONS (`@silent`) | met | Silent messages look the same as notifying ones. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M158 | `1<<13` IS_VOICE_MESSAGE | met | A voice message appears as a bare attachment URL. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M159 | `1<<14` HAS_SNAPSHOT | met | See M26. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M160 | `1<<15` IS_COMPONENTS_V2 | met | V2 messages read as empty, and their inbox previews are `author: ` with no text (`crates/discord-client/src/inbox/read.rs:763-772`). | V2 component text and non-text preview at `crates/discord-client/src/model/render/mod.rs:48`. Compact inbox uses `crates/discord-client/src/model/message.rs:67`. |
+| M161 | `1<<16` SENT_BY_SOCIAL_LAYER_INTEGRATION | met | Messages relayed from a game or app are not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M162 | `1<<17` HIDDEN_SUSPENDED_USER | met | Messages hidden because the author is suspended are returned unmarked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M163 | `1<<18` IS_FIRST_BOOSTER | met | Lost. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
+| M164 | `1<<19` IS_GUILD_OFFICIAL | met | Official guild messages are not marked. | `crates/discord-client/src/model/message.rs:337` (`message_flags_keep_every_known_and_unknown_bit`) |
 
 ## 1d. Author and member
 
@@ -206,19 +206,19 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 
 | Req | Discord does | Today | What a caller loses | Evidence |
 |---|---|---|---|---|
-| M165 | `author` rendering format | limit | One flattened string. The username has to be parsed back out of it. | `"{display_name} (@{username})"`, or `username` alone when there is no `global_name` (`crates/discord-client/src/model.rs:216-219`). `User::from` reads only `id`, `username` and `global_name` (as `display_name`) (`crates/discord-client/src/model.rs:12-28`). |
-| M166 | `author.bot` | dropped | Bot and app messages look the same as human ones. | Grep finds no `"bot"` in the repo source. https://docs.discord.food/resources/user |
-| M167 | `author.system` | dropped | Official system messages are not marked. | Grep finds no `"system"`. https://docs.discord.food/resources/user |
-| M168 | `author.discriminator` | dropped | Legacy `name#1234` tags of bots and webhooks are lost. | Not read (the only `discriminator` is a comment at `crates/discord-client/src/session/remote_auth.rs:93`). Present in the trace author keys. |
-| M169 | `author.avatar` | dropped | Lost. | Not read (`crates/discord-client/src/model.rs:20-28`). Trace author keys. |
-| M170 | `author.banner` / `banner_color` / `accent_color` | dropped | Lost. | Not read (`crates/discord-client/src/model.rs:20-28`). Trace author keys. |
-| M171 | `author.public_flags` / `author.flags` | dropped | Staff, verified-bot and other badges are lost. | Not read. Trace author keys. |
-| M172 | `author.primary_guild` / `author.clan` | dropped | The author's server tag is lost. | Not read. Trace author keys. |
-| M173 | `author.avatar_decoration_data` / `collectibles` / `display_name_styles` | dropped | Lost. | Not read. Trace author keys. |
-| M174 | `member.nick` (author's guild nickname) | dropped | The author is named by global name, not by the name shown in that guild. | `member` is never read (M5). A `nick` field exists only on `FoundUser` (`crates/discord-client/src/inbox/reduce.rs:284-292`), filled from member search (`crates/discord-client/src/gateway/live.rs:132`). |
-| M175 | `member.roles` | dropped | The author's roles, and whether they are a moderator, are unknown. | `member` is never read (M5). |
-| M176 | `member.avatar` / `joined_at` / `communication_disabled_until` | dropped | The guild avatar, join date and timeout state are lost. | `member` is never read (M5). |
-| M177 | Webhook author identity | dropped | A webhook named like a user cannot be told apart from that user except by `author_id`. | `webhook_id` is never read (M17). Docs: messages sent by webhooks do not include `member` (https://docs.discord.food/topics/gateway-events). |
+| M165 | `author` rendering format | met | One flattened string. The username has to be parsed back out of it. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M166 | `author.bot` | met | Bot and app messages look the same as human ones. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M167 | `author.system` | met | Official system messages are not marked. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M168 | `author.discriminator` | met | Legacy `name#1234` tags of bots and webhooks are lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M169 | `author.avatar` | met | Lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M170 | `author.banner` / `banner_color` / `accent_color` | met | Lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M171 | `author.public_flags` / `author.flags` | met | Staff, verified-bot and other badges are lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M172 | `author.primary_guild` / `author.clan` | met | The author's server tag is lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M173 | `author.avatar_decoration_data` / `collectibles` / `display_name_styles` | met | Lost. | Author is a structured `MessageUser` at `crates/discord-client/src/model/wire/identity.rs:9`. |
+| M174 | `member.nick` (author's guild nickname) | met | The author is named by global name, not by the name shown in that guild. | Guild nickname takes precedence in the display author at `crates/discord-client/src/model/render/identity.rs:3`. |
+| M175 | `member.roles` | met | The author's roles, and whether they are a moderator, are unknown. | Partial guild member fields at `crates/discord-client/src/model/wire/identity.rs:43`. |
+| M176 | `member.avatar` / `joined_at` / `communication_disabled_until` | met | The guild avatar, join date and timeout state are lost. | Partial guild member fields at `crates/discord-client/src/model/wire/identity.rs:43`. |
+| M177 | Webhook author identity | met | A webhook named like a user cannot be told apart from that user except by `author_id`. | Webhook ID and structured author at `crates/discord-client/src/model/wire/message.rs:39`. |
 
 ## 1e. Attachments (only `url` is kept: `body["attachments"].items().map(|a| a["url"].string())`, `crates/discord-client/src/model.rs:233-236`; fields from https://docs.discord.food/resources/message#attachment-object)
 

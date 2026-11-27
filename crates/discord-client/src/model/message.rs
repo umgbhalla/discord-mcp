@@ -334,6 +334,19 @@ mod tests {
     }
 
     #[test]
+    fn message_flags_keep_every_known_and_unknown_bit() {
+        let flags = ((1_u64 << 20) - 1) | (1 << 52);
+        let message = Message::from(&json!({"flags": flags}));
+        assert_eq!(
+            serde_json::to_value(message).unwrap()["details"]["flags"],
+            flags
+        );
+
+        let loading = Message::from(&json!({"flags": 1 << 7}));
+        assert_eq!(loading.content, "[Bot response pending]");
+    }
+
+    #[test]
     fn media_components_polls_reactions_and_stickers_round_trip() {
         for fixture in [
             include_str!("../../tests/fixtures/discord/rest/message-attachments.json"),
@@ -354,6 +367,15 @@ mod tests {
         let attachment = &messages[0].details.attachments.value().unwrap()[0];
         assert!(attachment.is_spoiler());
         assert_eq!(attachment.expires_at(), Some(0x70db_d880));
+
+        let body = json!({
+            "attachments": [{"duration_secs": 1}],
+            "soundboard_sounds": [{"volume": 1}],
+        });
+        assert_eq!(
+            serde_json::to_value(Message::from(&body)).unwrap()["details"],
+            body
+        );
     }
 
     #[test]

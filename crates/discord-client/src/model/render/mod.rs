@@ -25,26 +25,26 @@ pub(super) fn is_forward(message: &MessageData) -> bool {
     match reference {
         Some(kind) => *kind == ReferenceType::Forward,
         None => {
-            message
-                .flags
-                .value()
-                .is_some_and(|flags| flags.contains(MessageFlags::HAS_SNAPSHOT))
-                || forward_snapshot(message).is_some()
+            has_flag(message, MessageFlags::HAS_SNAPSHOT) || forward_snapshot(message).is_some()
         }
     }
 }
 
 pub(super) fn is_reply(message: &MessageData, forwarded: bool) -> bool {
     !forwarded
-        && !message
-            .flags
-            .value()
-            .is_some_and(|flags| flags.contains(MessageFlags::IS_CROSSPOST))
+        && !has_flag(message, MessageFlags::IS_CROSSPOST)
         && match message.kind.value() {
             Some(MessageType::Reply | MessageType::ContextMenuCommand) => true,
             None => message.kind.is_missing(),
             _ => false,
         }
+}
+
+fn has_flag(message: &MessageData, flag: MessageFlags) -> bool {
+    message
+        .flags
+        .value()
+        .is_some_and(|flags| flags.contains(flag))
 }
 
 pub(super) fn display_text(message: &MessageData) -> String {
@@ -63,6 +63,12 @@ pub(super) fn display_text(message: &MessageData) -> String {
         .and_then(|question| question.text.value())
     {
         return tokens::render(text, message);
+    }
+    if has_flag(message, MessageFlags::LOADING) {
+        return "[Bot response pending]".to_owned();
+    }
+    if message.shared_client_theme.value().is_some() {
+        return "[Shared theme]".to_owned();
     }
     thread_opening_text(message).unwrap_or(rendered)
 }

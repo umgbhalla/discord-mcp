@@ -4,7 +4,7 @@ use super::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Number, Value};
 use std::collections::BTreeMap;
 
 wire_object!(Attachment {
@@ -24,7 +24,7 @@ wire_object!(Attachment {
     content_scan_version: u64,
     content_scan_metadata: ScanMetadata,
     ephemeral: bool,
-    duration_secs: f64,
+    duration_secs: Number,
     waveform: String,
     flags: u64,
     is_clip: bool,
