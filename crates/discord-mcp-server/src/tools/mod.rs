@@ -69,7 +69,9 @@ impl DiscordServer {
         Self {
             discord,
             login: Arc::default(),
-            implementation: Implementation::new(name, version),
+            // One name on every host; the title says which (HOSTS.md Q4).
+            implementation: Implementation::new(name, version)
+                .with_title(format!("{name} (local)")),
             tool_router,
             inbox,
         }

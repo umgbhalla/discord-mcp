@@ -46,7 +46,7 @@ where
             "result":{
                 "protocolVersion": legacy_version(&params),
                 "capabilities":{"tools":{"listChanged":false}},
-                "serverInfo":{"name":"discord-mcp-cloudflare","version":"0.1.0"},
+                "serverInfo":{"name":"discord-mcp","title":"discord-mcp (hosted)","version":"0.1.0"},
                 "instructions":contract::instructions(true, inbox)
             }
         })),

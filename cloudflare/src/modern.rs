@@ -163,7 +163,7 @@ where
             "instructions": contract::instructions(true, inbox),
             "ttlMs": 0,
             "cacheScope": "private",
-            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "discord-mcp-cloudflare", "version": "0.1.0"}},
+            "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "discord-mcp", "title": "discord-mcp (hosted)", "version": "0.1.0"}},
         }),
         "tools/list" => json!({
             "resultType": "complete",
