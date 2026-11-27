@@ -27,22 +27,27 @@ pub(crate) async fn with_token(
     credentials: &Credentials,
     token: &str,
 ) -> Result<String> {
-    credentials.allow_login()?;
+    let generation = credentials.begin_login()?;
     let token = credentials::clean(token)?;
-    finish(transport, credentials, token).await
+    finish(transport, credentials, generation, token).await
 }
 
-async fn finish(transport: &Transport, credentials: &Credentials, token: String) -> Result<String> {
+async fn finish(
+    transport: &Transport,
+    credentials: &Credentials,
+    generation: u64,
+    token: String,
+) -> Result<String> {
     let username = transport
         .validate_token(&token)
         .await
         .context("could not verify the new token")?;
-    credentials.save_login(token)?;
+    credentials.save_login(generation, token)?;
     Ok(username)
 }
 
 pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
-    credentials.allow_login()?;
+    let generation = credentials.begin_login()?;
     let token = remote_auth::login(transport, |step| match step {
         remote_auth::Step::Code(link, deadline) => {
             let qr = QrCode::new(&link).expect("short URL fits in a QR code");
@@ -61,7 +66,7 @@ pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -
         }
     })
     .await?;
-    finish(transport, credentials, token).await
+    finish(transport, credentials, generation, token).await
 }
 
 #[derive(Clone, Debug)]
@@ -89,7 +94,7 @@ impl LoginSession {
         transport: Arc<Transport>,
         credentials: Arc<Credentials>,
     ) -> Result<Self> {
-        credentials.allow_login()?;
+        let generation = credentials.begin_login()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
         let (tx, rx) = watch::channel((LoginStatus::Starting, None));
@@ -103,7 +108,7 @@ impl LoginSession {
             })
             .await;
             let status = match result {
-                Ok(token) => match finish(&transport, &credentials, token).await {
+                Ok(token) => match finish(&transport, &credentials, generation, token).await {
                     Ok(name) => LoginStatus::Done(name),
                     Err(e) => LoginStatus::Failed(format!("{e:#}")),
                 },

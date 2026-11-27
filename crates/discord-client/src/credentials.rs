@@ -142,16 +142,19 @@ impl Credentials {
         (*generation == expected).then(apply)
     }
 
-    pub fn allow_login(&self) -> Result<()> {
+    pub fn begin_login(&self) -> Result<u64> {
         if self.from_env {
             bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
         }
-        Ok(())
+        Ok(*self.generation())
     }
 
-    pub fn save_login(&self, token: String) -> Result<()> {
-        self.allow_login()?;
+    pub fn save_login(&self, expected: u64, token: String) -> Result<()> {
+        self.begin_login()?;
         let mut generation = self.generation();
+        if *generation != expected {
+            bail!("login changed while waiting for Discord; start a new login");
+        }
         store(&token)?;
         *generation += 1;
         (self.invalidate_gateway)();
@@ -165,8 +168,11 @@ impl Credentials {
         if *generation != expected || self.token.borrow().as_deref() != Some(previous) {
             return false;
         }
+        if clean(token).as_deref().ok() != Some(token) {
+            return false;
+        }
         if !self.from_env
-            && let Err(e) = store(token)
+            && let Err(e) = refresh_saved(previous, token)
         {
             tracing::warn!(target: "discord_mcp::gateway", "refreshed login is in memory only: {e:#}");
         }
@@ -210,6 +216,13 @@ impl Credentials {
     }
 }
 
+fn refresh_saved(previous: &str, token: &str) -> Result<()> {
+    if load_saved_token()?.as_deref() == Some(previous) {
+        store(token)?;
+    }
+    Ok(())
+}
+
 fn remove_if_saved(token: &str) -> Result<()> {
     if load_saved_token()?.as_deref() == Some(token) {
         clear_saved_login()?;
@@ -222,8 +235,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_old_login_cannot_replace_the_current_profile() {
+        let mut creds = Credentials::fixture("old");
+        creds.from_env = false;
+        let login = creds.begin_login().unwrap();
+        *creds.generation() += 1;
+        assert!(creds.save_login(login, "late".into()).is_err());
+        assert_eq!(creds.current().as_deref(), Some("old"));
+    }
+
+    #[test]
     fn rejected_env_token_fences_the_old_socket_and_leaves_keychain_alone() {
         let creds = Credentials::fixture("old");
+        assert!(!creds.refresh(0, "old", " "));
         assert!(creds.refresh(0, "old", "rotated"));
         creds.reject("old");
         assert_eq!(creds.current().as_deref(), Some("rotated"));
