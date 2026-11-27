@@ -1,12 +1,11 @@
-use std::{collections::HashSet, future::Future, time::Duration};
+use std::{future::Future, time::Duration};
 
 use futures::{
     StreamExt,
     future::{Either, select},
     pin_mut,
 };
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use wasm_bindgen::prelude::wasm_bindgen;
 use worker::{
     AbortController, AbortSignal, Delay, Env, Fetch, Fetcher, Headers, Method, Request,
@@ -14,8 +13,6 @@ use worker::{
 };
 
 pub(crate) use discord_client as model;
-use discord_client::{ValueExt, rest::Rest};
-use discord_mcp_server::reads;
 use model::inbox::read::Raw;
 
 type Result<T> = std::result::Result<T, String>;
@@ -342,70 +339,15 @@ fn status_message(status: u16) -> String {
     }
 }
 
+/// The gateway-snapshot read (`discord_unread` without the inbox). Every
+/// other hosted read goes through the shared tools in `params::read`.
 pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
     if !args.is_object() {
         return Err("Discord tool arguments must be an object".into());
     }
     let network = WORKER_ENV.with(DiscordNetwork::from_env)?;
-    let auth = Discord { token, network };
     match name {
-        "discord_get_account" => serialize(
-            reads::get_account(&Rest::new(&auth))
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_get_message" => serialize(
-            reads::get_message(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_list_guilds" => serialize(
-            reads::list_guilds(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_list_channels" => serialize(
-            reads::list_channels(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_list_dms" => serialize(
-            reads::list_dms(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_read_messages" => serialize(
-            reads::read_messages(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_search_messages" => {
-            let rest = Rest::new(&auth);
-            serialize(
-                reads::search_messages(&rest, &params(args)?, async |channel| {
-                    reads::channel_guild(&rest, channel).await
-                })
-                .await
-                .map_err(|e| rest_error(&e))?,
-            )
-        }
-        "discord_list_pins" => serialize(
-            reads::list_pins(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_recent_mentions" => serialize(
-            reads::recent_mentions(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_list_threads" => serialize(
-            reads::list_threads(&Rest::new(&auth), &params(args)?)
-                .await
-                .map_err(|e| rest_error(&e))?,
-        ),
-        "discord_find_user" => auth.find_user(args).await,
-        "discord_unread" if auth.network.binding.is_none() && !auth.network.fixture => {
+        "discord_unread" if network.binding.is_none() && !network.fixture => {
             crate::unread::unread(token, args).await
         }
         "discord_unread" => {
@@ -413,156 +355,4 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
         }
         _ => Err("Unknown Discord read tool".into()),
     }
-}
-
-struct Discord<'a> {
-    token: &'a str,
-    network: DiscordNetwork,
-}
-
-/// Shared read tools reach Discord through this read-only port.
-impl discord_client::platform::Http for Discord<'_> {
-    async fn send(&self, request: discord_client::platform::Request) -> anyhow::Result<Raw> {
-        anyhow::ensure!(
-            request.method == discord_client::platform::Method::Get,
-            "the hosted reader only reads from Discord"
-        );
-        self.network
-            .get(self.token, &request.path, &request.query)
-            .await
-            .map_err(anyhow::Error::msg)
-    }
-}
-
-/// Contract-validated arguments as a shared read tool's parameter type.
-fn params<P: serde::de::DeserializeOwned>(args: &Value) -> Result<P> {
-    serde_json::from_value(args.clone()).map_err(|e| format!("Invalid tool arguments: {e}"))
-}
-
-/// Keeps the hosted error wording for failures from the shared reads.
-fn rest_error(error: &anyhow::Error) -> String {
-    use discord_client::rest::RestError;
-    match error.downcast_ref::<RestError>() {
-        Some(RestError::RateLimited { retry_after, .. }) => rate_limit(*retry_after),
-        Some(RestError::Indexing { .. }) => {
-            "Discord is still indexing these messages. Retry the search shortly.".into()
-        }
-        Some(RestError::Http { message, .. }) => message.clone(),
-        None => format!("{error:#}"),
-    }
-}
-
-impl Discord<'_> {
-    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
-        let response = self.network.get(self.token, path, query).await?;
-        match response.status {
-            200 => Ok(response.body),
-            202 => {
-                Err("Discord is still indexing these messages. Retry the search shortly.".into())
-            }
-            429 => Err(rate_limit(response.retry_after)),
-            status => Err(status_message(status)),
-        }
-    }
-
-    async fn find_user(&self, args: &Value) -> Result<Value> {
-        let query = optional_str(args, "query")?.ok_or("query is required")?;
-        if query.trim().is_empty() {
-            return Err("query must contain a name".into());
-        }
-        let guild = optional_id(args, "guild_id")?;
-        let name = query.to_lowercase();
-        let relationships = self.get("/users/@me/relationships", &[]).await?;
-        let dms = self.get("/users/@me/channels", &[]).await?;
-        let members = if let Some(guild) = guild {
-            let q = [("query", query.into()), ("limit", "25".into())];
-            self.get(&format!("/guilds/{guild}/members/search"), &q)
-                .await?
-        } else {
-            json!([])
-        };
-        let friends = array(&relationships)?
-            .iter()
-            .filter(|r| r["type"] == 1)
-            .map(|r| (&r["user"], None));
-        let partners = array(&dms)?
-            .iter()
-            .flat_map(|dm| dm["recipients"].items())
-            .map(|user| (user, None));
-        let members = array(&members)?
-            .iter()
-            .map(|member| (&member["user"], member["nick"].as_str()));
-        let mut seen = HashSet::new();
-        let users = friends
-            .chain(partners)
-            .chain(members)
-            .filter_map(|(user, nick)| {
-                let id = user["id"].as_str()?;
-                let username = user["username"].as_str()?;
-                let display = user["global_name"].as_str();
-                if [Some(username), display, nick]
-                    .into_iter()
-                    .flatten()
-                    .any(|value| value.to_lowercase().starts_with(&name))
-                    && seen.insert(id)
-                {
-                    Some(FoundUser {
-                        id,
-                        username,
-                        display_name: display,
-                        nick,
-                    })
-                } else {
-                    None
-                }
-            });
-        list("users", users.take(25))
-    }
-}
-
-#[derive(Serialize)]
-struct FoundUser<'a> {
-    id: &'a str,
-    username: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    nick: Option<&'a str>,
-}
-
-fn array(value: &Value) -> Result<&[Value]> {
-    value
-        .as_array()
-        .map(Vec::as_slice)
-        .ok_or_else(|| "Discord returned an unexpected response".into())
-}
-
-fn serialize(value: impl Serialize) -> Result<Value> {
-    serde_json::to_value(value).map_err(|_| "Could not format Discord response".into())
-}
-
-fn list<T: Serialize>(key: &str, values: impl IntoIterator<Item = T>) -> Result<Value> {
-    Ok(json!({ (key): serialize(values.into_iter().collect::<Vec<_>>())? }))
-}
-
-fn optional_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
-    match &args[key] {
-        Value::Null => Ok(None),
-        Value::String(value) => Ok(Some(value)),
-        _ => Err(format!("{key} must be a string")),
-    }
-}
-
-fn checked_id<'a>(value: &'a str, key: &str) -> Result<&'a str> {
-    if value.bytes().all(|byte| byte.is_ascii_digit()) && value.parse::<u64>().is_ok() {
-        Ok(value)
-    } else {
-        Err(format!("{key} must be a Discord ID"))
-    }
-}
-
-fn optional_id<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
-    optional_str(args, key)?
-        .map(|id| checked_id(id, key))
-        .transpose()
 }

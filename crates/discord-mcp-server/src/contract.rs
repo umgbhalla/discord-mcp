@@ -294,6 +294,35 @@ impl ToolFailure {
     }
 }
 
+impl ToolFailure {
+    /// The tool error for a failure from the shared reads: a Discord response
+    /// keeps its status, code and delay; anything else keeps its message.
+    pub fn from_error(error: &anyhow::Error) -> Self {
+        use discord_client::rest::RestError;
+        match error.downcast_ref::<RestError>() {
+            Some(RestError::RateLimited {
+                retry_after,
+                global,
+                ..
+            }) => Self::upstream(429, &json!({ "global": global }), None, *retry_after),
+            Some(RestError::Indexing {
+                retry_after, code, ..
+            }) => Self::upstream(202, &json!({ "code": code }), None, *retry_after),
+            Some(RestError::Http {
+                status,
+                code,
+                message,
+            }) => Self::upstream(
+                *status,
+                &json!({ "code": code }),
+                Some(message.clone()),
+                None,
+            ),
+            None => Self::from(format!("{error:#}")),
+        }
+    }
+}
+
 impl From<String> for ToolFailure {
     fn from(message: String) -> Self {
         Self {
