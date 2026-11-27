@@ -1,4 +1,5 @@
 //! Gateway URL and payload negotiation for JSON sockets.
+use super::encoding::Encoding;
 use anyhow::{Result, bail};
 use flate2::{Decompress, FlushDecompress};
 use serde_json::Value;
@@ -22,11 +23,24 @@ impl CompressionMode {
         }
     }
 
-    pub(super) fn query(self) -> &'static str {
-        match self {
-            Self::Stream => "/?encoding=json&v=9&compress=zlib-stream",
-            Self::Payload | Self::None => "/?encoding=json&v=9",
+    pub(super) fn query(self, encoding: Encoding) -> Result<String> {
+        if self == Self::Payload && encoding == Encoding::Etf {
+            bail!("zlib-payload is available only with JSON encoding");
         }
+        let compression = if self == Self::Stream {
+            "&compress=zlib-stream"
+        } else {
+            ""
+        };
+        let version = match std::env::var("DISCORD_MCP_GATEWAY_VERSION").as_deref() {
+            Ok("10") => 10,
+            Ok("9") | Err(std::env::VarError::NotPresent) => 9,
+            _ => bail!("DISCORD_MCP_GATEWAY_VERSION expects 9 or 10"),
+        };
+        Ok(format!(
+            "/?encoding={}&v={version}{compression}",
+            encoding.name()
+        ))
     }
 }
 
@@ -62,7 +76,12 @@ impl Inflater {
         Ok(Some(out))
     }
 
-    pub(super) fn decode(&mut self, frame: &[u8], mode: CompressionMode) -> Result<Option<Value>> {
+    pub(super) fn decode(
+        &mut self,
+        frame: &[u8],
+        mode: CompressionMode,
+        encoding: Encoding,
+    ) -> Result<Option<Value>> {
         let bytes = match mode {
             CompressionMode::Stream => {
                 let Some(bytes) = self.stream(frame)? else {
@@ -76,9 +95,9 @@ impl Inflater {
                 }
                 inflate(&mut Decompress::new(true), frame, true)?
             }
-            CompressionMode::None => return Ok(Some(serde_json::from_slice(frame)?)),
+            CompressionMode::None => return Ok(Some(encoding.decode(frame)?)),
         };
-        Ok(Some(serde_json::from_slice(&bytes)?))
+        Ok(Some(encoding.decode(&bytes)?))
     }
 }
 
@@ -143,18 +162,22 @@ mod tests {
                 .compress_vec(bytes.as_bytes(), &mut frame, FlushCompress::Finish)
                 .unwrap();
             let got = decoder
-                .decode(&frame, CompressionMode::Payload)
+                .decode(&frame, CompressionMode::Payload, Encoding::Json)
                 .unwrap()
                 .unwrap();
             assert_eq!(got["s"], seq);
             assert!(
                 decoder
-                    .decode(&frame[..frame.len() - 1], CompressionMode::Payload)
+                    .decode(
+                        &frame[..frame.len() - 1],
+                        CompressionMode::Payload,
+                        Encoding::Json
+                    )
                     .is_err()
             );
             assert_eq!(
                 decoder
-                    .decode(bytes.as_bytes(), CompressionMode::None)
+                    .decode(bytes.as_bytes(), CompressionMode::None, Encoding::Json)
                     .unwrap()
                     .unwrap(),
                 got

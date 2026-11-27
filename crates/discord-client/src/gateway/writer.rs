@@ -56,7 +56,7 @@ pub(super) struct Writer {
 
 impl Writer {
     pub(super) fn claim(account: u64, token: &str) -> Result<Self> {
-        Self::claim_in(&data_dir()?, account, token)
+        Self::claim_in(&crate::data_dir()?, account, token)
     }
 
     pub(super) fn claim_in(dir: &Path, account: u64, token: &str) -> Result<Self> {
@@ -143,27 +143,6 @@ impl Writer {
 
     pub(super) fn account(&self) -> u64 {
         self.account
-    }
-}
-
-/// `DISCORD_MCP_DATA_DIR`, or the platform's per-user data directory.
-pub fn data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("DISCORD_MCP_DATA_DIR").filter(|s| !s.is_empty()) {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Application Support"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".local/share")))
-    };
-    match base {
-        Some(base) => Ok(base.join("discord-mcp")),
-        None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
     }
 }
 

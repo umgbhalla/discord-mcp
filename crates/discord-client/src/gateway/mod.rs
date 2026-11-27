@@ -4,11 +4,11 @@
 //! <https://docs.discord.food/gateway/using-gateway>
 
 mod compression;
+mod encoding;
 mod live;
 mod members;
 pub use members::MemberFilter;
 mod writer;
-pub use writer::data_dir;
 
 use std::{
     collections::VecDeque,
@@ -20,6 +20,7 @@ use std::{
 };
 
 use self::compression::{CompressionMode, Inflater};
+use self::encoding::Encoding;
 use anyhow::{Context, Result};
 use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
@@ -288,6 +289,11 @@ impl Gateway {
                 (generation, epoch),
             )
             .await;
+            let healthy_uptime = if self.live.is_ready() {
+                started.elapsed()
+            } else {
+                Duration::ZERO
+            };
             self.inbox.disconnected();
             self.live.disconnected();
             let end = match result {
@@ -304,22 +310,39 @@ impl Gateway {
                     End::Reconnect
                 }
             };
-            let delay =
-                match supervisor.disconnected(&mut session, end, started.elapsed(), jitter()) {
-                    Recovery::RetryAfter(delay) => delay,
-                    Recovery::Stopped => continue,
-                    Recovery::RejectCredential => {
-                        credentials.reject_generation(generation);
-                        continue;
-                    }
-                    Recovery::Halt(reason) => {
-                        tracing::warn!(target: "discord_mcp::gateway", "{reason}");
-                        self.live.fail(reason);
-                        writer = None;
-                        blocked = true;
-                        continue;
-                    }
-                };
+            let had_cursor = session.resume_origin().is_some();
+            let recovery = supervisor.disconnected(&mut session, end, healthy_uptime, jitter());
+            if had_cursor
+                && session.resume_origin().is_none()
+                && let Some(store) = self.inbox.view().live_store()
+                && let Err(error) = store.invalidate_gateway()
+            {
+                self.live.fail(format!(
+                    "could not invalidate the Gateway checkpoint: {error:#}"
+                ));
+                blocked = true;
+                writer = None;
+                // Credential rejection must still clear the login when SQLite is unavailable.
+                if recovery == Recovery::RejectCredential {
+                    credentials.reject_generation(generation);
+                }
+                continue;
+            }
+            let delay = match recovery {
+                Recovery::RetryAfter(delay) => delay,
+                Recovery::Stopped => continue,
+                Recovery::RejectCredential => {
+                    credentials.reject_generation(generation);
+                    continue;
+                }
+                Recovery::Halt(reason) => {
+                    tracing::warn!(target: "discord_mcp::gateway", "{reason}");
+                    self.live.fail(reason);
+                    writer = None;
+                    blocked = true;
+                    continue;
+                }
+            };
             tokio::select! {
                 () = tokio::time::sleep(delay) => (),
                 _ = wants.token.changed() => (),
@@ -382,6 +405,14 @@ async fn connect(
         Ok(mode) => mode,
         Err(e) => return Ok(End::Halt(e.to_string())),
     };
+    let encoding = match Encoding::configured() {
+        Ok(encoding) => encoding,
+        Err(e) => return Ok(End::Halt(e.to_string())),
+    };
+    let query = match compression.query(encoding) {
+        Ok(query) => query,
+        Err(e) => return Ok(End::Halt(e.to_string())),
+    };
     let threshold = match std::env::var("DISCORD_MCP_GATEWAY_LARGE_THRESHOLD") {
         Ok(value) => match large_threshold(Some(&value)) {
             Ok(value) => value,
@@ -394,14 +425,13 @@ async fn connect(
             ));
         }
     };
+    let resume_host = session.resume_origin().is_some();
     let open = async {
         let origin = match session.resume_origin() {
             Some(origin) => origin,
             None => transport.gateway_origin().await?,
         };
-        transport
-            .websocket(&format!("{origin}{}", compression.query()))
-            .await
+        transport.websocket(&format!("{origin}{query}")).await
     };
     let ws = tokio::select! {
         biased;
@@ -412,6 +442,8 @@ async fn connect(
         ws,
         inflater: Inflater::new(),
         compression,
+        encoding,
+        resume_host,
         transport,
         credentials,
         live,
@@ -461,6 +493,8 @@ struct Connection<'a, S> {
     ws: S,
     inflater: Inflater,
     compression: CompressionMode,
+    encoding: Encoding,
+    resume_host: bool,
     transport: &'a Transport,
     credentials: &'a Credentials,
     live: &'a Live,
@@ -487,6 +521,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
         if hello["op"] != op::HELLO {
             return Err(anyhow::anyhow!("expected Gateway HELLO").context(Malformed));
         }
+        trace_servers("HELLO", &hello["d"]);
         let interval = hello["d"]["heartbeat_interval"]
             .as_u64()
             .filter(|ms| *ms > 0)
@@ -538,7 +573,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 return Ok(self.stop(1000).await);
             }
             self.expire_sent();
-            let can_send = self.live.is_ready() && self.sent.len() < 118;
+            let ready = self.live.is_ready();
+            let can_send = ready && self.sent.len() < 118;
+            let next_slot = self.sent.front().map(|at| *at + Duration::from_secs(60));
             tokio::select! {
                 biased;
                 _ = wants.token.changed() => (),
@@ -560,6 +597,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
                     self.close(4000).await;
                     return Ok(End::Reconnect);
                 }
+                () = tokio::time::sleep_until(next_slot.unwrap_or(handshake_deadline)), if ready && !can_send => (),
                 Some(command) = wants.commands.recv(), if can_send => {
                     if self.live.pending(&command) {
                         self.send(op::REQUEST_GUILD_MEMBERS, command["d"].clone()).await?;
@@ -586,10 +624,15 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             self.inbox.disconnected();
                             let resumable = payload["d"].as_bool()
                                 .context("INVALID_SESSION needs a boolean").context(Malformed)?;
-                            let was_resuming = session.resume_origin().is_some();
-                            if was_resuming {
+                            if self.resume_host || (resumable && session.resume_origin().is_some()) {
                                 self.close(4000).await;
                                 return Ok(End::InvalidSession(resumable));
+                            }
+                            if !resumable && session.resume_origin().is_some() {
+                                session.invalid_session(false);
+                                if let Some(store) = self.inbox.view().live_store() {
+                                    store.invalidate_gateway()?;
+                                }
                             }
                             if identify_at.is_none() {
                                 let wait = self.supervisor.invalid_session_delay(session, resumable, jitter());
@@ -630,6 +673,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
     ) -> Result<Option<End>> {
         let event = payload["t"]
             .as_str()
+            .filter(|s| !s.is_empty())
             .context("dispatch needs an event name")
             .context(Malformed)?;
         let seq = payload["s"]
@@ -638,6 +682,11 @@ impl<S: GatewaySocket> Connection<'_, S> {
             .context(Malformed)?;
         let data = &payload["d"];
         if event == "READY" {
+            if data["user"]["bot"] == true {
+                return Ok(Some(End::Halt(
+                    "personal inbox and read state require a Discord user account".into(),
+                )));
+            }
             let account = data["user"]["id"]
                 .as_str()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -657,24 +706,8 @@ impl<S: GatewaySocket> Connection<'_, S> {
                     Err(e) => return Ok(Some(End::Halt(e.to_string()))),
                 };
             }
-            if let Some(refreshed) = data["auth_token"]
-                .as_str()
-                .filter(|s| !s.is_empty() && *s != self.token)
-                && self
-                    .credentials
-                    .refresh(self.generation, &self.token, refreshed)
-            {
-                refreshed.clone_into(&mut self.token);
-                if let Some(lease) = writer
-                    && let Err(error) = lease.refresh(refreshed)
-                {
-                    return Ok(Some(End::Halt(format!(
-                        "could not persist the refreshed credential generation: {error:#}"
-                    ))));
-                }
-            }
         }
-        let Some(lease) = writer.as_ref() else {
+        let Some(lease) = writer.as_mut() else {
             return Ok(Some(End::Reconnect));
         };
         let outcome = self.credentials.with_generation(self.generation, || {
@@ -684,27 +717,83 @@ impl<S: GatewaySocket> Connection<'_, S> {
                 seq,
                 lease.credential_generation(),
                 lease.generation(),
-                |_| {
-                    let ops = self.live.handle(event, data);
-                    self.inbox.dispatch(Some(seq), &ops);
-                    if event == "RESUMED" {
-                        self.inbox.resumed();
-                    }
-                    if matches!(event, "READY" | "RESUMED") {
-                        self.live.mark_ready();
-                    }
-                    Ok::<_, anyhow::Error>(())
+                |checkpoint| {
+                    let durable = self.inbox.enabled();
+                    self.live
+                        .commit(event, data, durable && checkpoint.is_some(), |ops| {
+                            if let Some(checkpoint) = checkpoint {
+                                self.inbox
+                                    .dispatch_checkpoint(Some(seq), ops, Some(checkpoint))?;
+                            } else {
+                                // Older READY payloads can omit the resume URL. Keep
+                                // the sequence-only inbox usable on this connection.
+                                self.inbox.dispatch(Some(seq), ops);
+                                if durable && !self.inbox.view().healthy {
+                                    anyhow::bail!(
+                                        "could not commit the non-resumable inbox dispatch"
+                                    );
+                                }
+                            }
+                            if event == "RESUMED" {
+                                trace_servers(event, data);
+                                self.inbox.resumed();
+                            }
+                            Ok(())
+                        })
                 },
             )
         });
-        match outcome.transpose()? {
+        let outcome = match outcome.transpose() {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                tracing::warn!(target: "discord_mcp::gateway", "inbox rejected {event} at sequence {seq}: {error:#}");
+                let view = self.inbox.view();
+                if let Some(store) = view.live_store() {
+                    match store.resume_state() {
+                        Ok(Some((id, checkpoint, state)))
+                            if id == view.session && session.matches_committed(&checkpoint) =>
+                        {
+                            self.live.restore(state);
+                            return Ok(Some(End::Reconnect));
+                        }
+                        Err(e) => {
+                            tracing::warn!(target: "discord_mcp::gateway", "could not restore committed inbox state: {e:#}");
+                        }
+                        _ => (),
+                    }
+                }
+                *session = GatewaySession::default();
+                return Ok(Some(End::Reconnect));
+            }
+        };
+        match outcome {
             None => Ok(Some(End::Stopped)),
             Some(Sequence::Fenced) => Ok(Some(End::Halt(
                 "Gateway writer lost its account lease".to_owned(),
             ))),
             Some(Sequence::Gap) => {
                 *session = GatewaySession::default();
+                if let Some(store) = self.inbox.view().live_store() {
+                    store.invalidate_gateway()?;
+                }
                 Ok(Some(End::Reconnect))
+            }
+            Some(Sequence::Apply) if event == "READY" => {
+                if let Some(refreshed) = data["auth_token"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && *s != self.token)
+                    && self
+                        .credentials
+                        .refresh(self.generation, &self.token, refreshed)
+                {
+                    refreshed.clone_into(&mut self.token);
+                    if let Err(error) = lease.refresh(refreshed) {
+                        return Ok(Some(End::Halt(format!(
+                            "could not persist the refreshed credential generation: {error:#}"
+                        ))));
+                    }
+                }
+                Ok(None)
             }
             Some(Sequence::Apply | Sequence::Duplicate) => Ok(None),
         }
@@ -742,12 +831,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
         self.sent.push_back(Instant::now());
         tracing::debug!(target: "discord_mcp::gateway", "send op {op}");
         let payload = json!({ "op": op, "d": data });
-        tokio::time::timeout(
-            self.timeout,
-            self.ws.send(Message::text(payload.to_string())),
-        )
-        .await
-        .context("Gateway send timed out")??;
+        tokio::time::timeout(self.timeout, self.ws.send(self.encoding.message(&payload)?))
+            .await
+            .context("Gateway send timed out")??;
         Ok(())
     }
 
@@ -756,17 +842,37 @@ impl<S: GatewaySocket> Connection<'_, S> {
         match self.ws.recv().await {
             Some(Ok(Message::Binary(bytes))) => self
                 .inflater
-                .decode(&bytes, self.compression)
+                .decode(&bytes, self.compression, self.encoding)
                 .context(Malformed),
-            Some(Ok(Message::Text(text))) => Ok(Some(
-                serde_json::from_str(text.as_str()).context(Malformed)?,
-            )),
+            Some(Ok(Message::Text(text))) => {
+                anyhow::ensure!(self.encoding == Encoding::Json, Malformed);
+                Ok(Some(
+                    serde_json::from_str(text.as_str()).context(Malformed)?,
+                ))
+            }
             Some(Ok(Message::Close(frame))) => {
                 Err(Closed(frame.map_or(1005, |f| f.code.into())).into())
             }
-            Some(Ok(_)) => Ok(None),
+            // wreq queues the matching Pong on receipt of a Ping and flushes
+            // it on the next read or write. Neither control frame is an op 11.
+            Some(Ok(Message::Ping(_))) => {
+                tracing::trace!(target: "discord_mcp::gateway", "WebSocket Ping");
+                Ok(None)
+            }
+            Some(Ok(Message::Pong(_))) => {
+                tracing::trace!(target: "discord_mcp::gateway", "WebSocket Pong");
+                Ok(None)
+            }
             Some(Err(e)) => Err(e).context("gateway read failed"),
             None => Err(Closed(1006).into()),
+        }
+    }
+}
+
+fn trace_servers(event: &str, data: &Value) {
+    if let Some(servers) = data["_trace"].as_array() {
+        for server in servers.iter().filter_map(Value::as_str) {
+            tracing::trace!(target: "discord_mcp::gateway", event, server, "Gateway trace");
         }
     }
 }
@@ -792,6 +898,7 @@ mod tests {
 
     #[derive(Default)]
     struct FixtureSocket {
+        etf: bool,
         events: VecDeque<Value>,
         sent: Vec<Value>,
         closes: Vec<u16>,
@@ -803,6 +910,9 @@ mod tests {
                 Message::Text(text) => serde_json::from_str(text.as_str())
                     .map(|value| self.sent.push(value))
                     .map_err(Into::into),
+                Message::Binary(bytes) => Encoding::Etf
+                    .decode(&bytes)
+                    .map(|packet| self.sent.push(packet)),
                 Message::Close(Some(close)) => {
                     self.closes.push(close.code.into());
                     Ok(())
@@ -814,10 +924,87 @@ mod tests {
 
         async fn recv(&mut self) -> Option<Result<Message>> {
             match self.events.pop_front() {
+                Some(event) if self.etf => Some(Encoding::Etf.message(&event)),
                 Some(event) => Some(Ok(Message::text(event.to_string()))),
                 None => std::future::pending().await,
             }
         }
+    }
+
+    #[tokio::test]
+    async fn native_dispatch_rolls_back_the_live_projection_and_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("discord-rollback-{}", OsRng.next_u64()));
+        let mut writer = Some(writer::Writer::claim_in(&dir, 42, "fixture").unwrap());
+        let credentials = Credentials::fixture("fixture");
+        let transport = Transport::new().unwrap();
+        let inbox = Inbox::new();
+        inbox.enable(dir.clone());
+        let (live, _commands) = Live::new();
+        let mut host = GatewaySupervisor::default();
+        let mut connection = Connection {
+            ws: FixtureSocket {
+                etf: true,
+                ..FixtureSocket::default()
+            },
+            compression: CompressionMode::None,
+            encoding: Encoding::Etf,
+            resume_host: false,
+            inflater: Inflater::new(),
+            transport: &transport,
+            credentials: &credentials,
+            live: &live,
+            inbox: &inbox,
+            token: "fixture".into(),
+            generation: 0,
+            timeout: Duration::from_secs(2),
+            threshold: None,
+            sent: VecDeque::new(),
+            supervisor: &mut host,
+        };
+        let mut bot_writer = None;
+        assert!(matches!(
+            connection.dispatch(&json!({"t":"READY","s":1,"d":{"user":{"id":"43","bot":true}}}), &mut GatewaySession::default(), &mut bot_writer).unwrap(),
+            Some(End::Halt(reason)) if reason.contains("user account")
+        ));
+        assert!(bot_writer.is_none());
+        let ready = json!({"t":"READY","s":5,"d":{"user":{"id":"42"},"session_id":"baseline","resume_gateway_url":"wss://gateway.discord.gg"}});
+        connection.ws.events.push_back(ready);
+        let ready = connection.read().await.unwrap().unwrap();
+        connection.send(op::HEARTBEAT, Value::Null).await.unwrap();
+        assert_eq!(connection.ws.sent, [json!({"op":1,"d":null})]);
+        let mut session = GatewaySession::default();
+        assert!(
+            connection
+                .dispatch(&ready, &mut session, &mut writer)
+                .unwrap()
+                .is_none()
+        );
+        let db = rusqlite::Connection::open(dir.join("inbox-42.sqlite")).unwrap();
+        db.execute_batch("CREATE TRIGGER fail_commit BEFORE INSERT ON sync_checkpoint BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END").unwrap();
+        let member = json!({"t":"USER_UPDATE","s":6,"d":{"id":"42","username":"uncommitted"}});
+        assert_eq!(
+            connection
+                .dispatch(&member, &mut session, &mut writer)
+                .unwrap(),
+            Some(End::Reconnect)
+        );
+        assert_eq!(session.sequence(), Some(5));
+        assert!(!live.is_ready());
+        assert!(live.find_known_users("uncommitted").is_empty());
+        let store = inbox.view().store.unwrap();
+        assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 5);
+        db.execute_batch("DROP TRIGGER fail_commit").unwrap();
+        let resumed = json!({"t":"RESUMED","s":6,"d":{}});
+        assert!(
+            connection
+                .dispatch(&resumed, &mut session, &mut writer)
+                .unwrap()
+                .is_none()
+        );
+        assert!(live.is_ready());
+        assert_eq!(store.gateway_checkpoint().unwrap().unwrap().sequence(), 6);
+        drop((store, db, inbox, writer));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -835,6 +1022,8 @@ mod tests {
         let mut connection = Connection {
             ws: FixtureSocket::default(),
             compression: CompressionMode::Stream,
+            encoding: Encoding::Json,
+            resume_host: false,
             inflater: Inflater::new(),
             transport: &transport,
             credentials: &credentials,
@@ -893,6 +1082,7 @@ mod tests {
             writer.as_ref().unwrap().generation(),
         )
         .unwrap();
+        connection.resume_host = true;
         connection.identify_or_resume(&mut session).await.unwrap();
         assert_eq!(
             connection.ws.sent.last().unwrap(),
