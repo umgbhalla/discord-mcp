@@ -71,10 +71,10 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
                     ws.send(text(&proof)).await?;
                 }
                 "pending_remote_init" => {
-                    fingerprint = msg["fingerprint"]
+                    msg["fingerprint"]
                         .as_str()
                         .context("remote auth gateway sent no fingerprint")?
-                        .to_owned();
+                        .clone_into(&mut fingerprint);
                     // The QR code must point at our key, or someone else's
                     // session would get the login.
                     if fingerprint != URL_SAFE_NO_PAD.encode(Sha256::digest(public_key.as_bytes()))

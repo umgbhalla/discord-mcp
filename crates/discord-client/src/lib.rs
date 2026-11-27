@@ -80,7 +80,7 @@ impl Discord {
         let observer = gateway.clone();
         Ok(Self {
             credentials: Arc::new(Credentials::load(profile, move || {
-                observer.credentials_changed()
+                observer.credentials_changed();
             })?),
             transport: Arc::new(Transport::new()?),
             gateway,
