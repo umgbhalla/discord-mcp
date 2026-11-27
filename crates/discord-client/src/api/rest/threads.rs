@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::validate_id;
 use super::{
     Query, ReadObject, bounded, decode, ids, limit, messages::UserPage, search::SortOrder,
 };
@@ -234,6 +235,7 @@ pub struct ForumPost {
 impl Discord {
     /// Compatibility projection for the existing MCP tool.
     pub async fn threads(&self, channel_id: &str, query: &Query) -> Result<Vec<Thread>> {
+        validate_id(channel_id)?;
         validate_search(query)?;
         let page = self
             .fetch_threads(&format!("/channels/{channel_id}/threads/search"), query)
@@ -348,5 +350,53 @@ impl Discord {
 
     async fn fetch_threads(&self, path: &str, query: &Query) -> Result<ThreadPage> {
         ThreadPage::decode(self.get(path, query).await?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forum_threads_preserve_post_bodies_tags_and_members() {
+        let raw = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/thread-search.json"
+        ))
+        .unwrap();
+        let page = ThreadPage::decode(raw).unwrap();
+        let thread = &page.threads[0];
+        assert_eq!(thread.thread.raw["applied_tags"][0], "1985523115622400016");
+        assert_eq!(
+            thread.first_message.as_ref().unwrap().raw["content"],
+            "Fixture forum starter"
+        );
+        assert!(page.members[0].extra["mute_config"].is_null());
+    }
+
+    #[test]
+    fn archived_thread_cursor_uses_time_or_id_by_route() {
+        let raw = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/d3b-archived-thread-page.json"
+        ))
+        .unwrap();
+        let page = ThreadPage::decode(raw).unwrap();
+        let public = ArchivedThreads::Public { before: None }
+            .next(&page)
+            .unwrap()
+            .unwrap();
+        let (path, query) = public.request(10, Some(2)).unwrap();
+        assert_eq!(path, "/channels/10/threads/archived/public");
+        assert_eq!(
+            query.value("before"),
+            Some("2030-01-01T12:00:00.000000+00:00")
+        );
+
+        let joined = ArchivedThreads::JoinedPrivate { before: None }
+            .next(&page)
+            .unwrap()
+            .unwrap();
+        let (path, query) = joined.request(10, Some(100)).unwrap();
+        assert_eq!(path, "/channels/10/users/@me/threads/archived/private");
+        assert_eq!(query.value("before"), Some("1985523115622400006"));
     }
 }

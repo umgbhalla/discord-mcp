@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::{Query, ReadObject, bounded, decode, ids, limit};
+use super::{Query, ReadObject, bounded, decode, ids, limit, validate_id};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -356,6 +356,7 @@ impl MessageSearchPage {
             "search response omitted messages"
         );
         let hits = search_hits(&raw)
+            .filter(|(hit, _)| hit["hit"] != false)
             .map(|(hit, context)| MessageSearchHit {
                 message: ReadObject::new(hit.clone()),
                 context: context.into_iter().cloned().map(ReadObject::new).collect(),
@@ -515,8 +516,14 @@ impl Discord {
         query: &Query,
     ) -> Result<SearchResult> {
         let path = match (guild_id, channel_id) {
-            (Some(guild), _) => format!("/guilds/{guild}/messages/search"),
-            (None, Some(channel)) => format!("/channels/{channel}/messages/search"),
+            (Some(guild), _) => {
+                validate_id(guild)?;
+                format!("/guilds/{guild}/messages/search")
+            }
+            (None, Some(channel)) => {
+                validate_id(channel)?;
+                format!("/channels/{channel}/messages/search")
+            }
             (None, None) => bail!("search needs guild_id or channel_id"),
         };
         for (key, max) in [("limit", 25), ("offset", 9975), ("slop", 100)] {
@@ -591,4 +598,116 @@ fn validate_scope(scope: SearchScope, channel_ids: &[u64]) -> Result<()> {
         "channel filters require guild search"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_respect_timezone_milliseconds_and_snowflake_limits() {
+        assert_eq!(
+            search_bound("2030-02-28T23:59:59.123456-03:30").unwrap(),
+            search_bound("2030-03-01T03:29:59.123Z").unwrap()
+        );
+        assert_eq!(search_bound("2014-12-31T23:00:00-01:00").unwrap(), "0");
+        assert_eq!(search_bound("2015-01-01T00:00:00.001Z").unwrap(), "4194304");
+        assert!(search_bound("2030-02-29T00:00:00Z").is_err());
+        assert!(search_bound("9999-01-01").is_err());
+    }
+
+    #[test]
+    fn search_serializes_arrays_as_repeated_query_keys_and_resolves_me() {
+        let query = SearchFilters {
+            limit: Some(1),
+            offset: Some(9975),
+            pinned: Some(false),
+            mentions: vec![Mention::Me, Mention::User(42)],
+            has: vec!["poll".into(), "-snapshot".into()],
+            contents: vec![SearchTerm {
+                slop: 3,
+                text: "hello | world".into(),
+            }],
+            ..Default::default()
+        }
+        .query(Some("55"))
+        .unwrap();
+        let client = wreq::Client::new();
+        let request = client
+            .get("https://fixture.invalid/")
+            .query(&query.0)
+            .build()
+            .unwrap();
+        let pairs: Vec<_> = request.url().query_pairs().collect();
+        assert_eq!(
+            pairs
+                .iter()
+                .filter(|(key, _)| key == "mentions")
+                .map(|(_, value)| value.as_ref())
+                .collect::<Vec<_>>(),
+            ["55", "42"]
+        );
+        assert_eq!(query.value("pinned"), Some("false"));
+        assert_eq!(query.value("contents"), Some("3|hello | world"));
+        assert!(
+            SearchFilters {
+                offset: Some(9976),
+                ..Default::default()
+            }
+            .query(None)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn search_keeps_marked_hits_and_context() {
+        let raw: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/search-legacy-context.json"
+        ))
+        .unwrap();
+        let group = raw["messages"][0].as_array().unwrap();
+        let marked = group.iter().find(|m| m["hit"] == true).unwrap();
+        assert_ne!(&group[0], marked);
+        let page = MessageSearchPage::decode(raw.clone()).unwrap();
+        assert_eq!(&page.hits[0].message.raw, marked);
+        assert_eq!(page.hits[0].context.len(), group.len() - 1);
+        assert_eq!(page.raw, raw);
+    }
+
+    #[test]
+    fn tab_cursors_round_trip_without_an_offset() {
+        let raw = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/search-tabs.json"
+        ))
+        .unwrap();
+        let mut result = TabSearchResults::decode(raw).unwrap();
+        let cursor = result
+            .tabs
+            .remove(&TabName::Messages)
+            .unwrap()
+            .cursor
+            .unwrap();
+        let mut query = TabSearchQuery {
+            tabs: [(
+                TabName::Messages,
+                SearchTab {
+                    filters: SearchFilters::default(),
+                    cursor: Some(cursor),
+                },
+            )]
+            .into(),
+            track_exact_total_hits: Some(true),
+            ..Default::default()
+        };
+        let body = query.body(SearchScope::AllPrivateChannels, None).unwrap();
+        assert_eq!(body["tabs"]["messages"]["cursor"]["type"], "timestamp");
+        assert_eq!(body["track_exact_total_hits"], true);
+        query
+            .tabs
+            .get_mut(&TabName::Messages)
+            .unwrap()
+            .filters
+            .offset = Some(0);
+        assert!(query.body(SearchScope::AllPrivateChannels, None).is_err());
+    }
 }

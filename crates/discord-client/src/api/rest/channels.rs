@@ -1,4 +1,4 @@
-use super::{Query, ReadObject, bounded, decode, objects};
+use super::{Query, ReadObject, bounded, decode, objects, validate_id};
 use anyhow::{Result, ensure};
 
 use crate::{
@@ -23,6 +23,7 @@ struct WireMessageRequest {
 impl Discord {
     /// See [`model::sidebar_order`].
     pub async fn channels(&self, guild_id: &str, query: Option<&str>) -> Result<Vec<Channel>> {
+        validate_id(guild_id)?;
         let channels = self
             .get(&format!("/guilds/{guild_id}/channels"), &Query::new())
             .await?;
@@ -110,6 +111,7 @@ impl Discord {
 
     /// The guild of a channel, or `None` for a DM.
     pub async fn guild_of(&self, channel_id: &str) -> Result<Option<String>> {
+        validate_id(channel_id)?;
         if let Some(guild_id) = self.gateway.guild_of(channel_id) {
             return Ok(Some(guild_id));
         }

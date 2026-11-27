@@ -157,6 +157,14 @@ fn bounded(field: &str, length: usize, max: usize) -> Result<()> {
     Ok(())
 }
 
+fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|id| id > 0),
+        "expected a Discord ID"
+    );
+    Ok(())
+}
+
 fn ids(ids: &[u64]) -> Vec<String> {
     ids.iter().map(u64::to_string).collect()
 }
@@ -186,7 +194,7 @@ impl Discord {
         result
     }
 
-    /// One unretried call. A 401 forgets the token as [`Self::call`] does.
+    /// One unretried call. A rejected credential is forgotten as in [`Self::call`].
     pub(crate) async fn call_once(
         &self,
         method: Method,
@@ -219,5 +227,45 @@ impl Discord {
             .call_once(Method::POST, path, &Query::new(), Some(&body))
             .await?;
         read_response(path, raw)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retryable_responses_surface_the_delay_and_keep_zero_for_indexing() {
+        let response = |status, fixture: &str| {
+            let body: Value = serde_json::from_str(fixture).unwrap();
+            let retry_after = body["retry_after"].as_f64();
+            read_response(
+                "/fixture",
+                Raw {
+                    status,
+                    body,
+                    retry_after,
+                    message: None,
+                },
+            )
+            .unwrap_err()
+            .downcast::<RestError>()
+            .unwrap()
+        };
+        assert!(matches!(
+            response(
+                202,
+                include_str!("../../../tests/fixtures/discord/rest/search-indexing-202-zero.json")
+            ),
+            RestError::Indexing {
+                retry_after: Some(0.0),
+                code: Some(110_000),
+                ..
+            }
+        ));
+        assert!(matches!(
+            response(429, include_str!("../../../tests/fixtures/discord/rest/rate-limit-global-429.json")),
+            RestError::RateLimited { retry_after: Some(delay), global: Some(true), .. } if delay > 0.0
+        ));
     }
 }

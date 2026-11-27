@@ -1,4 +1,4 @@
-use super::{Query, ReadObject, bounded, decode, ids, limit, objects};
+use super::{Query, ReadObject, bounded, decode, ids, limit, objects, validate_id};
 use crate::{
     Discord,
     json::ValueExt,
@@ -146,6 +146,7 @@ pub enum ReactionType {
 impl Discord {
     /// Messages oldest first (Discord returns newest first).
     pub async fn messages(&self, channel_id: &str, query: &Query) -> Result<Vec<Message>> {
+        validate_id(channel_id)?;
         validate_message_cursor(query)?;
         let messages = self
             .get(&format!("/channels/{channel_id}/messages"), query)
@@ -177,6 +178,7 @@ impl Discord {
     }
 
     pub async fn pins(&self, channel_id: &str) -> Result<Vec<Message>> {
+        validate_id(channel_id)?;
         let page = self
             .fetch_pin_page(channel_id, &PinQuery::default())
             .await?;
@@ -407,16 +409,75 @@ impl Discord {
 }
 
 fn validate_message_cursor(query: &Query) -> Result<()> {
-    let cursors = ["before", "after", "around"];
     ensure!(
-        cursors
+        query
+            .0
             .iter()
-            .filter(|key| query.value(key).is_some())
+            .filter(|(key, _)| matches!(*key, "before" | "after" | "around"))
             .count()
             <= 1,
         "Supply only one of before, after, or around"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn message_page_encodes_one_cursor_and_checks_boundaries() {
+        for (cursor, key) in [
+            (MessageCursor::Before(101), "before"),
+            (MessageCursor::After(101), "after"),
+            (MessageCursor::Around(101), "around"),
+        ] {
+            let query = MessagePage {
+                limit: Some(100),
+                cursor: Some(cursor),
+            }
+            .query()
+            .unwrap();
+            assert_eq!(query.0, [("limit", "100".into()), (key, "101".into())]);
+        }
+        assert!(
+            MessagePage {
+                limit: Some(101),
+                cursor: None
+            }
+            .query()
+            .is_err()
+        );
+        assert!(
+            validate_message_cursor(&Query::new().set("before", 101).set("after", 99)).is_err()
+        );
+    }
+
+    #[test]
+    fn pins_use_the_last_pin_timestamp_and_stop_on_last_page() {
+        let first: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/pins-page.json"
+        ))
+        .unwrap();
+        let boundary = first["items"].as_array().unwrap().last().unwrap()["pinned_at"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let page = PinPage::decode(first.clone(), None).unwrap();
+        assert!(page.has_more);
+        assert_eq!(page.next_before.as_deref(), Some(boundary.as_str()));
+        assert!(PinPage::decode(first, Some(&boundary)).is_err());
+        let last = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/discord/rest/pins-last-page.json"
+        ))
+        .unwrap();
+        assert!(
+            PinPage::decode(last, Some(&boundary))
+                .unwrap()
+                .next_before
+                .is_none()
+        );
+    }
 }
 
 /// Percent-encodes a path segment, keeping `:` for `name:id` emoji.
