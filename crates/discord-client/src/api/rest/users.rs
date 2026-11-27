@@ -97,12 +97,20 @@ pub struct SavedMessageData {
 pub struct SavedMessage {
     pub message: Option<ReadObject<Message>>,
     pub save_data: SavedMessageData,
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
 struct WireSavedMessage {
     message: Option<Value>,
     save_data: SavedMessageData,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
+}
+
+#[derive(Deserialize)]
+struct WireSavedMessages {
+    results: Box<[WireSavedMessage]>,
 }
 
 #[derive(Debug, Default)]
@@ -112,6 +120,17 @@ pub struct NotificationQuery {
     pub roles_filter: Option<bool>,
     pub everyone_filter: Option<bool>,
     pub limit: Option<u8>,
+}
+
+impl NotificationQuery {
+    pub fn query(&self) -> Result<Query> {
+        Ok(Query::new()
+            .set_opt("after", self.after)
+            .set_opt("with_mentions", self.with_mentions)
+            .set_opt("roles_filter", self.roles_filter)
+            .set_opt("everyone_filter", self.everyone_filter)
+            .set_opt("limit", limit(self.limit, 1, 100)?))
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,15 +213,7 @@ impl Rest<'_> {
     }
 
     pub async fn saved_messages(&self) -> Result<Vec<SavedMessage>> {
-        let mut body = self.get("/users/@me/saved-messages", &Query::new()).await?;
-        let results: Vec<WireSavedMessage> = decode(body["results"].take())?;
-        Ok(results
-            .into_iter()
-            .map(|item| SavedMessage {
-                message: item.message.map(ReadObject::new),
-                save_data: item.save_data,
-            })
-            .collect())
+        decode_saved_messages(self.get("/users/@me/saved-messages", &Query::new()).await?)
     }
 
     pub async fn inbox_recommendations(&self) -> Result<Value> {
@@ -216,14 +227,8 @@ impl Rest<'_> {
         &self,
         params: &NotificationQuery,
     ) -> Result<NotificationPage> {
-        let query = Query::new()
-            .set_opt("after", params.after)
-            .set_opt("with_mentions", params.with_mentions)
-            .set_opt("roles_filter", params.roles_filter)
-            .set_opt("everyone_filter", params.everyone_filter)
-            .set_opt("limit", limit(params.limit, 1, 100)?);
         decode(
-            self.get("/users/@me/notification-center/items", &query)
+            self.get("/users/@me/notification-center/items", &params.query()?)
                 .await?,
         )
     }
@@ -237,5 +242,69 @@ impl Rest<'_> {
 
     pub async fn user_settings(&self) -> Result<Value> {
         self.get("/users/@me/settings", &Query::new()).await
+    }
+}
+
+fn decode_saved_messages(body: Value) -> Result<Vec<SavedMessage>> {
+    Ok(decode::<WireSavedMessages>(body)?
+        .results
+        .into_iter()
+        .map(|item| SavedMessage {
+            message: item.message.map(ReadObject::new),
+            save_data: item.save_data,
+            extra: item.extra,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn saved_message_metadata_survives_when_message_is_unavailable() {
+        let messages = decode_saved_messages(json!({"results":[{
+            "message": null,
+            "save_data": {
+                "channel_id": "10",
+                "message_id": "11",
+                "saved_at": "2030-01-01T00:00:00Z",
+                "due_at": "2030-01-02T00:00:00Z",
+                "notes": "Review",
+            }
+        }]}))
+        .unwrap();
+        let saved = &messages[0];
+        assert!(saved.message.is_none());
+        assert_eq!(saved.save_data.saved_at, "2030-01-01T00:00:00Z");
+        assert_eq!(
+            saved.save_data.due_at.as_deref(),
+            Some("2030-01-02T00:00:00Z")
+        );
+        assert_eq!(saved.save_data.extra["notes"], "Review");
+        assert!(decode_saved_messages(json!([1])).is_err());
+    }
+
+    #[test]
+    fn notification_query_keeps_cursor_and_mention_filters() {
+        let query = NotificationQuery {
+            after: Some(12),
+            with_mentions: Some(true),
+            roles_filter: Some(false),
+            everyone_filter: Some(false),
+            limit: Some(1),
+        }
+        .query()
+        .unwrap();
+        for (key, value) in [
+            ("after", "12"),
+            ("with_mentions", "true"),
+            ("roles_filter", "false"),
+            ("everyone_filter", "false"),
+            ("limit", "1"),
+        ] {
+            assert_eq!(query.value(key), Some(value));
+        }
     }
 }
