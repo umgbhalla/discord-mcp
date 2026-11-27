@@ -117,6 +117,17 @@ impl State {
         true
     }
 
+    /// Account-level gaps alongside the readable channels. An absent or
+    /// partial READY marker baseline cannot establish a clear inbox.
+    pub fn unread_coverage(&self) -> crate::inbox::model::UnreadCoverage {
+        let mut unavailable_guild_ids: Vec<_> = self.unavailable.iter().cloned().collect();
+        unavailable_guild_ids.sort_unstable();
+        crate::inbox::model::UnreadCoverage {
+            read_states_complete: self.read_markers_complete,
+            unavailable_guild_ids,
+        }
+    }
+
     /// Channels with messages after the last acknowledged one, those with
     /// newest activity first. Include muted channels on request or for a mention.
     pub fn unread(&self, include_muted: bool, now: u64) -> Vec<Unread> {

@@ -373,7 +373,11 @@ impl Account {
                 .live_store()
                 .ok_or_else(|| anyhow::anyhow!("Gateway store is unavailable"))?;
             store.verified_unread(view.session, &mut rows)?;
-            return Ok(crate::unread::render(rows, &args));
+            return Ok(crate::unread::render(
+                rows,
+                self.reducer.borrow().unread_coverage(),
+                &args,
+            ));
         }
         let page = match name {
             contract::INBOX => serde_json::to_value(read::inbox(

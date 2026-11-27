@@ -150,8 +150,9 @@ impl State {
                 .as_u64()
                 .unwrap_or(0),
             read_version: ready["read_state"]["version"].as_u64(),
-            read_markers_complete: ready["read_state"]["entries"].is_array()
-                && ready["read_state"]["partial"] != true,
+            read_markers_complete: ready["read_state"].is_array()
+                || (ready["read_state"]["entries"].is_array()
+                    && ready["read_state"]["partial"] != true),
             settings_version: ready["user_guild_settings"]["version"].as_u64(),
             complete_settings: ready["user_guild_settings"]["entries"].is_array()
                 && ready["user_guild_settings"]["partial"] != true,

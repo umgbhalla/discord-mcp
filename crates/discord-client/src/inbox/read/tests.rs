@@ -993,3 +993,137 @@ fn uncached_reactions_repair_the_exact_message_once_and_leave_tombstones_alone()
     assert_eq!(host.requests.borrow().len(), calls);
     assert!(store.message(100, 444).unwrap().is_none());
 }
+
+#[test]
+fn received_ack_filters_mentions_and_preserves_versioned_badge_fields() {
+    use crate::inbox::model::InboxView;
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |event: &str, data: Value| {
+        seq += 1;
+        let ops = state.apply(event, &data, NOW);
+        host.dispatch(Some(seq), &ops);
+        ops
+    };
+    let mentions = || {
+        inbox(
+            &host,
+            &InboxQuery {
+                view: InboxView::Mentions,
+                ..InboxQuery::default()
+            },
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.message_id.unwrap())
+        .collect::<Vec<_>>()
+    };
+    for id in ["601", "602"] {
+        dispatch(
+            "MESSAGE_CREATE",
+            json!({"id":id,"channel_id":"100","author":{"id":"2"},"mentions":[{"id":"1"}]}),
+        );
+    }
+    assert_eq!(mentions(), ["602", "601"]);
+    dispatch(
+        "MESSAGE_ACK",
+        json!({"channel_id":"100","message_id":"601","flags":4,"last_viewed":123,"version":5,"mention_count":1}),
+    );
+    let channel = || {
+        inbox(
+            &host,
+            &InboxQuery {
+                view: InboxView::UnreadChannels,
+                ..InboxQuery::default()
+            },
+        )
+        .unwrap()
+        .items
+        .into_iter()
+        .find(|i| i.channel_id == "100")
+        .unwrap()
+    };
+    assert_eq!(mentions(), ["602"]);
+    let row = channel();
+    assert_eq!(row.last_read_message_id.as_deref(), Some("601"));
+    assert_eq!(
+        (row.read_state_flags, row.last_viewed, row.mention_count),
+        (Some(4), Some(123), Some(1))
+    );
+    for invalid in [
+        json!({"channel_id":"900","message_id":"900","version":6}),
+        json!({"channel_id":"100","message_id":"599","version":6}),
+        json!({"channel_id":"100","message_id":"599","version":4,"manual":true}),
+        json!({"channel_id":"100","message_id":"602","ack_type":2}),
+    ] {
+        let ops = dispatch("MESSAGE_ACK", invalid);
+        assert!(
+            !ops.iter()
+                .any(|op| matches!(op, crate::inbox::Op::ReadState { .. }))
+        );
+    }
+    assert_eq!(mentions(), ["602"]);
+    dispatch(
+        "MESSAGE_ACK",
+        json!({"channel_id":"100","message_id":"600","manual":true,"version":7,"flags":0,"last_viewed":null,"mention_count":null}),
+    );
+    let row = channel();
+    assert_eq!(row.last_read_message_id.as_deref(), Some("600"));
+    assert_eq!(
+        (row.read_state_flags, row.last_viewed, row.mention_count),
+        (Some(0), None, Some(1))
+    );
+    assert_eq!(mentions(), ["602", "601"]);
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"603","channel_id":"100","author":{"id":"1"}}),
+    );
+    assert!(mentions().is_empty());
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn guild_age_restrictions_gate_cached_and_upstream_inbox_search() {
+    let query = SearchQuery {
+        guild_id: Some("10".into()),
+        content: Some("restricted".into()),
+        ..SearchQuery::default()
+    };
+    let hit = json!({"id":"800","channel_id":"100","content":"restricted","author":{"id":"2"}});
+    for (field, value) in [
+        ("nsfw_level", json!(3)),
+        ("nsfw_level", json!(1)),
+        ("nsfw", json!(true)),
+    ] {
+        let (host, mut state) = connected();
+        host.dispatch(
+            Some(2),
+            &state.apply("USER_UPDATE", &json!({"id":"1","nsfw_allowed":true}), NOW),
+        );
+        let mut guild = json!({"id":"10"});
+        guild[field] = value.clone();
+        host.dispatch(Some(3), &state.apply("GUILD_UPDATE", &guild, NOW));
+        host.dispatch(Some(4), &state.apply("MESSAGE_CREATE", &hit, NOW));
+        host.respond(202, json!({}));
+        let cached = block_on(search(&host, &query)).unwrap();
+        assert_eq!(cached.items[0].message.id, "800");
+        host.respond(200, json!({"messages":[[hit]]}));
+        assert_eq!(
+            block_on(search(&host, &query)).unwrap().items[0].message.id,
+            "800"
+        );
+
+        host.dispatch(
+            Some(5),
+            &state.apply("USER_UPDATE", &json!({"id":"1","nsfw_allowed":false}), NOW),
+        );
+        for (status, body) in [(202, json!({})), (200, json!({"messages":[[hit]]}))] {
+            host.respond(status, body);
+            assert!(
+                block_on(search(&host, &query)).unwrap().items.is_empty(),
+                "{field}={value}"
+            );
+        }
+    }
+}

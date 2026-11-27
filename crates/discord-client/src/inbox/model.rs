@@ -194,6 +194,13 @@ pub struct UnavailableGuild {
     pub icon: Option<String>,
 }
 
+/// Coverage of the gateway read-state baseline used by an unread listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UnreadCoverage {
+    pub read_states_complete: bool,
+    pub unavailable_guild_ids: Vec<String>,
+}
+
 /// What part of a scope the result is known to cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Coverage {

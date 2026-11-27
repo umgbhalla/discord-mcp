@@ -335,14 +335,18 @@ fn forum_overrides_and_partial_thread_members_update_only_supplied_fields() {
         -1
     );
     assert_eq!(settings["mobile_push"], false);
+    assert_eq!(settings["hide_muted_channels"], true);
+    assert_eq!(settings["notify_highlights"], 2);
     state.apply(
         "THREAD_CREATE",
         &json!({"id":"102","guild_id":"10","parent_id":"100","type":12,
         "applied_tags":["55"],"message_count":10,"member":{"flags":4,"muted":true}}),
         NOW,
     );
+    assert!(state.scope("102", NOW).unwrap().mentions_only);
     let ops = state.apply("THREAD_MEMBER_UPDATE", &json!({"id":"102","flags":2}), NOW);
     let thread = scope_of(&ops, 102).unwrap();
+    assert!(!thread.mentions_only);
     assert!(thread.muted);
     assert_eq!(thread.metadata["applied_tags"], json!(["55"]));
     assert_eq!(
@@ -666,4 +670,117 @@ fn channel_metadata_deltas_stay_in_the_announced_guild() {
         NOW,
     );
     assert!(state.scope("102", NOW).unwrap().access.is_none());
+}
+
+#[test]
+fn guild_opt_in_and_channel_unread_flags_filter_verified_unread() {
+    let mut state = State::default();
+    let mut ready = ready_with_roles();
+    ready["read_state"]["entries"][0]["mention_count"] = json!(0);
+    ready["notification_settings"] = json!({"flags":16});
+    state.apply("READY", &ready, NOW);
+    for (guild, channel, expected) in [
+        (1 << 13, 0, true),
+        (1 << 14, 0, false),
+        (1 << 14, 1 << 12, true),
+        (1 << 14, (1 << 12) | (1 << 9), false),
+        (1 << 14, (1 << 12) | (1 << 10), true),
+    ] {
+        state.apply(
+            "USER_GUILD_SETTINGS_UPDATE",
+            &json!({"guild_id":"10","flags":guild,
+            "channel_overrides":{"100":{"flags":channel}}}),
+            NOW,
+        );
+        assert_eq!(
+            state
+                .unread(true, NOW)
+                .iter()
+                .any(|u| u.channel_id == "100"),
+            expected,
+            "guild {guild}, channel {channel}"
+        );
+    }
+}
+
+#[test]
+fn channel_suppression_overrides_guild_defaults_for_each_ping_source() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["user_guild_settings"] = json!([{"guild_id":"10","suppress_roles":true,
+        "suppress_everyone":false,"channel_overrides":[{"channel_id":"100",
+        "suppress_everyone":true,"suppress_roles":false}]}]);
+    state.apply("READY", &data, NOW);
+    for (id, everyone, roles, expected) in [
+        ("601", true, json!([]), false),
+        ("602", false, json!(["77"]), true),
+    ] {
+        let ops = state.apply(
+            "MESSAGE_CREATE",
+            &json!({"id":id,"channel_id":"100",
+            "author":{"id":"2"},"mention_roles":roles,"mention_everyone":everyone}),
+            NOW,
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::Message {mentions_me,..} if *mentions_me == expected))
+        );
+    }
+    state.apply(
+        "USER_GUILD_SETTINGS_UPDATE",
+        &json!({"guild_id":"10",
+        "channel_overrides":{"100":{"suppress_roles":true,"suppress_everyone":false}}}),
+        NOW,
+    );
+    for (id, everyone, roles, expected) in [
+        ("603", true, json!([]), true),
+        ("604", false, json!(["77"]), false),
+    ] {
+        let ops = state.apply(
+            "MESSAGE_CREATE",
+            &json!({"id":id,"channel_id":"100",
+            "author":{"id":"2"},"mention_roles":roles,"mention_everyone":everyone}),
+            NOW,
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Op::Message {mentions_me,..} if *mentions_me == expected))
+        );
+    }
+    assert_eq!(state.unread(true, NOW)[0].mentions, Some(4));
+}
+
+#[test]
+fn unread_coverage_distinguishes_absence_partial_and_empty_baselines_and_guild_outages() {
+    let mut state = State::default();
+    for (marker, complete) in [
+        (None, false),
+        (
+            Some(json!({"entries":[],"partial":true,"version":8})),
+            false,
+        ),
+        (Some(json!({"entries":[],"version":9})), true),
+        (
+            Some(json!({"entries":[],"partial":true,"version":10})),
+            true,
+        ),
+        (Some(json!([])), true),
+    ] {
+        let mut data = json!({"user":{"id":"1"},"guilds":[{"id":"10","unavailable":true}]});
+        if let Some(marker) = marker {
+            data["read_state"] = marker;
+        }
+        state.apply("READY", &data, NOW);
+        assert!(state.unread(true, NOW).is_empty());
+        assert_eq!(
+            serde_json::to_value(state.unread_coverage()).unwrap(),
+            json!({"read_states_complete":complete,"unavailable_guild_ids":["10"]})
+        );
+    }
+    state.apply(
+        "GUILD_CREATE",
+        &json!({"id":"10","channels":[],"roles":[]}),
+        NOW,
+    );
+    assert!(state.unread_coverage().unavailable_guild_ids.is_empty());
 }
