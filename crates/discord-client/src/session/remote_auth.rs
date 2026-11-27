@@ -15,7 +15,7 @@ use rsa::{Oaep, RsaPrivateKey, pkcs8::EncodePublicKey, rand_core::OsRng};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
-use wreq::ws::message::Message;
+use wreq::ws::{WebSocket, message::Message};
 
 use crate::{credentials, transport::Transport};
 
@@ -34,109 +34,137 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
     let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut OsRng, 2048)).await??;
     let public_key = key.to_public_key().to_public_key_der()?;
 
-    let mut ws = transport
-        .websocket(GATEWAY)
+    let handshake_wait = Duration::from_secs(20);
+    let mut ws = tokio::time::timeout(handshake_wait, transport.websocket(GATEWAY))
         .await
+        .context("remote auth connection timed out")?
         .context("could not reach Discord's remote auth gateway")?;
-
-    let mut heartbeat = tokio::time::interval(Duration::from_secs(40));
-    heartbeat.tick().await;
+    let hello = tokio::time::timeout(handshake_wait, receive(&mut ws))
+        .await
+        .context("remote auth HELLO timed out")??;
+    let (deadline, interval) = hello_timing(&hello, Instant::now())?;
+    let mut heartbeat = tokio::time::interval_at(Instant::now() + interval, interval);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let init = json!({"op": "init", "encoded_public_key": STANDARD.encode(public_key.as_bytes())});
     let mut fingerprint = String::new();
-    let mut expires_at = None;
+    let mut acked = true;
+    let ticket = tokio::time::timeout_at(deadline, async {
+        ws.send(text(&init)).await?;
+        loop {
+            let msg = tokio::select! {
+                _ = heartbeat.tick() => {
+                    if !acked {
+                        bail!("remote auth heartbeat timed out; start a new login");
+                    }
+                    ws.send(text(&json!({"op": "heartbeat"}))).await?;
+                    acked = false;
+                    continue;
+                }
+                msg = receive(&mut ws) => msg?,
+            };
+            match msg["op"].as_str().unwrap_or_default() {
+                "heartbeat_ack" => acked = true,
+                "nonce_proof" => {
+                    let nonce = decrypt(&key, &msg["encrypted_nonce"])?;
+                    let proof =
+                        json!({"op": "nonce_proof", "nonce": URL_SAFE_NO_PAD.encode(nonce)});
+                    ws.send(text(&proof)).await?;
+                }
+                "pending_remote_init" => {
+                    fingerprint = msg["fingerprint"]
+                        .as_str()
+                        .context("remote auth gateway sent no fingerprint")?
+                        .to_owned();
+                    // The QR code must point at our key, or someone else's
+                    // session would get the login.
+                    if fingerprint != URL_SAFE_NO_PAD.encode(Sha256::digest(public_key.as_bytes()))
+                    {
+                        bail!("remote auth gateway sent a fingerprint for another key; try again");
+                    }
+                    on_step(Step::Code(
+                        format!("https://discord.com/ra/{fingerprint}"),
+                        Some(deadline),
+                    ));
+                }
+                "pending_ticket" => {
+                    // id:discriminator:avatar:username
+                    let payload = decrypt(&key, &msg["encrypted_user_payload"])?;
+                    let payload = String::from_utf8_lossy(&payload);
+                    let mut fields = payload.splitn(4, ':');
+                    let account = fields
+                        .next()
+                        .and_then(|id| id.parse::<u64>().ok())
+                        .context("remote auth returned no scanner account ID")?;
+                    let discriminator = fields.next().unwrap_or_default();
+                    let _avatar = fields.next();
+                    let username = fields
+                        .next()
+                        .context("remote auth returned no scanner username")?;
+                    let tag = match discriminator {
+                        "" | "0" => username.to_owned(),
+                        value => format!("{username}#{value}"),
+                    };
+                    on_step(Step::Scanned(format!("{tag} (ID {account})")));
+                }
+                "pending_login" => {
+                    let ticket = msg["ticket"]
+                        .as_str()
+                        .context("remote auth gateway sent no ticket")?;
+                    if fingerprint.is_empty() {
+                        bail!("Discord sent a login ticket before the QR handshake completed");
+                    }
+                    break Ok::<_, anyhow::Error>(ticket.to_owned());
+                }
+                "cancel" => bail!("login was cancelled on the phone"),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .context("the QR login expired; start a new login")??;
+    let _ = tokio::time::timeout(Duration::from_secs(1), ws.close(1000u16, "")).await;
+    let encrypted = tokio::time::timeout(
+        handshake_wait,
+        transport.exchange_remote_auth_ticket(&fingerprint, &ticket),
+    )
+    .await
+    .context("remote auth ticket exchange timed out")??;
+    let token = String::from_utf8(decrypt(&key, &Value::String(encrypted))?)?;
+    credentials::clean(&token)
+}
 
+fn hello_timing(hello: &Value, now: Instant) -> Result<(Instant, Duration)> {
+    if hello["op"] != "hello" {
+        bail!("expected a remote auth HELLO");
+    }
+    let duration = |field: &str| {
+        hello[field]
+            .as_u64()
+            .filter(|n| *n > 0)
+            .map(Duration::from_millis)
+            .with_context(|| format!("remote auth HELLO needs a positive {field}"))
+    };
+    let expiry = now
+        .checked_add(duration("timeout_ms")?)
+        .context("invalid QR expiry")?;
+    let interval = duration("heartbeat_interval")?;
+    now.checked_add(interval)
+        .context("invalid QR heartbeat interval")?;
+    Ok((expiry, interval))
+}
+
+async fn receive(ws: &mut WebSocket) -> Result<Value> {
     loop {
-        let expiry = async {
-            match expires_at {
-                Some(deadline) => tokio::time::sleep_until(deadline).await,
-                None => std::future::pending().await,
-            }
-        };
-        let msg = tokio::select! {
-            () = expiry => bail!("the QR login expired; start a new login"),
-            _ = heartbeat.tick() => {
-                ws.send(text(&json!({"op": "heartbeat"}))).await?;
-                continue;
-            }
-            msg = ws.recv() => msg,
-        };
-        let msg = match msg {
-            Some(Ok(Message::Text(t))) => t.as_str().to_owned(),
+        match ws.recv().await {
+            Some(Ok(Message::Text(text))) => return Ok(serde_json::from_str(text.as_str())?),
             Some(Ok(Message::Close(frame))) => match frame.map(|f| u16::from(f.code)) {
                 Some(4003) => bail!("the QR login expired; start a new login"),
                 None => bail!("remote auth gateway closed the connection"),
                 Some(code) => bail!("remote auth gateway closed the session (code {code})"),
             },
-            Some(Ok(_)) => continue,
+            Some(Ok(_)) => (),
             Some(Err(e)) => return Err(e).context("remote auth gateway connection failed"),
             None => bail!("remote auth gateway closed the connection"),
-        };
-        let msg: Value = serde_json::from_str(&msg)?;
-        match msg["op"].as_str().unwrap_or_default() {
-            "hello" => {
-                expires_at = msg["timeout_ms"]
-                    .as_u64()
-                    .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
-                if let Some(ms) = msg["heartbeat_interval"].as_u64() {
-                    let every = Duration::from_millis(ms.max(1000));
-                    heartbeat =
-                        tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-                }
-                let init = json!({"op": "init", "encoded_public_key": STANDARD.encode(public_key.as_bytes())});
-                ws.send(text(&init)).await?;
-            }
-            "nonce_proof" => {
-                let nonce = decrypt(&key, &msg["encrypted_nonce"])?;
-                let proof = json!({"op": "nonce_proof", "nonce": URL_SAFE_NO_PAD.encode(nonce)});
-                ws.send(text(&proof)).await?;
-            }
-            "pending_remote_init" => {
-                fingerprint = msg["fingerprint"]
-                    .as_str()
-                    .context("remote auth gateway sent no fingerprint")?
-                    .to_owned();
-                // The QR code must point at our key, or someone else's
-                // session would get the login.
-                if fingerprint != URL_SAFE_NO_PAD.encode(Sha256::digest(public_key.as_bytes())) {
-                    bail!("remote auth gateway sent a fingerprint for another key; try again");
-                }
-                on_step(Step::Code(
-                    format!("https://discord.com/ra/{fingerprint}"),
-                    expires_at,
-                ));
-            }
-            "pending_ticket" => {
-                // id:discriminator:avatar:username
-                let payload = decrypt(&key, &msg["encrypted_user_payload"])?;
-                let payload = String::from_utf8_lossy(&payload);
-                let mut fields = payload.splitn(4, ':');
-                let account = fields
-                    .next()
-                    .and_then(|id| id.parse::<u64>().ok())
-                    .context("remote auth returned no scanner account ID")?;
-                let discriminator = fields.next().unwrap_or_default();
-                let _avatar = fields.next();
-                let username = fields
-                    .next()
-                    .context("remote auth returned no scanner username")?;
-                let tag = match discriminator {
-                    "" | "0" => username.to_owned(),
-                    value => format!("{username}#{value}"),
-                };
-                on_step(Step::Scanned(format!("{tag} (ID {account})")));
-            }
-            "pending_login" => {
-                let ticket = msg["ticket"]
-                    .as_str()
-                    .context("remote auth gateway sent no ticket")?;
-                let _ = ws.close(1000u16, "").await;
-                let encrypted = transport
-                    .exchange_remote_auth_ticket(&fingerprint, ticket)
-                    .await?;
-                let token = String::from_utf8(decrypt(&key, &Value::String(encrypted))?)?;
-                return credentials::clean(&token);
-            }
-            "cancel" => bail!("login was cancelled on the phone"),
-            _ => {}
         }
     }
 }
@@ -149,4 +177,30 @@ fn decrypt(key: &RsaPrivateKey, b64: &Value) -> Result<Vec<u8>> {
     let data = STANDARD.decode(b64.as_str().context("missing encrypted field")?)?;
     key.decrypt(Oaep::new::<Sha256>(), &data)
         .map_err(|_| anyhow!("could not decrypt remote auth payload"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qr_timing_comes_from_hello() {
+        let now = Instant::now();
+        let hello = json!({"op":"hello","timeout_ms":142_637,"heartbeat_interval":41_250});
+        assert_eq!(
+            hello_timing(&hello, now).unwrap(),
+            (
+                now + Duration::from_millis(142_637),
+                Duration::from_millis(41_250)
+            )
+        );
+        assert!(hello_timing(&json!({"op":"heartbeat_ack"}), now).is_err());
+        assert!(
+            hello_timing(
+                &json!({"op":"hello","timeout_ms":0,"heartbeat_interval":1}),
+                now
+            )
+            .is_err()
+        );
+    }
 }
