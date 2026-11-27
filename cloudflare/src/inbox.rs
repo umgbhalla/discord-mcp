@@ -144,6 +144,13 @@ impl Db for DoTx<'_> {
 }
 
 /// Everything the object shares between requests and its gateway task.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Request,
+    Alarm,
+    Progress,
+}
+
 struct Account {
     network: DiscordNetwork,
     scheduler: Storage,
@@ -196,7 +203,7 @@ impl DurableObject for AccountInbox {
             Err(error) => return Response::from_json(&json!({"error": error})),
         };
         account.last_request.set(account.now_ms());
-        account.ensure_wake(true).await?;
+        account.ensure_wake(Wake::Request).await?;
         if !account.connected.get() && !account.terminal.get() {
             account.start_gateway();
         }
@@ -229,13 +236,13 @@ impl DurableObject for AccountInbox {
         if account.idle() {
             let now = account.now_ms();
             if account.job_deadline()?.is_none_or(|at| at > now) {
-                account.ensure_wake(false).await?;
+                account.ensure_wake(Wake::Alarm).await?;
                 return Response::ok("idle");
             }
             // Verify the account before using a persisted job after idle.
             account.job_window_until.set(now + RECOVERY_MS);
         }
-        account.ensure_wake(false).await?;
+        account.ensure_wake(Wake::Alarm).await?;
         if !account.connected.get() {
             account.start_gateway();
         } else {
@@ -400,7 +407,8 @@ impl Account {
         Store::new(backend, account_id)
     }
 
-    async fn ensure_wake(&self, request: bool) -> Result<()> {
+    async fn ensure_wake(&self, reason: Wake) -> Result<()> {
+        let request = reason == Wake::Request;
         let _guard = self.scheduling.lock().await;
         let now = self.now_ms();
         let last = self.last_request.get();
@@ -430,7 +438,11 @@ impl Account {
                 now + RECOVERY_MS
             } else {
                 self.job_deadline()?.map_or(active_until, |at| {
-                    if at <= now { now + RECOVERY_MS } else { at }
+                    if at <= now && reason == Wake::Alarm {
+                        now + RECOVERY_MS
+                    } else {
+                        at.max(now + 1)
+                    }
                 })
             };
             active_until.min(due)
@@ -492,7 +504,7 @@ impl Account {
             }
             account.preloading.set(false);
             account.job_window_until.set(0);
-            let _ = account.ensure_wake(false).await;
+            let _ = account.ensure_wake(Wake::Progress).await;
         });
     }
 
@@ -630,7 +642,7 @@ async fn run_gateway(account: Rc<Account>) {
     account.connected.set(false);
     account.notify_ready();
     if !account.terminal.get() {
-        let _ = account.ensure_wake(false).await;
+        let _ = account.ensure_wake(Wake::Progress).await;
     }
 }
 

@@ -21,10 +21,11 @@ impl<B: Backend> Store<B> {
 }
 
 /// Channel zero requests the account's recent mentions. Positive channels
-/// request a single newest history page. A lease binds work to one wake.
+/// request missing unread history. Each lease handles exactly one page.
 pub(crate) struct Job {
     pub channel: u64,
     pub session: i64,
+    pub before: Option<u64>,
     pub token: String,
     pub start_revision: i64,
 }
@@ -35,12 +36,14 @@ pub(super) fn seed(db: &mut dyn super::Db, session: i64) -> Result<()> {
         "INSERT INTO preload_job(channel_id,session,priority) VALUES(?1,?2,0)",
         &[super::key(0), session.into()],
     )?;
-    db.query("INSERT INTO preload_job(channel_id,session,priority)
-        SELECT s.channel_id, s.session, row_number() OVER (ORDER BY (s.guild_id IS NULL OR r.mention_count>0) DESC,s.last_message_id DESC,s.channel_id)
+    db.query("INSERT INTO preload_job(channel_id,session,priority,before_id)
+        SELECT s.channel_id, s.session, row_number() OVER (ORDER BY (c.lo IS NOT NULL),
+            (s.guild_id IS NULL OR r.mention_count>0) DESC,s.last_message_id DESC,s.channel_id),
+            (SELECT min(m.message_id) FROM message m WHERE m.channel_id=s.channel_id AND m.message_id>c.lo AND m.message_id<=c.hi)
         FROM scope s JOIN read_state r USING(channel_id)
+        LEFT JOIN coverage c ON c.channel_id=s.channel_id AND c.hi>=s.last_message_id AND c.lo<s.last_message_id
         WHERE s.session=?1 AND s.visible AND s.history AND s.inbox_visible AND r.last_acked_id!='' AND s.last_message_id>r.last_acked_id
-          AND NOT EXISTS(SELECT 1 FROM coverage c WHERE c.channel_id=s.channel_id AND c.hi>=s.last_message_id AND c.lo<s.last_message_id)
-        ORDER BY 3 LIMIT 8", &[session.into()])?;
+          AND (c.lo IS NULL OR c.lo>r.last_acked_id)", &[session.into()])?;
     Ok(())
 }
 
@@ -68,7 +71,7 @@ impl<B: Backend> Store<B> {
     pub(crate) fn claim_job(&self, session: i64, now: i64, token: &str) -> Result<Option<Job>> {
         const CLAIM: &str = "UPDATE preload_job SET lease=?3,lease_until=?4 WHERE channel_id=(
             SELECT channel_id FROM preload_job WHERE session=?1 AND due<=?2 AND lease_until<=?2
-            ORDER BY priority LIMIT 1) RETURNING channel_id";
+            ORDER BY priority,channel_id LIMIT 1) RETURNING channel_id,before_id";
         self.tx(|db| {
             if !self.owns_writer(db)? || now < super::checkpoint::meta(db, "preload_after")? {
                 return Ok(None);
@@ -83,6 +86,7 @@ impl<B: Backend> Store<B> {
             };
             Ok(Some(Job {
                 channel: row[0].id(),
+                before: row[1].opt_id(),
                 session,
                 token: token.to_owned(),
                 start_revision: super::checkpoint::meta(db, "revision")?,
@@ -97,6 +101,7 @@ impl<B: Backend> Store<B> {
         pages: &[serde_json::Value],
         interval: Option<crate::inbox::coverage::Interval>,
         cooldown: Option<i64>,
+        next_before: Option<u64>,
     ) -> Result<()> {
         const FINISH: &str = "DELETE FROM preload_job WHERE channel_id=?1 AND session=?2 AND lease=?3 RETURNING channel_id";
         const ACCESS: &str = "SELECT acl_generation FROM scope WHERE channel_id=?1 AND session=?2
@@ -153,6 +158,23 @@ impl<B: Backend> Store<B> {
                         interval,
                         job.channel == 0,
                     )?;
+                }
+            }
+            if let Some(next) = next_before.filter(|id| *id>0 && job.before.is_none_or(|before|*id<before)) {
+                let eligible = if job.channel == 0 {
+                    !db.query("SELECT 1 FROM scope s LEFT JOIN read_state r USING(channel_id)
+                        WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND (r.last_acked_id IS NULL OR r.last_acked_id<?2) LIMIT 1",
+                        &[job.session.into(),super::key(next)])?.is_empty()
+                } else {
+                    !db.query("SELECT 1 FROM scope s JOIN read_state r USING(channel_id)
+                        WHERE s.channel_id=?1 AND s.session=?2 AND s.inbox_visible AND s.visible AND s.history
+                        AND s.acl_revision<=?3 AND r.last_acked_id!='' AND r.last_acked_id<?4",
+                        &[super::key(job.channel),job.session.into(),job.start_revision.into(),super::key(next)])?.is_empty()
+                };
+                if eligible {
+                    db.query("INSERT INTO preload_job(channel_id,session,before_id,priority)
+                        SELECT ?1,?2,?3,coalesce(max(priority),0)+1 FROM preload_job",
+                        &[super::key(job.channel),job.session.into(),super::key(next)])?;
                 }
             }
             Ok(())

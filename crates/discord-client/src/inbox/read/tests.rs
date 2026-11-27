@@ -739,3 +739,25 @@ fn edits_of_backfilled_messages_reindex_the_stored_body_without_guessing_the_cou
         assert_eq!(store.read_state(100).unwrap().unwrap().mention_count, None);
     }
 }
+
+#[test]
+fn full_preload_pages_continue_from_the_committed_boundary_and_stop_on_429() {
+    let (host, _) = connected();
+    host.respond(200, page_of(476..=500));
+    host.respond(200, json!([]));
+    host.respond(200, page_of(476..=500));
+    host.respond(200, json!([]));
+    host.respond(429, json!({"retry_after":12.5}));
+    assert!(
+        block_on(preload(&host))
+            .unwrap_err()
+            .to_string()
+            .contains("12500")
+    );
+    let calls = host.requests.borrow();
+    assert!(calls[3].starts_with("GET /users/@me/mentions?"));
+    assert!(calls[3].contains("before=476"));
+    assert!(calls[4].contains("/channels/100/messages?") && calls[4].contains("before=476"));
+    block_on(preload(&host)).unwrap();
+    assert_eq!(calls.len(), 5);
+}

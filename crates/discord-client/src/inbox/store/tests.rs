@@ -342,11 +342,11 @@ fn expired_job_and_duplicate_completion_apply_once() {
     );
     let retry = store.claim_job(session, 70_000, "second").unwrap().unwrap();
     let page = [json!({"id":"600","channel_id":"100","content":"mention"})];
-    store.finish_job(&crash, &page, None, None).unwrap();
+    store.finish_job(&crash, &page, None, None, None).unwrap();
     assert!(store.message(100, 600).unwrap().is_none());
-    store.finish_job(&retry, &page, None, None).unwrap();
+    store.finish_job(&retry, &page, None, None, None).unwrap();
     let rev = store.revision().unwrap();
-    store.finish_job(&retry, &page, None, None).unwrap();
+    store.finish_job(&retry, &page, None, None, None).unwrap();
     assert_eq!(rev, store.revision().unwrap());
     assert!(store.next_job_due(session).unwrap().is_none());
 }
@@ -480,4 +480,31 @@ fn recent_mentions_respect_read_marker_suppression_and_dismissal() {
         store.mentions(session, 10).unwrap(),
         [(100, 602), (100, 601)]
     );
+}
+
+#[test]
+fn replayed_job_completion_cannot_advance_the_next_page_twice() {
+    let store = memory();
+    let session = baseline(&store);
+    let first = store.claim_job(session, 0, "page1").unwrap().unwrap();
+    store
+        .finish_job(&first, &[], None, None, Some(500))
+        .unwrap();
+    store
+        .finish_job(&first, &[], None, None, Some(300))
+        .unwrap();
+    let interrupted = store.claim_job(session, 1, "page2").unwrap().unwrap();
+    assert_eq!(interrupted.before, Some(500));
+    let replacement = store
+        .claim_job(session, 61_000, "page2-again")
+        .unwrap()
+        .unwrap();
+    assert_eq!(replacement.before, interrupted.before);
+    store
+        .finish_job(&interrupted, &[], None, None, Some(250))
+        .unwrap();
+    store
+        .finish_job(&replacement, &[], None, None, None)
+        .unwrap();
+    assert!(store.pending_job_deadline().unwrap().is_none());
 }

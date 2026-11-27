@@ -14,16 +14,24 @@ pub async fn preload<H: Host>(host: &H) -> Result<()> {
     let Some(store) = view.live_store().filter(|_| view.healthy) else {
         return Ok(());
     };
-    while host.view().healthy && host.view().session == view.session {
+    // Bound each wake even for an account with many unread channels. The
+    // scheduler re-arms from the persisted jobs remaining after this batch.
+    for _ in 0..8 {
+        if !view.matches(&host.view()) {
+            return Ok(());
+        }
         let Some(job) = store.claim_job(view.session, host.now_ms(), &host.random_id())? else {
             break;
         };
         let (bodies, interval, throttled, delay) = if job.channel == 0 {
-            let query = vec![
+            let mut query = vec![
                 ("limit", "25".to_owned()),
                 ("roles", "true".to_owned()),
                 ("everyone", "true".to_owned()),
             ];
+            if let Some(before) = job.before {
+                query.push(("before", before.to_string()));
+            }
             let raw = host.fetch("/users/@me/mentions", query).await?;
             let delay = raw.retry_seconds().map(seconds_to_ms);
             let bodies = if raw.status == 200 {
@@ -35,10 +43,13 @@ pub async fn preload<H: Host>(host: &H) -> Result<()> {
         } else {
             let head = store.scope(job.channel)?.map_or(0, |s| s.last_message_id);
             host.pause().await;
-            match fetch_history(host, job.channel, None, 25).await? {
+            match fetch_history(host, job.channel, job.before, 25).await? {
                 Fetched::Page { bodies, exhausted } => {
                     let ids: Vec<_> = bodies.iter().map(|b| b["id"].snowflake()).collect();
-                    let through = ids.iter().copied().max().unwrap_or(head).max(head);
+                    let through = job.before.map_or_else(
+                        || ids.iter().copied().max().unwrap_or(head).max(head),
+                        |before| before.saturating_sub(1),
+                    );
                     (
                         bodies,
                         Interval::from_page(&ids, through, exhausted),
@@ -66,7 +77,22 @@ pub async fn preload<H: Host>(host: &H) -> Result<()> {
             host.now_ms()
                 .saturating_add(i64::try_from(d).unwrap_or(i64::MAX))
         });
-        store.finish_job(&job, &bodies, interval, deadline.filter(|_| throttled))?;
+        let next = (bodies.len() == 25
+            && bodies.iter().all(|body| {
+                let id = body["id"].snowflake();
+                id > 0
+                    && job.before.is_none_or(|before| id < before)
+                    && (job.channel == 0 || body["channel_id"].snowflake() == job.channel)
+            }))
+        .then(|| bodies.iter().map(|b| b["id"].snowflake()).min())
+        .flatten();
+        store.finish_job(
+            &job,
+            &bodies,
+            interval,
+            deadline.filter(|_| throttled),
+            next,
+        )?;
         if throttled {
             anyhow::bail!("Discord preload received 429 (retry_after_ms={delay:?})");
         }

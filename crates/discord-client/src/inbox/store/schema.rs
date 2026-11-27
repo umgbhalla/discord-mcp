@@ -135,3 +135,5 @@ pub(super) const V14: &[&str] = &[
 pub(super) const V15: &[&str] = &["ALTER TABLE scope ADD COLUMN send_after_ms INTEGER"];
 
 pub(super) const V16: &[&str] = &["ALTER TABLE scope ADD COLUMN denied_session INTEGER"];
+
+pub(super) const V17: &[&str] = &["ALTER TABLE preload_job ADD COLUMN before_id TEXT"];
