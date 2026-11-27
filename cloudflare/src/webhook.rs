@@ -43,8 +43,16 @@ impl Subscription {
         })?;
         let url =
             Url::parse(&secret.to_string()).map_err(|_| anyhow!("Invalid activity webhook URL"))?;
+        // Fixture journeys deliver to a loopback receiver; every other route
+        // requires HTTPS.
+        let fixture = env
+            .var("DISCORD_NETWORK_ROUTE")
+            .is_ok_and(|v| v.to_string() == "fixture");
+        let loopback = fixture
+            && url.scheme() == "http"
+            && matches!(url.host_str(), Some("127.0.0.1" | "localhost"));
         ensure!(
-            url.scheme() == "https"
+            (url.scheme() == "https" || loopback)
                 && url.host_str().is_some()
                 && url.username().is_empty()
                 && url.password().is_none()

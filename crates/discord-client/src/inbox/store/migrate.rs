@@ -51,5 +51,7 @@ pub(super) fn apply(db: &mut dyn Db) -> Result<()> {
     if version < supported {
         set_meta(db, "schema_version", supported)?;
     }
+    // Activity and its delivery outbox (idempotent; C3).
+    crate::inbox::activity::migrate(db)?;
     Ok(())
 }

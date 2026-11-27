@@ -463,5 +463,7 @@ pub(super) fn purge(db: &mut dyn Db, channel_id: u64) -> Result<()> {
             &[key(channel_id)],
         )?;
     }
-    Ok(())
+    // Unsent activity for a channel that lost access is cancelled in the
+    // same transaction (BUILD.md order 4).
+    crate::inbox::activity::revoke_scope(db, channel_id)
 }

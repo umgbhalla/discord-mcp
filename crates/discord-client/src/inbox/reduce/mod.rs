@@ -33,6 +33,13 @@ pub use read_state::Unread;
 /// transaction per dispatch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
+    /// Observed activity for this dispatch and the configured delivery
+    /// destinations, recorded in the dispatch's own transaction (C3). Events
+    /// for a channel without live history access are dropped.
+    Observed {
+        events: Vec<crate::inbox::activity::Event>,
+        destinations: Vec<String>,
+    },
     /// READY started a new session for this account. Access evidence from
     /// earlier sessions no longer counts until a scope is restated.
     Recovery {

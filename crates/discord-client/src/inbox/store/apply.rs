@@ -34,6 +34,39 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
     }
     let rev = Arg::Int(revision);
     match op {
+        Op::Observed {
+            events,
+            destinations,
+        } => {
+            use crate::inbox::activity::{GuardedEvent, ScopeFence, record};
+            let credential = u64::try_from(super::checkpoint::meta(db, "credential")?)?;
+            let destinations: Vec<&str> = destinations.iter().map(String::as_str).collect();
+            for event in events {
+                let access = match event.channel_id.as_deref() {
+                    None => Some(0),
+                    Some(channel) => db
+                        .query(
+                            "SELECT acl_generation FROM scope WHERE channel_id=?1 AND visible AND history AND session=?2",
+                            &[key(channel.parse()?), session.into()],
+                        )?
+                        .first()
+                        .map(|row| row[0].int()),
+                };
+                let Some(access) = access else { continue };
+                let fence = ScopeFence {
+                    credential_generation: credential,
+                    access_generation: u64::try_from(access)?,
+                };
+                record(
+                    db,
+                    &GuardedEvent {
+                        event: event.clone(),
+                        fence,
+                    },
+                    &destinations,
+                )?;
+            }
+        }
         Op::Recovery { full, entries } => {
             if *full {
                 db.query("DELETE FROM reducer_projection", &[])?;

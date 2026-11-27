@@ -13,7 +13,7 @@ pub struct ScopeFence {
     pub access_generation: u64,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     MessageCreated,
@@ -24,7 +24,7 @@ pub enum Kind {
 }
 
 /// Observed activity deliberately contains IDs and event types only.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Event {
     pub event_id: String,
     pub kind: Kind,

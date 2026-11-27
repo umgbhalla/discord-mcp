@@ -186,6 +186,8 @@ struct Account {
     fixture: bool,
     /// `Policy::ON_DEMAND`; only the fixture route may shorten its recovery.
     policy: Policy,
+    /// The configured activity destination, if delivery is enabled (C3).
+    subscription: Option<crate::webhook::Subscription>,
     gateway_error: RefCell<Option<String>>,
     ready_waiters: RefCell<Vec<futures::channel::oneshot::Sender<()>>>,
 }
@@ -260,6 +262,9 @@ impl DurableObject for AccountInbox {
             account
                 .job_window_until
                 .set(now + account.policy.recovery_ms);
+        }
+        if let Err(error) = account.deliver_activity().await {
+            worker::console_warn!("activity delivery failed: {error:#}");
         }
         account.ensure_wake(Reason::Alarm).await?;
         if !account.connected.get() {
@@ -339,6 +344,8 @@ impl AccountInbox {
                 .var("DISCORD_NETWORK_ROUTE")
                 .is_ok_and(|v| v.to_string() == "fixture"),
             policy: fixture_policy(&self.env),
+            subscription: crate::webhook::Subscription::from_env(&self.env)
+                .map_err(|e| format!("{e:#}"))?,
             gateway_error: RefCell::default(),
             ready_waiters: RefCell::default(),
         });
@@ -559,14 +566,90 @@ impl Account {
     }
 
     fn job_deadline(&self) -> Result<Option<i64>> {
-        self.tracker
+        let jobs = self
+            .tracker
             .view()
             .store
             .as_deref()
             .map(Store::pending_job_deadline)
             .transpose()
             .map(Option::flatten)
-            .map_err(|e| worker::Error::RustError(e.to_string()))
+            .map_err(|e| worker::Error::RustError(e.to_string()))?;
+        let delivery = self
+            .delivery_due()
+            .map_err(|e| worker::Error::RustError(format!("{e:#}")))?;
+        Ok(match (jobs, delivery) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        })
+    }
+
+    fn backend(&self) -> DoDb {
+        DoDb {
+            sql: self.sql.clone(),
+            storage: self.storage.clone(),
+            reject: self.reject.clone(),
+        }
+    }
+
+    /// The earliest due activity delivery, on the same single alarm (Q10).
+    fn delivery_due(&self) -> anyhow::Result<Option<i64>> {
+        let Some(subscription) = &self.subscription else {
+            return Ok(None);
+        };
+        let credential = self.generations.get().0;
+        let mut due = None;
+        self.backend().transaction(&mut |db| {
+            due = crate::webhook::next_due(db, subscription, credential)?;
+            Ok(())
+        })?;
+        Ok(due)
+    }
+
+    /// Deliver due activity, rechecking access at send time: unverified while
+    /// the session is not healthy, revoked once the channel lost history
+    /// access or its access generation moved.
+    async fn deliver_activity(&self) -> anyhow::Result<()> {
+        use crate::webhook::Access;
+        let Some(subscription) = &self.subscription else {
+            return Ok(());
+        };
+        let view = self.tracker.view();
+        let backend = self.backend();
+        let credential = self.generations.get().0;
+        crate::webhook::deliver_due(&backend, subscription, credential, |guarded| {
+            if !view.healthy {
+                return Access::Unverified;
+            }
+            let Some(channel) = guarded.event.channel_id.as_deref() else {
+                return Access::Allowed;
+            };
+            let mut current = None;
+            let checked = backend.transaction(&mut |db| {
+                current = db
+                    .query(
+                        "SELECT acl_generation FROM scope WHERE channel_id=?1 AND visible AND history AND session=?2",
+                        &[
+                            discord_client::inbox::sql::key(channel.parse()?),
+                            view.session.into(),
+                        ],
+                    )?
+                    .first()
+                    .map(|row| row[0].int());
+                Ok(())
+            });
+            match (checked, current) {
+                (Err(_), _) => Access::Unverified,
+                (Ok(()), Some(generation))
+                    if u64::try_from(generation).ok()
+                        == Some(guarded.fence.access_generation) =>
+                {
+                    Access::Allowed
+                }
+                (Ok(()), _) => Access::Revoked,
+            }
+        })
+        .await
     }
 
     fn start_gateway(self: &Rc<Self>) {
@@ -651,6 +734,29 @@ impl Account {
                 .map_err(|e| e.to_string())?
             {
                 ops.push(delta);
+            }
+            if let Some(subscription) = &self.subscription {
+                let mention = data["mention_everyone"] == true
+                    || data["mentions"].as_array().is_some_and(|users| {
+                        users.iter().any(|user| {
+                            user["id"].as_str().and_then(|id| id.parse().ok())
+                                == Some(self.expected)
+                        })
+                    });
+                let events = discord_client::inbox::activity::Event::from_dispatch(
+                    "gateway",
+                    seq,
+                    self.now_ms(),
+                    event,
+                    data,
+                    mention,
+                );
+                if !events.is_empty() {
+                    ops.push(discord_client::inbox::Op::Observed {
+                        events,
+                        destinations: vec![subscription.id().to_owned()],
+                    });
+                }
             }
             let out = self
                 .tracker

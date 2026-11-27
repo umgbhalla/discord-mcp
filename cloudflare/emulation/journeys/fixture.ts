@@ -52,6 +52,8 @@ export function startDiscordProxy(upstream: URL) {
   let revoked = false;
   let rejected = false;
   let refuseResume = false;
+  const webhooks: { body: string; authorization: string | null; status: number }[] = [];
+  let webhookFailures = 0;
   let limited: { path: string; retryAfter: number } | undefined;
 
   const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
@@ -62,6 +64,12 @@ export function startDiscordProxy(upstream: URL) {
     port: 0,
     async fetch(req, server) {
       const url = new URL(req.url);
+      // The activity receiver is not Discord: it is outside the upstream count.
+      if (url.pathname === "/webhook") {
+        const status = webhookFailures > 0 ? (webhookFailures--, 500) : 200;
+        webhooks.push({ body: await req.text(), authorization: req.headers.get("authorization"), status });
+        return new Response(status === 200 ? "ok" : "fail", { status });
+      }
       calls.push({ method: req.method, path: url.pathname });
       if (url.pathname === "/gateway" && server.upgrade(req, { data: undefined })) return;
       if (req.method !== "GET" || /\/ack(?:\/|$)/.test(url.pathname)) {
@@ -171,6 +179,11 @@ export function startDiscordProxy(upstream: URL) {
           permission_overwrites: [{ id: "10", type: 0, allow: "0", deny: permissions }],
         });
       }
+    },
+    webhooks,
+    /** Fail the next `count` activity deliveries with HTTP 500. */
+    failWebhooks(count: number) {
+      webhookFailures = count;
     },
     /** Answer every Resume with INVALID_SESSION (d: false). */
     refuseResume() {
