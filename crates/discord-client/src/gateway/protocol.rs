@@ -144,9 +144,13 @@ impl GatewaySession {
     }
 
     pub fn replayed_ready(&self, data: &Value, next: u64) -> bool {
-        self.checkpoint.as_ref().is_some_and(|c| {
-            data["session_id"].as_str() == Some(c.session_id.as_str()) && next <= c.sequence
-        })
+        // A missing resume URL only disables RESUME. It must not disable
+        // sequence checks on the active socket. Fresh IDENTIFY clears the cursor.
+        self.sequence.is_some_and(|last| next <= last)
+            && self
+                .checkpoint
+                .as_ref()
+                .is_none_or(|c| data["session_id"].as_str() == Some(c.session_id.as_str()))
     }
 
     /// The host commits its projection changes and this candidate checkpoint
@@ -449,6 +453,26 @@ mod tests {
         ] {
             assert!(gateway_origin(url).is_none());
         }
+    }
+
+    #[test]
+    fn a_replayed_ready_cannot_rewind_a_session_without_a_resume_url() {
+        let mut session = GatewaySession::default();
+        let ready = json!({"user":{"id":"42"},"session_id":"s"});
+        session
+            .dispatch("READY", &ready, 7, 1, 1, |_| Ok::<_, ()>(()))
+            .unwrap();
+        session
+            .dispatch("MESSAGE_CREATE", &Value::Null, 8, 1, 1, |_| Ok::<_, ()>(()))
+            .unwrap();
+        assert!(session.resume_origin().is_none());
+        let replay = session.dispatch("READY", &ready, 7, 1, 1, |_| -> Result<(), ()> {
+            panic!("a replay reached the reducer")
+        });
+        assert_eq!(replay, Ok(Sequence::Duplicate));
+        assert_eq!(session.sequence(), Some(8));
+        session.invalid_session(false);
+        assert!(!session.replayed_ready(&ready, 7));
     }
 
     #[test]
