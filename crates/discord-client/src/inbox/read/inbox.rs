@@ -26,6 +26,8 @@ struct RowKey {
 struct Manifest {
     keys: Vec<RowKey>, // N97
     offset: usize,
+    #[serde(default)]
+    feature_after: (u64, u8),
     revision: i64,
 }
 
@@ -53,7 +55,10 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     }
     let limit = page_size(query.limit);
     let now = crate::snowflake::from_unix_ms(host.now_ms());
-    let binding = format!("inbox|{}", query.include_muted);
+    let mut binding = format!("inbox|{}", query.include_muted);
+    if query.include_feature_states {
+        binding.push_str("|features");
+    }
     let manifest = match &query.cursor {
         Some(cursor) => match store.cursor(cursor, &binding, host.now_ms())? {
             Some(state) => serde_json::from_value::<Manifest>(state)?,
@@ -79,6 +84,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             Manifest {
                 keys,
                 offset: 0,
+                feature_after: (0, 0),
                 revision,
             }
         }
@@ -102,9 +108,22 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         .into_iter()
         .map(|row| item(&keys[row.position], row))
         .collect();
-    let next_cursor = if end < manifest.keys.len() {
+    let mut feature_read_states = if query.include_feature_states {
+        store.feature_page(view.session, manifest.feature_after, limit + 1, now)?
+    } else {
+        Vec::new()
+    };
+    let more_features = feature_read_states.len() > limit;
+    feature_read_states.truncate(limit);
+    let feature_after = feature_read_states
+        .last()
+        .map_or(manifest.feature_after, |r| {
+            (r.resource_id.parse().unwrap_or(0), r.read_state_type)
+        });
+    let next_cursor = if end < manifest.keys.len() || more_features {
         let next = Manifest {
             offset: end,
+            feature_after,
             keys: manifest.keys.clone(),
             revision: manifest.revision,
         };
@@ -122,6 +141,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     coverage.state = CoverageState::Partial;
     Ok(Page {
         items,
+        feature_read_states,
         next_cursor,
         snapshot_id: format!("rev-{}", manifest.revision),
         as_of,

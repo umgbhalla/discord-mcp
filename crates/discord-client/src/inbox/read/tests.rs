@@ -401,3 +401,46 @@ fn pin_only_unread_clears_after_versioned_pin_ack() {
     );
     assert!(host.requests.borrow().is_empty());
 }
+
+#[test]
+fn pages_non_channel_badges_and_applies_feature_ack() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    let mut data = ready();
+    data["read_state"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"1","read_state_type":2,"last_acked_id":"30","badge_count":0}),
+            json!({"id":"10","read_state_type":1,"last_acked_id":"40","badge_count":2}),
+        ]);
+    data["guilds"][0]["guild_scheduled_events"] = json!([{"id":"42"}]);
+    host.dispatch(Some(1), &state.apply("READY", &data, NOW));
+    host.dispatch(
+        Some(2),
+        &state.apply("RELATIONSHIP_ADD", &json!({"id":"2","type":3}), NOW),
+    );
+    let query = InboxQuery {
+        include_feature_states: true,
+        ..InboxQuery::default()
+    };
+    let page = inbox(&host, &query).unwrap();
+    assert_eq!(page.feature_read_states[0].badge_count, Some(1));
+    assert_eq!(page.feature_read_states[1].unread, Some(true));
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "GUILD_FEATURE_ACK",
+            &json!({"resource_id":"10","entity_id":"42","version":9,"ack_type":1}),
+            NOW,
+        ),
+    );
+    let page = inbox(&host, &query).unwrap();
+    assert_eq!(page.feature_read_states[1].unread, Some(false));
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .feature_read_states
+            .is_empty()
+    );
+}

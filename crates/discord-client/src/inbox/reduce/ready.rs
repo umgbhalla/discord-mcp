@@ -13,6 +13,12 @@ impl State {
         let mut next = Self::from_ready(data);
         if self.my_id == next.my_id {
             if data["read_state"]["partial"] == true {
+                for (resource, states) in std::mem::take(&mut self.features) {
+                    let entries = next.features.entry(resource).or_default();
+                    for (kind, state) in states {
+                        entries.entry(kind).or_insert(state);
+                    }
+                }
                 for (id, read) in std::mem::take(&mut self.read_states) {
                     next.read_states.entry(id).or_insert(read);
                 }
@@ -29,6 +35,10 @@ impl State {
         }];
         let ids: Vec<String> = self.channels.keys().cloned().collect();
         ops.extend(self.scopes(ids.iter().map(String::as_str), now));
+        self.refresh_requests();
+        for id in self.features.keys() {
+            ops.extend(self.feature_ops(id));
+        }
         ops.extend(self.read_states.iter().map(|(id, read)| read.op(id)));
         ops
     }
@@ -73,8 +83,7 @@ impl State {
             state.add_user(user);
         }
         for relationship in ready["relationships"].items() {
-            state.add_user(&relationship["user"]);
-            state.on_relationship_add(relationship);
+            state.on_relationship_add(relationship, false);
         }
         // merged_members has the user's own member object for each guild,
         // in the order of `guilds`.
@@ -113,6 +122,12 @@ impl State {
                         .and_then(crate::inbox::timestamp::micros),
                 };
                 state.read_states.insert(read["id"].string(), read_state);
+            } else if let Some(kind) = read["read_state_type"]
+                .as_u64()
+                .and_then(|k| u8::try_from(k).ok())
+                .filter(|k| (1..=5).contains(k))
+            {
+                state.load_feature(read, kind);
             }
         }
         for settings in versioned(&ready["user_guild_settings"]) {

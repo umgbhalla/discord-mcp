@@ -6,6 +6,7 @@
 //! <https://docs.discord.food/topics/read-state>
 
 mod channel;
+mod features;
 mod guild;
 mod member;
 mod message;
@@ -50,6 +51,7 @@ pub enum Op {
     ScopeUncertain {
         guild_id: u64,
     },
+    Feature(crate::inbox::model::FeatureReadState),
     MentionGone {
         message_id: u64,
     },
@@ -140,10 +142,15 @@ pub struct State {
     read_states: HashMap<String, ReadState>,
     read_version: Option<u64>,
     notification_flags: u64,
+    features:
+        HashMap<String, std::collections::BTreeMap<u8, crate::inbox::model::FeatureReadState>>,
+    event_ids: HashMap<String, std::collections::BTreeSet<u64>>,
     /// Notification settings by guild ID; `""` holds the DM settings.
     settings: HashMap<String, Settings>,
     /// The user's own roles by guild ID.
     my_roles: HashMap<String, HashSet<String>>,
+    relationships: HashMap<String, u64>,
+    nicknames: HashMap<String, String>,
     blocked: HashSet<String>,
     ignored: HashSet<String>,
     unavailable: HashSet<String>,
@@ -199,7 +206,7 @@ impl State {
     /// Applies a gateway dispatch at instant `now` and returns what the
     /// inbox store has to change.
     pub fn apply(&mut self, event: &str, data: &Value, now: u64) -> Vec<Op> {
-        let ops = match event {
+        let mut ops = match event {
             "READY_SUPPLEMENTAL" => self.on_supplemental(data, now),
             "READY" => self.on_ready(data, now),
             "GUILD_CREATE" => self.on_guild_create(data, now),
@@ -228,7 +235,9 @@ impl State {
             "NOTIFICATION_SETTINGS_UPDATE" => self.on_notifications(data, now),
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
             "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
-            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.on_relationship_add(data),
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
+                self.on_relationship_add(data, event == "RELATIONSHIP_ADD")
+            }
             "RELATIONSHIP_REMOVE" => self.on_relationship_remove(data),
             "MESSAGE_CREATE" => self.on_message(data, now),
             "MESSAGE_UPDATE" => Self::on_message_update(data),
@@ -241,9 +250,25 @@ impl State {
             "RECENT_MENTION_DELETE" => vec![Op::MentionGone {
                 message_id: data["message_id"].snowflake(),
             }],
+            "GUILD_FEATURE_ACK" | "USER_NON_CHANNEL_ACK" => self.on_feature_ack(data),
+            "MESSAGE_ACK" if data["ack_type"].as_u64().unwrap_or(0) != 0 => {
+                self.on_feature_ack(data)
+            }
+            "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_DELETE" => {
+                self.on_scheduled_event(event, data)
+            }
+            "NOTIFICATION_CENTER_ITEM_CREATE" => {
+                self.user_badge(true, Some(data["id"].snowflake()))
+            }
             "MESSAGE_ACK" => self.on_ack(data),
             _ => Vec::new(),
         };
+        if matches!(
+            event,
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "CHANNEL_DELETE" | "READY_SUPPLEMENTAL"
+        ) {
+            ops.extend(self.refresh_requests());
+        }
         for op in &ops {
             if let Op::Scope(scope) = op
                 && scope.access.is_some_and(|g| !g.view || !g.history)

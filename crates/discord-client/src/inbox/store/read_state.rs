@@ -107,6 +107,26 @@ impl<B: Backend> Store<B> {
         })
     }
 
+    pub(crate) fn feature_page(
+        &self,
+        session: i64,
+        after: (u64, u8),
+        limit: usize,
+        now: u64,
+    ) -> Result<Vec<crate::inbox::model::FeatureReadState>> {
+        self.tx(|db|{
+            let rows=db.query("SELECT body FROM feature_read_state WHERE session=?1 AND (resource_id,kind)>(?2,?3)
+                ORDER BY resource_id,kind LIMIT ?4",&[session.into(),key(after.0),i64::from(after.1).into(),count(limit)])?;
+            rows.iter().map(|r|{
+                let mut state:crate::inbox::model::FeatureReadState=serde_json::from_str(r[0].text().unwrap_or(""))?;
+                let ack=state.last_acked_id.as_deref().and_then(|s|s.parse::<u64>().ok());
+                state.unread=if state.read_state_type==3 {ack.map(|ack|now.saturating_sub(ack)>(86_400_000u64<<22))}
+                else {state.latest_id.as_deref().and_then(|s|s.parse::<u64>().ok()).zip(ack).map(|(last,ack)|last>ack)};
+                Ok(state)
+            }).collect()
+        })
+    }
+
     pub fn scope(&self, channel_id: u64) -> Result<Option<ScopeRow>> {
         self.tx(|db| {
             let rows = db.query(

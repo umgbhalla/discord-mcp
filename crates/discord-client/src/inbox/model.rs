@@ -28,6 +28,9 @@ pub struct InboxQuery {
     /// Include muted servers and channels (muted ones with mentions are always shown).
     #[serde(default)]
     pub include_muted: bool,
+    /// Also page account and guild feature badges alongside channel rows.
+    #[serde(default)]
+    pub include_feature_states: bool,
     /// Items per page, 1-100, default 25.
     pub limit: Option<usize>,
     /// `next_cursor` of the previous page. The other fields must match the first request.
@@ -207,10 +210,22 @@ impl DomainError {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FeatureReadState {
+    pub resource_id: String,
+    pub read_state_type: u8,
+    pub last_acked_id: Option<String>,
+    pub latest_id: Option<String>,
+    pub badge_count: Option<u64>,
+    pub unread: Option<bool>,
+}
+
 /// One page of a guarded read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Page<T> {
     pub items: Vec<T>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub feature_read_states: Vec<FeatureReadState>,
     /// Pass back as `cursor` for the next page; absent at the end.
     pub next_cursor: Option<String>,
     /// Local store revision the page was read at.
@@ -233,6 +248,7 @@ impl<T> Page<T> {
     pub fn empty(freshness: Freshness, coverage: Coverage, as_of: String) -> Self {
         Self {
             items: Vec::new(),
+            feature_read_states: Vec::new(),
             next_cursor: None,
             snapshot_id: "none".into(),
             as_of,

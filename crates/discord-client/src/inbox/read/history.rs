@@ -92,6 +92,7 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
                     _ => None,
                 };
                 return Ok(Page {
+                    feature_read_states: Vec::new(),
                     items: HistoryItem::from_bodies(&bodies, Source::Cache),
                     next_cursor,
                     snapshot_id: format!("rev-{}", store.revision()?),
@@ -181,6 +182,7 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
         _ => None,
     };
     Ok(Page {
+        feature_read_states: Vec::new(),
         items,
         next_cursor,
         snapshot_id,

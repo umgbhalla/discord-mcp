@@ -6,7 +6,10 @@ use serde_json::Value;
 impl State {
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
         self.add_guild(data);
-        self.guild_scopes(&data["id"].string(), now)
+        let guild = data["id"].string();
+        let mut ops = self.guild_scopes(&guild, now);
+        ops.extend(self.feature_ops(&guild));
+        ops
     }
 
     pub(super) fn on_guild_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
@@ -74,6 +77,8 @@ impl State {
         }
         self.channels
             .retain(|_, channel| channel.guild_id.as_deref() != Some(guild_id));
+        self.features.remove(guild_id);
+        self.event_ids.remove(guild_id);
         self.guild_names.remove(guild_id);
         if let Some(guild) = self.guilds.remove(guild_id) {
             for id in guild.roles.keys() {
@@ -95,6 +100,7 @@ impl State {
             return;
         }
         self.unavailable.remove(&guild_id);
+        self.feature_heads(guild);
         if let Some(me) = guild["members"]
             .items()
             .find(|m| m["user"]["id"].as_str() == Some(&self.my_id))

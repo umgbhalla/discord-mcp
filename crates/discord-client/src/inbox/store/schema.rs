@@ -104,3 +104,8 @@ pub(super) const V7: &[&str] = &[
 
 pub(super) const V8: &[&str] =
     &["ALTER TABLE scope ADD COLUMN mentions_only INTEGER NOT NULL DEFAULT 0"];
+
+pub(super) const V9: &[&str] = &[
+    "CREATE TABLE feature_read_state(resource_id TEXT NOT NULL,kind INTEGER NOT NULL,session INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(resource_id,kind)) WITHOUT ROWID",
+    "CREATE INDEX feature_page ON feature_read_state(session,resource_id,kind)",
+];

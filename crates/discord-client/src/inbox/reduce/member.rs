@@ -34,14 +34,16 @@ impl State {
         let contains = |name: &str| name.to_lowercase().contains(&query);
         self.users
             .iter()
-            .filter(|(_, u)| {
-                contains(&u.username) || u.display_name.as_deref().is_some_and(contains)
+            .filter(|(id, u)| {
+                contains(&u.username)
+                    || u.display_name.as_deref().is_some_and(contains)
+                    || self.nicknames.get(*id).is_some_and(|name| contains(name))
             })
             .map(|(id, u)| FoundUser {
                 id: id.clone(),
                 username: u.username.clone(),
                 display_name: u.display_name.clone(),
-                nick: None,
+                nick: self.nicknames.get(id).cloned(),
             })
             .collect()
     }

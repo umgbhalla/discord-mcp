@@ -54,6 +54,10 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
         }
+        Op::Feature(state) => {
+            db.query("INSERT OR REPLACE INTO feature_read_state(resource_id,kind,session,body) VALUES(?1,?2,?3,?4)",
+                &[key(state.resource_id.parse()?),i64::from(state.read_state_type).into(),session.into(),serde_json::to_string(state)?.into()])?;
+        }
         Op::MentionGone { message_id } => {
             db.query(
                 "DELETE FROM mention WHERE message_id=?1",
@@ -61,6 +65,10 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             )?;
         }
         Op::GuildGone { guild_id } => {
+            db.query(
+                "DELETE FROM feature_read_state WHERE resource_id=?1 AND kind IN (1,3,4)",
+                &[key(*guild_id)],
+            )?;
             for row in db.query(
                 "SELECT channel_id FROM scope WHERE guild_id=?1",
                 &[key(*guild_id)],
@@ -76,6 +84,10 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             }
         }
         Op::ScopeUncertain { guild_id } => {
+            db.query(
+                "UPDATE feature_read_state SET session=0 WHERE resource_id=?1 AND kind IN (1,3,4)",
+                &[key(*guild_id)],
+            )?;
             db.query(
                 "UPDATE scope SET session = 0, acl_generation=acl_generation+1, acl_revision=?2, revision = ?2 WHERE guild_id = ?1",
                 &[key(*guild_id), rev],

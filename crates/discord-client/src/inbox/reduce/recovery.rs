@@ -42,7 +42,8 @@ impl State {
                 ops.iter().any(|op| {
                     matches!(
                         op,
-                        Op::Scope(_)
+                        Op::Feature(_)
+                            | Op::Scope(_)
                             | Op::ScopeGone { .. }
                             | Op::ScopeUncertain { .. }
                             | Op::GuildGone { .. }
