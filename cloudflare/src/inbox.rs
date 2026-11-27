@@ -721,7 +721,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                         ws.send(&json!({"op": 2, "d": {"token": account.token, "capabilities": 1_734_653,
                             "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
                             "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
-                            "compress": false, "client_state": {"guild_versions": {}}}}))
+                            "compress": false, "client_state": account.reducer.borrow().client_state()}}))
                             .map_err(|e| e.to_string())?;
                     }
                     Some(11) => {

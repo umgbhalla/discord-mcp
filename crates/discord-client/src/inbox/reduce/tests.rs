@@ -432,3 +432,33 @@ fn a_partial_own_member_timeout_preserves_roles_and_expires() {
     );
     assert!(!state.scope("101", snowflake).unwrap().access.unwrap().send);
 }
+
+#[test]
+fn advertise_only_versions_with_a_complete_base_and_merge_partial_feature_markers() {
+    let mut data = ready_with_roles();
+    let mut state = State::default();
+    data["read_state"] = json!({"version":10,"entries":[{"id":"10","read_state_type":1,"last_acked_id":"77","badge_count":2},
+        {"id":"100","last_message_id":"400","mention_count":2}]});
+    data["user_guild_settings"] =
+        json!({"version":5,"entries":[{"guild_id":"10","mobile_push":true}]});
+    state.apply("READY", &data, NOW);
+    assert_eq!(
+        state.client_state(),
+        json!({"guild_versions":{},"read_state_version":10,"user_guild_settings_version":5})
+    );
+    data["guilds"][0]["guild_scheduled_events"] = json!([{"id":"88"}]);
+    data["read_state"] =
+        json!({"partial":true,"version":9,"entries":[{"id":"100","last_message_id":"1"}]});
+    data["user_guild_settings"] = json!({"partial":true,"version":6,"entries":[]});
+    state.apply("READY", &data, NOW);
+    assert_eq!(state.read_states["100"].last_acked_id, Some(400));
+    let feature = &state.features["10"][&1];
+    assert_eq!(
+        (feature.latest_id.as_deref(), feature.badge_count),
+        (Some("88"), Some(2))
+    );
+    assert_eq!(state.client_state()["read_state_version"], 10);
+    let mut cold = State::default();
+    cold.apply("READY", &data, NOW);
+    assert_eq!(cold.client_state(), json!({"guild_versions":{}}));
+}

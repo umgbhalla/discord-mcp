@@ -13,17 +13,51 @@ impl State {
         let mut next = Self::from_ready(data);
         if self.my_id == next.my_id {
             if data["read_state"]["partial"] == true {
-                for (resource, states) in std::mem::take(&mut self.features) {
-                    let entries = next.features.entry(resource).or_default();
-                    for (kind, state) in states {
-                        entries.entry(kind).or_insert(state);
-                    }
+                let stale = next
+                    .read_version
+                    .zip(self.read_version)
+                    .is_some_and(|(new, old)| new < old);
+                if stale {
+                    next.read_states.clear();
                 }
+                next.read_version = next.read_version.max(self.read_version);
+                next.read_markers_complete = self.read_markers_complete;
                 for (id, read) in std::mem::take(&mut self.read_states) {
                     next.read_states.entry(id).or_insert(read);
                 }
+                let updated: std::collections::HashSet<_> = versioned(&data["read_state"])
+                    .filter_map(|r| {
+                        Some((
+                            r["id"].as_str()?,
+                            u8::try_from(r["read_state_type"].as_u64()?).ok()?,
+                        ))
+                    })
+                    .collect();
+                for (id, states) in std::mem::take(&mut self.features) {
+                    for (kind, mut saved) in states {
+                        let entry = next.features.entry(id.clone()).or_default().entry(kind);
+                        if let std::collections::btree_map::Entry::Occupied(mut current) = entry {
+                            if stale || !updated.contains(&(id.as_str(), kind)) {
+                                saved.latest_id =
+                                    current.get().latest_id.clone().or(saved.latest_id);
+                                current.insert(saved);
+                            }
+                        } else {
+                            entry.or_insert(saved);
+                        }
+                    }
+                }
             }
             if data["user_guild_settings"]["partial"] == true {
+                if next
+                    .settings_version
+                    .zip(self.settings_version)
+                    .is_some_and(|(new, old)| new < old)
+                {
+                    next.settings.clear();
+                }
+                next.settings_version = next.settings_version.max(self.settings_version);
+                next.complete_settings = self.complete_settings;
                 for (id, settings) in std::mem::take(&mut self.settings) {
                     next.settings.entry(id).or_insert(settings);
                 }
@@ -69,6 +103,19 @@ impl State {
         ops
     }
 
+    /// Only advertise versions backed by an account snapshot. A partial
+    /// READY without its base cannot satisfy a subsequent delta.
+    pub fn client_state(&self) -> Value {
+        let mut state = serde_json::json!({"guild_versions":{}});
+        if let Some(version) = self.read_version.filter(|_| self.read_markers_complete) {
+            state["read_state_version"] = version.into();
+        }
+        if let Some(version) = self.settings_version.filter(|_| self.complete_settings) {
+            state["user_guild_settings_version"] = version.into();
+        }
+        state
+    }
+
     fn from_ready(ready: &Value) -> Self {
         let mut state = Self {
             my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
@@ -77,6 +124,11 @@ impl State {
                 .as_u64()
                 .unwrap_or(0),
             read_version: ready["read_state"]["version"].as_u64(),
+            read_markers_complete: ready["read_state"]["entries"].is_array()
+                && ready["read_state"]["partial"] != true,
+            settings_version: ready["user_guild_settings"]["version"].as_u64(),
+            complete_settings: ready["user_guild_settings"]["entries"].is_array()
+                && ready["user_guild_settings"]["partial"] != true,
             ..Self::default()
         };
         state.add_user(&ready["user"]);

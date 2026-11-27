@@ -168,6 +168,12 @@ pub struct State {
     channels: HashMap<String, ChannelInfo>,
     read_states: HashMap<String, ReadState>,
     read_version: Option<u64>,
+    #[serde(default)]
+    read_markers_complete: bool,
+    #[serde(default)]
+    settings_version: Option<u64>,
+    #[serde(default)]
+    complete_settings: bool,
     notification_flags: u64,
     nsfw_allowed: Option<bool>,
     features:
