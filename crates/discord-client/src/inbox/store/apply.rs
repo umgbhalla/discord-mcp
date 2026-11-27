@@ -42,6 +42,12 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
         }
+        Op::MentionGone { message_id } => {
+            db.query(
+                "DELETE FROM mention WHERE message_id=?1",
+                &[key(*message_id)],
+            )?;
+        }
         Op::GuildGone { guild_id } => {
             for row in db.query(
                 "SELECT channel_id FROM scope WHERE guild_id=?1",
@@ -74,7 +80,12 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT (channel_id) DO UPDATE SET last_acked_id = excluded.last_acked_id,
                    mention_count = excluded.mention_count, revision = excluded.revision",
-                &[key(*channel_id), key(*last_acked_id), mentions.into(), rev],
+                &[
+                    key(*channel_id),
+                    last_acked_id.map_or_else(|| Arg::from(""), key),
+                    mentions.into(),
+                    rev,
+                ],
             )?;
         }
         Op::Activity {

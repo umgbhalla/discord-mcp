@@ -28,6 +28,7 @@ fn scope(channel_id: u64, view: bool) -> Op {
             send: view,
         }),
         muted: false,
+        mute_until: None,
         inbox_visible: true,
     })
 }

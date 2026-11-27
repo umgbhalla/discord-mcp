@@ -52,6 +52,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         ));
     }
     let limit = page_size(query.limit);
+    let now = crate::snowflake::from_unix_ms(host.now_ms());
     let binding = format!("inbox|{}", query.include_muted);
     let manifest = match &query.cursor {
         Some(cursor) => match store.cursor(cursor, &binding, host.now_ms())? {
@@ -60,7 +61,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         },
         None => {
             let (revision, rows) =
-                store.manifest(view.session, query.include_muted, MANIFEST_ROWS)?;
+                store.manifest(view.session, query.include_muted, now, MANIFEST_ROWS)?;
             let keys = rows
                 .into_iter()
                 .map(|(channel, message, activity, kind)| RowKey {
@@ -97,7 +98,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         })
         .collect();
     let items = store
-        .inbox_page(view.session, &wanted, query.include_muted)?
+        .inbox_page(view.session, &wanted, query.include_muted, now)?
         .into_iter()
         .map(|row| item(&keys[row.position], row))
         .collect();

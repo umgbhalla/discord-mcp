@@ -15,6 +15,9 @@ pub(super) const fn is_thread(kind: u64) -> bool {
 
 impl State {
     pub(super) fn on_channel_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        for user in data["recipients"].items() {
+            self.add_user(user);
+        }
         self.add_channel(data, data["guild_id"].opt_string());
         let id = data["id"].string();
         let mut affected = vec![id.clone()];
@@ -68,6 +71,7 @@ impl State {
             name: channel.name.clone(),
             last_message_id: channel.last_message_id,
             access: self.access(channel),
+            mute_until: self.mute_until(id, channel),
             muted: self.is_muted(id, channel, now),
             inbox_visible: !channel.message_request
                 && !channel.spam

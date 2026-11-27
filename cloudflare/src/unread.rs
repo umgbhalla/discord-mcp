@@ -4,8 +4,8 @@ use futures::{
     future::{Either, select},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
-use worker::{Date, DateInit, Delay, WebSocket, WebsocketEvent};
+use std::time::Duration;
+use worker::{Date, Delay, WebSocket, WebsocketEvent};
 
 pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
     let work = snapshot(token).fuse();
@@ -15,10 +15,10 @@ pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
         Either::Left((result, _)) => result?,
         Either::Right(_) => return Err("Discord gateway did not become ready in time".into()),
     };
-    if !(ready["read_state"].is_array() || ready["read_state"]["entries"].is_array()) {
-        return Err("Discord READY did not include account read states".into());
-    }
-    let mut result = reduce(&ready, args["include_muted"].as_bool().unwrap_or(false));
+    let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
+    let mut reducer = discord_client::inbox::State::default();
+    reducer.apply("READY", &ready, now);
+    let mut result = reducer.unread(args["include_muted"].as_bool().unwrap_or(false), now);
     let limit = args["limit"].as_u64().unwrap_or(30).min(1000) as usize;
     result.truncate(limit);
     Ok(json!({"unread": result}))
@@ -70,137 +70,4 @@ async fn snapshot(token: &str) -> Result<Value, String> {
         }
     }
     Err("Discord gateway closed before READY".into())
-}
-
-fn items(v: &Value) -> &[Value] {
-    v.as_array().map(Vec::as_slice).unwrap_or(&[])
-}
-fn entries(v: &Value) -> &[Value] {
-    if v.is_array() {
-        items(v)
-    } else {
-        items(&v["entries"])
-    }
-}
-fn id(v: &Value) -> &str {
-    v.as_str().unwrap_or("")
-}
-fn snow(v: &Value) -> u64 {
-    id(v).parse().unwrap_or(0)
-}
-fn muted(v: &Value) -> bool {
-    if v["muted"] != true {
-        return false;
-    }
-    match v["mute_config"]["end_time"].as_str() {
-        Some(end) => {
-            Date::new(DateInit::String(end.to_owned())).as_millis() > Date::now().as_millis()
-        }
-        None => true,
-    }
-}
-
-fn reduce(ready: &Value, include_muted: bool) -> Vec<Value> {
-    let mut users = HashMap::new();
-    for user in items(&ready["users"])
-        .iter()
-        .chain(items(&ready["relationships"]).iter().map(|r| &r["user"]))
-    {
-        users.insert(id(&user["id"]), id(&user["username"]));
-    }
-    let states: HashMap<&str, &Value> = entries(&ready["read_state"])
-        .iter()
-        .filter(|r| r["read_state_type"].as_u64().unwrap_or(0) == 0)
-        .map(|r| (id(&r["id"]), r))
-        .collect();
-    let settings: HashMap<&str, &Value> = entries(&ready["user_guild_settings"])
-        .iter()
-        .map(|s| (id(&s["guild_id"]), s))
-        .collect();
-    let mut channels: HashMap<&str, (&Value, Option<&Value>)> = HashMap::new();
-    for guild in items(&ready["guilds"]) {
-        for channel in items(&guild["channels"])
-            .iter()
-            .chain(items(&guild["threads"]))
-        {
-            channels.insert(id(&channel["id"]), (channel, Some(guild)));
-        }
-    }
-    for channel in items(&ready["private_channels"]) {
-        channels.insert(id(&channel["id"]), (channel, None));
-    }
-    let mut result = Vec::new();
-    for (channel_id, (channel, guild)) in &channels {
-        let Some(read) = states.get(channel_id) else {
-            continue;
-        };
-        let last = snow(&channel["last_message_id"]);
-        let acked = snow(&read["last_message_id"]);
-        let mentions = read["mention_count"].as_u64().unwrap_or(0);
-        if last <= acked {
-            continue;
-        }
-        let guild_id = guild.map(|g| id(&g["id"])).unwrap_or("");
-        if !include_muted && mentions == 0 {
-            if let Some(settings) = settings.get(guild_id) {
-                if muted(settings) {
-                    continue;
-                }
-                let mut parent = Some(*channel_id);
-                let mut hidden = false;
-                // Parent chains are bounded to guard malformed gateway data.
-                for _ in 0..32 {
-                    let Some(current) = parent else {
-                        break;
-                    };
-                    if items(&settings["channel_overrides"])
-                        .iter()
-                        .any(|o| id(&o["channel_id"]) == current && muted(o))
-                    {
-                        hidden = true;
-                        break;
-                    }
-                    parent = channels
-                        .get(current)
-                        .and_then(|(c, _)| c["parent_id"].as_str());
-                }
-                if hidden {
-                    continue;
-                }
-            }
-        }
-        let name = match channel["name"].as_str().filter(|s| !s.is_empty()) {
-            Some(n) if guild.is_some() => format!("#{n}"),
-            Some(n) => n.to_owned(),
-            None => items(&channel["recipient_ids"])
-                .iter()
-                .map(|v| {
-                    let i = id(v);
-                    users
-                        .get(i)
-                        .map(|u| format!("@{u}"))
-                        .unwrap_or_else(|| i.to_owned())
-                })
-                .chain(
-                    items(&channel["recipients"])
-                        .iter()
-                        .map(|u| format!("@{}", id(&u["username"]))),
-                )
-                .collect::<Vec<_>>()
-                .join(", "),
-        };
-        let mut entry = json!({"channel_id": channel_id, "name": name, "mentions": mentions, "last_read_message_id": acked.to_string()});
-        if let Some(guild) = guild {
-            entry["guild_id"] = json!(guild_id);
-            if let Some(name) = guild["properties"]["name"]
-                .as_str()
-                .or_else(|| guild["name"].as_str())
-            {
-                entry["guild"] = json!(name);
-            }
-        }
-        result.push((mentions, last, entry));
-    }
-    result.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-    result.into_iter().map(|(_, _, entry)| entry).collect()
 }

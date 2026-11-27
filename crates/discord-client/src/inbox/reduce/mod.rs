@@ -45,12 +45,15 @@ pub enum Op {
     ScopeUncertain {
         guild_id: u64,
     },
+    MentionGone {
+        message_id: u64,
+    },
     GuildGone {
         guild_id: u64,
     },
     ReadState {
         channel_id: u64,
-        last_acked_id: u64,
+        last_acked_id: Option<u64>,
         mention_count: Option<u64>,
     },
     /// A newer message exists, without its content (large guilds).
@@ -99,6 +102,7 @@ pub struct ScopeRecord {
     pub access: Option<Grants>,
     pub muted: bool,
     pub inbox_visible: bool,
+    pub mute_until: Option<u64>,
 }
 
 /// What the account may do in a scope.
@@ -124,6 +128,7 @@ pub struct State {
     guilds: HashMap<String, GuildAccess>,
     channels: HashMap<String, ChannelInfo>,
     read_states: HashMap<String, ReadState>,
+    read_version: Option<u64>,
     /// Notification settings by guild ID; `""` holds the DM settings.
     settings: HashMap<String, Settings>,
     /// The user's own roles by guild ID.
@@ -163,8 +168,8 @@ struct ChannelInfo {
 
 #[derive(Clone, Copy, Default)]
 struct ReadState {
-    last_acked_id: u64, // N1-N20
-    mention_count: u64,
+    last_acked_id: Option<u64>, // N1-N20
+    mention_count: Option<u64>,
 }
 
 struct KnownUser {
@@ -210,6 +215,9 @@ impl State {
             | "MESSAGE_REACTION_REMOVE"
             | "MESSAGE_REACTION_REMOVE_EMOJI"
             | "MESSAGE_REACTION_REMOVE_ALL" => self.on_reaction(event, data),
+            "RECENT_MENTION_DELETE" => vec![Op::MentionGone {
+                message_id: data["message_id"].snowflake(),
+            }],
             "MESSAGE_ACK" => self.on_ack(data),
             _ => Vec::new(),
         };

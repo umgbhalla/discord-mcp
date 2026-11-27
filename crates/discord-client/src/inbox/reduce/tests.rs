@@ -49,7 +49,7 @@ fn ready_states_every_scope_with_access() {
     assert_eq!(scope_of(&ops, 200).unwrap().kind, "dm");
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
-        last_acked_id: 400,
+        last_acked_id: Some(400),
         mention_count: Some(2)
     }));
 
@@ -153,7 +153,7 @@ fn messages_edits_and_deletes_become_ops() {
     ));
     assert!(ops.contains(&Op::ReadState {
         channel_id: 100,
-        last_acked_id: 400,
+        last_acked_id: Some(400),
         mention_count: Some(3)
     }));
     let own = state.apply(
@@ -226,4 +226,40 @@ fn private_thread_removal_and_guild_outage_withhold_unread() {
             )
             .contains(&Op::GuildGone { guild_id: 10 })
     );
+}
+
+#[test]
+fn unknown_counts_and_versioned_manual_acks() {
+    let mut data = ready_with_roles();
+    data["read_state"] = json!({"version":5,"entries":[{"id":"100","last_message_id":"400"}]});
+    let mut state = State::default();
+    state.apply("READY", &data, NOW);
+    assert_eq!(state.unread(false, NOW)[0].mentions, None);
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"500","mention_count":0,"version":6}),
+        NOW,
+    );
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"400","manual":true,"version":5}),
+        NOW,
+    );
+    assert!(state.unread(true, NOW).is_empty());
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"100","message_id":"400","manual":true,"version":7}),
+        NOW,
+    );
+    assert_eq!(state.unread(true, NOW)[0].mentions, Some(0));
+}
+
+#[test]
+fn timed_mutes_respect_offsets_and_fractional_seconds() {
+    use crate::inbox::timestamp::micros;
+    assert_eq!(
+        micros("2026-10-31T20:45:26.001Z"),
+        micros("2026-11-01T02:15:26.001000+05:30")
+    );
+    assert!(micros("2026-02-30T00:00:00Z").is_none());
 }

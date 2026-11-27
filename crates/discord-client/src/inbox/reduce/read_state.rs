@@ -14,7 +14,8 @@ pub struct Unread {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guild_id: Option<String>,
     /// Unread mentions of the user.
-    pub mentions: u64,
+    pub mentions: Option<u64>,
+    pub muted: bool,
     /// The last message the user has seen; read after it to catch up.
     pub last_read_message_id: String,
 }
@@ -29,17 +30,45 @@ impl State {
 
     pub(super) fn on_ack(&mut self, data: &Value) -> Vec<Op> {
         let channel_id = data["channel_id"].string();
+        if data["ack_type"].as_u64().unwrap_or(0) != 0 || self.channel_denied(&channel_id) {
+            return Vec::new();
+        }
+        let Some(id) = data["message_id"].as_str().and_then(|s| s.parse().ok()) else {
+            return Vec::new();
+        };
+        if !self.accept_read_version(data) {
+            return Vec::new();
+        }
         let read = self.read_states.entry(channel_id.clone()).or_default();
-        read.last_acked_id = data["message_id"].snowflake();
+        if data["manual"] != true && read.last_acked_id.is_some_and(|last| id < last) {
+            return Vec::new();
+        }
+        read.last_acked_id = Some(id);
         // Left out when unchanged.
         if let Some(mentions) = data["mention_count"].as_u64() {
-            read.mention_count = mentions;
+            read.mention_count = Some(mentions);
         }
         vec![Op::ReadState {
             channel_id: channel_id.parse().unwrap_or(0),
             last_acked_id: read.last_acked_id,
-            mention_count: Some(read.mention_count),
+            mention_count: read.mention_count,
         }]
+    }
+
+    pub(super) fn channel_denied(&self, id: &str) -> bool {
+        self.channels
+            .get(id)
+            .is_some_and(|c| self.access(c).is_some_and(|g| !g.view || !g.history))
+    }
+
+    pub(super) fn accept_read_version(&mut self, data: &Value) -> bool {
+        if let Some(v) = data["version"].as_u64() {
+            if self.read_version.is_some_and(|last| v < last) {
+                return false;
+            }
+            self.read_version = Some(v);
+        }
+        true
     }
 
     /// Channels with messages after the last acknowledged one, those with
@@ -55,9 +84,11 @@ impl State {
                     return None;
                 }
                 let read = self.read_states.get(id)?;
-                let visible =
-                    include_muted || read.mention_count > 0 || !self.is_muted(id, channel, now);
-                (channel.last_message_id > read.last_acked_id && visible).then(|| {
+                let last = read.last_acked_id?;
+                let visible = include_muted
+                    || read.mention_count.is_some_and(|n| n > 0)
+                    || !self.is_muted(id, channel, now);
+                (channel.last_message_id > last && visible).then(|| {
                     let unread = Unread {
                         channel_id: id.clone(),
                         name: channel.name.clone(),
@@ -67,14 +98,15 @@ impl State {
                             .and_then(|g| self.guild_names.get(g).cloned()),
                         guild_id: channel.guild_id.clone(),
                         mentions: read.mention_count,
-                        last_read_message_id: read.last_acked_id.to_string(),
+                        last_read_message_id: last.to_string(),
+                        muted: scope.muted,
                     };
                     (channel.last_message_id, unread)
                 })
             })
             .collect();
         unread.sort_by(|(a_last, a), (b_last, b)| {
-            b.mentions.cmp(&a.mentions).then(b_last.cmp(a_last))
+            b_last.cmp(a_last).then(a.channel_id.cmp(&b.channel_id))
         });
         unread.into_iter().map(|(_, u)| u).collect()
     }

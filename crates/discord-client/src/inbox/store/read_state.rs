@@ -39,6 +39,7 @@ impl<B: Backend> Store<B> {
         &self,
         session: i64,
         muted: bool,
+        now: u64,
         limit: usize,
     ) -> Result<(i64, Vec<(u64, Option<u64>, u64, String)>)> {
         self.tx(|db| {
@@ -49,7 +50,7 @@ impl<B: Backend> Store<B> {
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
                     WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND s.last_message_id>?4
                       AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id)
-                      AND (?2 OR NOT s.muted OR r.mention_count>0)
+                      AND (?2 OR NOT s.muted OR s.mute_until<=?5 OR r.mention_count>0)
                     ORDER BY activity DESC, rank, s.channel_id LIMIT ?3
                 ), mentions AS (
                     SELECT m.channel_id, m.message_id, m.message_id AS activity, 'mention', 0
@@ -61,7 +62,7 @@ impl<B: Backend> Store<B> {
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?3
                 ) SELECT * FROM channels UNION ALL SELECT * FROM mentions
                   ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?3",
-                &[session.into(), muted.into(), count(limit), key(0)],
+                &[session.into(), muted.into(), count(limit), key(0),key(now)],
             )?;
             Ok((super::checkpoint::meta(db,"revision")?, rows.iter().map(|r|
                 (r[0].id(),r[1].opt_id(),r[2].id(),r[3].string().unwrap_or_default())
@@ -76,24 +77,25 @@ impl<B: Backend> Store<B> {
         session: i64,
         keys: &[(String, Option<String>)],
         include_muted: bool,
+        now: u64,
     ) -> Result<Vec<InboxRow>> {
         self.tx(|db| {
             let rows = db.query(&format!("WITH wanted AS (
                         SELECT key AS position, value->>0 AS channel_id, value->>1 AS message_id FROM json_each(?1)
-                    ) SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count, w.position, g.body
+                    ) SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count, w.position, g.body, s.muted AND (s.mute_until IS NULL OR s.mute_until>?4)
                     FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
                     LEFT JOIN read_state r ON r.channel_id=s.channel_id
                     LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
                           WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
                     WHERE s.session=?2 AND s.inbox_visible AND s.visible AND s.history
-                      AND ((w.message_id IS NULL AND (?3 OR NOT s.muted OR r.mention_count>0))
+                      AND ((w.message_id IS NULL AND (?3 OR NOT s.muted OR s.mute_until<=?4 OR r.mention_count>0))
                         OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
                             AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))
-                    ORDER BY w.position"), &[serde_json::to_string(keys)?.into(), session.into(), include_muted.into()])?;
+                    ORDER BY w.position"), &[serde_json::to_string(keys)?.into(), session.into(), include_muted.into(), key(now)])?;
             rows.iter().map(|r| Ok(InboxRow {
                 position: usize::try_from(r[14].int())?,
-                scope: scope_row(r),
+                scope: ScopeRow {muted:r[16].bool(), ..scope_row(r)},
                 read: read_row(&r[12], &r[13]),
                 body: r[15].text().map(serde_json::from_str).transpose()?,
             })).collect()
@@ -220,13 +222,13 @@ pub(super) fn upsert_scope(
     }
     db.query(
         "INSERT INTO scope (channel_id, guild_id, guild_name, parent_id, kind, name, last_message_id,
-           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible,acl_revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13)
+           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible,acl_revision,mute_until)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15,?13,?16)
          ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id,
            guild_name = excluded.guild_name, parent_id = excluded.parent_id, kind = excluded.kind,
            name = excluded.name, last_message_id = max(scope.last_message_id, excluded.last_message_id),
            visible = excluded.visible, history = excluded.history, can_send = excluded.can_send,
-           inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
+           mute_until=excluded.mute_until, inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
            acl_revision=CASE WHEN ?14 OR scope.session!=excluded.session THEN excluded.revision ELSE scope.acl_revision END, acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
         &[
             key(channel_id),
@@ -242,7 +244,7 @@ pub(super) fn upsert_scope(
             scope.muted.into(),
             Arg::Int(stated_in),
             Arg::Int(revision),
-            changed.into(), scope.inbox_visible.into(),
+            changed.into(), scope.inbox_visible.into(),opt_key(scope.mute_until),
         ],
     )?;
     Ok(())

@@ -10,7 +10,20 @@ fn versioned(value: &Value) -> std::slice::Iter<'_, Value> {
 
 impl State {
     pub(super) fn on_ready(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        *self = Self::from_ready(data); // N21-N55, N110-N122: event reducer.
+        let mut next = Self::from_ready(data);
+        if self.my_id == next.my_id {
+            if data["read_state"]["partial"] == true {
+                for (id, read) in std::mem::take(&mut self.read_states) {
+                    next.read_states.entry(id).or_insert(read);
+                }
+            }
+            if data["user_guild_settings"]["partial"] == true {
+                for (id, settings) in std::mem::take(&mut self.settings) {
+                    next.settings.entry(id).or_insert(settings);
+                }
+            }
+        }
+        *self = next; // N21-N55, N110-N122: event reducer.
         let mut ops = vec![Op::Baseline {
             account_id: self.my_id.clone(),
         }];
@@ -19,7 +32,7 @@ impl State {
         ops.extend(self.read_states.iter().map(|(id, read)| Op::ReadState {
             channel_id: id.parse().unwrap_or(0),
             last_acked_id: read.last_acked_id,
-            mention_count: Some(read.mention_count),
+            mention_count: read.mention_count,
         }));
         ops
     }
@@ -52,6 +65,7 @@ impl State {
     fn from_ready(ready: &Value) -> Self {
         let mut state = Self {
             my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
+            read_version: ready["read_state"]["version"].as_u64(),
             ..Self::default()
         };
         for user in ready["users"].items() {
@@ -87,8 +101,10 @@ impl State {
             // Type 0 is channel messages; others track events, badges, etc.
             if read["read_state_type"].as_u64().unwrap_or(0) == 0 {
                 let read_state = ReadState {
-                    last_acked_id: read["last_message_id"].snowflake(),
-                    mention_count: read["mention_count"].as_u64().unwrap_or(0),
+                    last_acked_id: read["last_message_id"]
+                        .as_str()
+                        .and_then(|s| s.parse().ok()),
+                    mention_count: read["mention_count"].as_u64(),
                 };
                 state.read_states.insert(read["id"].string(), read_state);
             }

@@ -114,17 +114,21 @@ impl State {
 
         let from_me = message["author"]["id"].as_str() == Some(&self.my_id);
         let mention = advances && !from_me && self.counts_as_mention(message, &channel_id, now);
-        let read = self.read_states.entry(channel_id.clone()).or_default();
-        if from_me {
+        let own_ack = from_me && message["type"] != 46 && advances;
+        let mut read = self
+            .read_states
+            .get(&channel_id)
+            .copied()
+            .unwrap_or_default();
+        if own_ack {
             // Sending a message acknowledges the channel.
-            *read = ReadState {
-                last_acked_id: message_id,
-                mention_count: 0,
+            read = ReadState {
+                last_acked_id: Some(message_id),
+                mention_count: Some(0),
             };
         } else if mention {
-            read.mention_count += 1;
+            read.mention_count = read.mention_count.map(|count| count.saturating_add(1));
         }
-        let read = *read;
 
         let numeric_channel = channel_id.parse().unwrap_or(0);
         let mut ops = Vec::with_capacity(3);
@@ -136,11 +140,12 @@ impl State {
             mentions_me: mention,
             own_nonce: message["nonce"].opt_string().filter(|_| from_me),
         });
-        if from_me || mention {
+        if own_ack || mention {
+            self.read_states.insert(channel_id, read);
             ops.push(Op::ReadState {
                 channel_id: numeric_channel,
                 last_acked_id: read.last_acked_id,
-                mention_count: Some(read.mention_count),
+                mention_count: read.mention_count,
             });
         }
         ops

@@ -87,3 +87,5 @@ pub(super) const V3: &[&str] =
 
 pub(super) const V4: &[&str] =
     &["ALTER TABLE scope ADD COLUMN acl_revision INTEGER NOT NULL DEFAULT 0"];
+
+pub(super) const V5: &[&str] = &["ALTER TABLE scope ADD COLUMN mute_until TEXT"];
