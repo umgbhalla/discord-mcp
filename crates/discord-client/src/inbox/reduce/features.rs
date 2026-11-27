@@ -127,6 +127,44 @@ impl State {
         self.feature_ops(&guild)
     }
 
+    pub(super) fn on_notification_item(&mut self, data: &Value) -> Vec<Op> {
+        let Some(id) = data["id"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
+            return Vec::new();
+        };
+        let mut ops = self.user_badge(true, Some(id));
+        if let Some(kind) = data["type"].as_str() {
+            let channel = data["message_channel_id"]
+                .as_str()
+                .or_else(|| data["message"]["channel_id"].as_str());
+            let message = data["message_id"]
+                .as_str()
+                .or_else(|| data["message"]["id"].as_str());
+            // A message without a channel cannot pass a scope check.
+            if message.is_none() || channel.is_some() {
+                let guild = data["guild_id"]
+                    .as_str()
+                    .or_else(|| data["message"]["guild_id"].as_str());
+                ops.push(Op::NotificationItem(
+                    crate::inbox::model::NotificationItem {
+                        id: id.to_string(),
+                        kind: kind.into(),
+                        item_enum: data["item_enum"].as_u64(),
+                        acked: data["acked"].as_bool(),
+                        completed: data["completed"].as_bool(),
+                        guild_id: guild.map(str::to_owned),
+                        channel_id: channel.map(str::to_owned),
+                        message_id: message.map(str::to_owned),
+                        other_user_id: data["other_user"]["id"].opt_string(),
+                        body: data["body"]
+                            .opt_string()
+                            .filter(|_| guild.is_none() && channel.is_none()),
+                    },
+                ));
+            }
+        }
+        ops
+    }
+
     pub(super) fn user_badge(&mut self, add: bool, id: Option<u64>) -> Vec<Op> {
         let me = self.my_id.clone();
         let feature = self.feature(&me, 2);

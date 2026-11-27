@@ -22,16 +22,22 @@ pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
         return Err("Discord gateway did not become ready in time".into());
     }
     let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
+    let include_muted = args["include_muted"].as_bool().unwrap_or(false);
     Ok(render(
-        reducer.unread(args["include_muted"].as_bool().unwrap_or(false), now),
+        reducer.unread(include_muted, now),
+        reducer.unread_coverage(include_muted, now),
         args,
     ))
 }
 
-pub(super) fn render(mut result: Vec<discord_client::inbox::Unread>, args: &Value) -> Value {
+pub(super) fn render(
+    mut result: Vec<discord_client::inbox::Unread>,
+    coverage: discord_client::inbox::model::UnreadCoverage,
+    args: &Value,
+) -> Value {
     let limit = usize::try_from(args["limit"].as_u64().unwrap_or(30)).unwrap_or(usize::MAX);
     result.truncate(limit);
-    json!({"unread": result})
+    json!({"unread": result, "coverage": coverage})
 }
 
 async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Result<(), String> {

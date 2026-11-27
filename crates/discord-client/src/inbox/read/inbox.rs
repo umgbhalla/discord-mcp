@@ -27,6 +27,8 @@ struct Manifest {
     offset: usize,
     #[serde(default)]
     feature_after: (u64, u8),
+    #[serde(default)]
+    notification_before: Option<u64>,
     revision: i64,
 }
 
@@ -69,6 +71,9 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     if query.include_feature_states {
         binding.push_str("|features");
     }
+    if query.include_notifications {
+        binding.push_str("|notifications");
+    }
     let mut first_rows = None;
     let mut outages = Vec::new();
     let mut required_action = None;
@@ -95,6 +100,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             stored: page.stored,
             offset: 0,
             feature_after: (0, 0),
+            notification_before: None,
             revision,
         }
     };
@@ -142,10 +148,28 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         .map_or(manifest.feature_after, |r| {
             (r.resource_id.parse().unwrap_or(0), r.read_state_type)
         });
-    let next_cursor = if end < total || more_features {
+    let mut notification_items = if query.include_notifications {
+        store.notification_page(
+            view.session,
+            manifest.notification_before,
+            manifest.revision,
+            limit + 1,
+        )?
+    } else {
+        Vec::new()
+    };
+    let more_notifications = notification_items.len() > limit;
+    notification_items.truncate(limit);
+    let notification_before = notification_items
+        .last()
+        .map(|item| item.id.parse())
+        .transpose()?
+        .or(manifest.notification_before);
+    let next_cursor = if end < total || more_features || more_notifications {
         let next = Manifest {
             offset: end,
             feature_after,
+            notification_before,
             keys: if manifest.stored.is_some() {
                 Vec::new()
             } else {
@@ -171,6 +195,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     Ok(Page {
         items,
         feature_read_states,
+        notification_items,
         next_cursor,
         snapshot_id: format!("rev-{}", manifest.revision),
         as_of,
@@ -188,6 +213,7 @@ impl From<ManifestKey> for RowKey {
         Self {
             kind: match row.kind.as_str() {
                 "mention" => InboxKind::Mention,
+                "saved_message" => InboxKind::SavedMessage,
                 "dm" => InboxKind::Dm,
                 "group_dm" => InboxKind::GroupDm,
                 "message_request" => InboxKind::MessageRequest,
@@ -205,6 +231,7 @@ fn item(key: &RowKey, row: InboxRow, full_preview: bool) -> InboxItem {
     let scope = row.scope;
     InboxItem {
         kind: key.kind,
+        save_data: row.save_data,
         channel_metadata: row.metadata,
         channel_id: key.channel.to_string(),
         message_id: key.message.map(|m| m.to_string()),

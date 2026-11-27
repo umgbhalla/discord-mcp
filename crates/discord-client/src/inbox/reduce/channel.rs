@@ -1,5 +1,6 @@
 mod call;
 pub(super) mod observations;
+mod sessions;
 pub(super) mod voice;
 
 use super::{ChannelInfo, Grants, Op, ScopeRecord, State};
@@ -71,6 +72,12 @@ impl State {
         }
         let (mentions_only, subscribed) = self.unread_policy(id, channel);
         let mut metadata = channel.metadata.clone();
+        metadata["channel_type"] = channel.kind.into();
+        if is_thread(channel.kind)
+            && let Some(flags) = channel.metadata["flags"].as_u64()
+        {
+            metadata["pinned"] = (flags & (1 << 1) != 0).into();
+        }
         if let Some(roster) = &channel.voice_members {
             metadata["voice_members"] = serde_json::json!(roster);
         }
@@ -165,6 +172,13 @@ impl State {
             inbox_visible: subscribed
                 && !channel.message_request
                 && !channel.is_spam()
+                && channel.kind != 14
+                && !channel.hidden_from_list()
+                && !channel
+                    .parent_id
+                    .as_deref()
+                    .and_then(|id| self.channels.get(id))
+                    .is_some_and(ChannelInfo::hidden_from_list)
                 && (!is_thread(channel.kind) || (channel.joined && !channel.archived)),
         })
     }
@@ -233,6 +247,9 @@ impl State {
         } else {
             (channel, false)
         };
+        if channel.obfuscated() || target.obfuscated() {
+            return Some(Grants::default());
+        }
         if !self.my_roles.contains_key(guild_id)
             && guild.owner_id != self.my_id
             && target

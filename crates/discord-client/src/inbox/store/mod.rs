@@ -14,6 +14,7 @@ mod cursors;
 mod jobs;
 mod messages;
 mod migrate;
+mod notifications;
 mod read_state;
 mod replies;
 mod schema;

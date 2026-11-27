@@ -5,6 +5,27 @@ use crate::json::ValueExt;
 use serde_json::Value;
 
 impl State {
+    pub(super) fn on_saved_message(data: &Value) -> Vec<Op> {
+        let save = &data["save_data"];
+        let channel_id = save["channel_id"].snowflake();
+        let message_id = save["message_id"].snowflake();
+        let message = data["message"].as_object().map(|_| &data["message"]);
+        if channel_id == 0
+            || message_id == 0
+            || message.is_some_and(|m| {
+                m["id"].snowflake() != message_id || m["channel_id"].snowflake() != channel_id
+            })
+        {
+            return Vec::new();
+        }
+        vec![Op::SavedMessage {
+            channel_id,
+            message_id,
+            save_data: save.clone(),
+            message: message.cloned(),
+        }]
+    }
+
     pub(super) fn on_vote(&self, event: &str, data: &Value) -> Vec<Op> {
         let Some(answer) = data["answer_id"].as_u64() else {
             return Vec::new();

@@ -105,6 +105,8 @@ impl State {
             ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
         }
         for guild in data["guilds"].items() {
+            let changed = self.guild_sessions(guild);
+            ops.extend(self.scopes(changed.iter().map(String::as_str), now));
             if let (Some(id), Some(states)) =
                 (guild["id"].as_str(), guild["voice_states"].as_array())
             {
@@ -150,8 +152,9 @@ impl State {
                 .as_u64()
                 .unwrap_or(0),
             read_version: ready["read_state"]["version"].as_u64(),
-            read_markers_complete: ready["read_state"]["entries"].is_array()
-                && ready["read_state"]["partial"] != true,
+            read_markers_complete: ready["read_state"].is_array()
+                || (ready["read_state"]["entries"].is_array()
+                    && ready["read_state"]["partial"] != true),
             settings_version: ready["user_guild_settings"]["version"].as_u64(),
             complete_settings: ready["user_guild_settings"]["entries"].is_array()
                 && ready["user_guild_settings"]["partial"] != true,

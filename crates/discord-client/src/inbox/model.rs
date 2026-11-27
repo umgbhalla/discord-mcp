@@ -44,6 +44,8 @@ pub enum InboxView {
     AllChannels,
     /// Only individual unread mention rows.
     Mentions,
+    /// Bookmarks observed in this account session.
+    SavedMessages,
 }
 
 impl InboxView {
@@ -53,11 +55,16 @@ impl InboxView {
             Self::UnreadChannels => "unread_channels",
             Self::AllChannels => "all_channels",
             Self::Mentions => "mentions",
+            Self::SavedMessages => "saved_messages",
         }
     }
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent opt-in filters on the inbox wire contract"
+)]
 pub struct InboxQuery {
     #[serde(default)]
     pub view: InboxView,
@@ -67,6 +74,9 @@ pub struct InboxQuery {
     /// Also page account and guild feature badges alongside channel rows.
     #[serde(default)]
     pub include_feature_states: bool,
+    /// Include notification center items observed in this Gateway session.
+    #[serde(default)]
+    pub include_notifications: bool,
     /// Include message requests and spam requests as explicitly classified rows.
     #[serde(default)]
     pub include_requests: bool,
@@ -194,6 +204,15 @@ pub struct UnavailableGuild {
     pub icon: Option<String>,
 }
 
+/// Coverage of the gateway read-state baseline used by an unread listing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UnreadCoverage {
+    pub read_states_complete: bool,
+    pub unavailable_guild_ids: Vec<String>,
+    /// Active, readable channels for which Discord supplied no message marker.
+    pub missing_read_marker_channel_ids: Vec<String>,
+}
+
 /// What part of a scope the result is known to cover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Coverage {
@@ -282,12 +301,33 @@ pub struct FeatureReadState {
     pub unread: Option<bool>,
 }
 
+/// An observed notification center item. Its acknowledgement is independent
+/// of the account's notification center badge and channel read markers.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub struct NotificationItem {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub item_enum: Option<u64>,
+    pub acked: Option<bool>,
+    pub completed: Option<bool>,
+    pub guild_id: Option<String>,
+    pub channel_id: Option<String>,
+    pub message_id: Option<String>,
+    pub other_user_id: Option<String>,
+    /// Text of account-level notices; message content is read through history.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
 /// One page of a guarded read.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Page<T> {
     pub items: Vec<T>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feature_read_states: Vec<FeatureReadState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notification_items: Vec<NotificationItem>,
     /// Pass back as `cursor` for the next page; absent at the end.
     pub next_cursor: Option<String>,
     /// Local store revision the page was read at.
@@ -311,6 +351,7 @@ impl<T> Page<T> {
         Self {
             items: Vec::new(),
             feature_read_states: Vec::new(),
+            notification_items: Vec::new(),
             next_cursor: None,
             snapshot_id: "none".into(),
             as_of,
@@ -347,11 +388,15 @@ pub enum InboxKind {
     SpamRequest,
     /// A message that mentioned the account.
     Mention,
+    SavedMessage,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct InboxItem {
     pub kind: InboxKind,
+    /// The bookmark and reminder fields supplied with a saved message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_data: Option<Value>,
     /// Optional Discord channel attributes known for this scope.
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub channel_metadata: Value,

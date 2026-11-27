@@ -11,6 +11,8 @@ use anyhow::Result;
 pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) -> Result<i64> {
     let protected = match op {
         Op::ReadState { channel_id, .. }
+        | Op::ReactionNotice { channel_id, .. }
+        | Op::SavedMessage { channel_id, .. }
         | Op::Message { channel_id, .. }
         | Op::DeletedHead { channel_id, .. }
         | Op::ReindexMention { channel_id, .. }
@@ -45,6 +47,9 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             }
         }
         Op::Baseline { .. } => {
+            db.query("DELETE FROM bookmark", &[])?;
+            db.query("DELETE FROM notification_item", &[])?;
+            db.query("DELETE FROM latest_reaction_notice", &[])?;
             db.query("DELETE FROM account_notice", &[])?;
             db.query("DELETE FROM guild_outage", &[])?;
             db.query("DELETE FROM read_state", &[])?;
@@ -90,6 +95,65 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             db.query("INSERT OR REPLACE INTO feature_read_state(resource_id,kind,session,body) VALUES(?1,?2,?3,?4)",
                 &[key(state.resource_id.parse()?),i64::from(state.read_state_type).into(),session.into(),serde_json::to_string(state)?.into()])?;
         }
+        Op::ReactionNotice {
+            channel_id,
+            message_id,
+            notice,
+        } => {
+            db.query("INSERT OR REPLACE INTO latest_reaction_notice(channel_id,message_id,reactor_id,body)
+                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM message WHERE channel_id=?1 AND message_id=?2 AND deleted)",
+                &[key(*channel_id),key(*message_id),key(id_of(&notice["reactor_user_id"])),notice.to_string().into()])?;
+        }
+        Op::SavedMessage {
+            channel_id,
+            message_id,
+            save_data,
+            message,
+        } => {
+            let activity = save_data["saved_at"]
+                .as_str()
+                .and_then(crate::inbox::timestamp::micros)
+                .map_or(*message_id, |time| {
+                    crate::snowflake::from_unix_ms(time / 1000)
+                });
+            if let Some(body) = message {
+                upsert_fetched(db, *channel_id, *message_id, body, revision)?;
+            }
+            db.query("INSERT OR REPLACE INTO bookmark(channel_id,message_id,activity,save_data)
+                SELECT ?1,?2,?3,?4 WHERE NOT EXISTS(SELECT 1 FROM message WHERE channel_id=?1 AND message_id=?2 AND deleted)",
+                &[key(*channel_id),key(*message_id),key(activity),save_data.to_string().into()])?;
+        }
+        Op::BookmarkRemoved {
+            channel_id,
+            message_id,
+        } => {
+            db.query(
+                "DELETE FROM bookmark WHERE channel_id=?1 AND message_id=?2",
+                &[key(*channel_id), key(*message_id)],
+            )?;
+        }
+        Op::NotificationItem(item) => super::notifications::create(db, item, session, revision)?,
+        Op::NotificationAcknowledged(id) => {
+            db.query(
+                "INSERT INTO notification_item(id,revision,acked) VALUES(?1,?2,1)
+                ON CONFLICT(id) DO UPDATE SET acked=1",
+                &[key(*id), rev],
+            )?;
+        }
+        Op::NotificationDeleted(id) => {
+            db.query(
+                "INSERT OR REPLACE INTO notification_item(id,revision,deleted) VALUES(?1,?2,1)",
+                &[key(*id), rev],
+            )?;
+        }
+        Op::NotificationCompleted(kind) => {
+            if let Ok(kind) = i64::try_from(*kind) {
+                db.query(
+                    "UPDATE notification_item SET completed=1 WHERE item_enum=?1 AND NOT deleted",
+                    &[kind.into()],
+                )?;
+            }
+        }
         Op::MentionGone { message_id } => {
             db.query(
                 "INSERT OR IGNORE INTO dismissed_mention VALUES(?1)",
@@ -119,6 +183,10 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
         }
         Op::GuildGone { guild_id } => {
             db.query(
+                "DELETE FROM notification_item WHERE guild_id=?1",
+                &[key(*guild_id)],
+            )?;
+            db.query(
                 "DELETE FROM guild_outage WHERE guild_id=?1",
                 &[key(*guild_id)],
             )?;
@@ -145,6 +213,9 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             }
         }
         Op::ScopeUncertain { guild_id } => {
+            db.query("DELETE FROM bookmark WHERE channel_id IN (SELECT channel_id FROM scope WHERE guild_id=?1)", &[key(*guild_id)])?;
+            db.query("DELETE FROM notification_item WHERE guild_id=?1 OR channel_id IN (SELECT channel_id FROM scope WHERE guild_id=?1)", &[key(*guild_id)])?;
+            db.query("DELETE FROM latest_reaction_notice WHERE channel_id IN (SELECT channel_id FROM scope WHERE guild_id=?1)", &[key(*guild_id)])?;
             db.query(
                 "UPDATE feature_read_state SET session=0 WHERE resource_id=?1 AND kind IN (1,3,4)",
                 &[key(*guild_id)],
@@ -210,7 +281,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[channel.clone(), message.clone(), rev.clone()],
             )?;
             // A replayed CREATE may fill absent fields but never replaces a subsequent edit.
-            upsert_fetched(db, *channel_id, *message_id, body, 0, revision)?;
+            upsert_fetched(db, *channel_id, *message_id, body, revision)?;
             if *mentions_me {
                 db.query(
                     "INSERT OR IGNORE INTO mention (channel_id, message_id, revision)
@@ -255,7 +326,11 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             channel_id,
             message_id,
             fields,
-        } => patch_message(db, *channel_id, *message_id, fields, revision)?,
+        } => {
+            if patch_message(db, *channel_id, *message_id, fields, revision)? {
+                super::jobs::repair::queue(db, *channel_id, *message_id, revision)?;
+            }
+        }
         Op::PollVote {
             channel_id,
             message_id,
@@ -287,6 +362,18 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             message_ids,
         } => {
             for message_id in message_ids {
+                db.query(
+                    "DELETE FROM bookmark WHERE channel_id=?1 AND message_id=?2",
+                    &[key(*channel_id), key(*message_id)],
+                )?;
+                db.query(
+                    "DELETE FROM notification_item WHERE channel_id=?1 AND message_id=?2",
+                    &[key(*channel_id), key(*message_id)],
+                )?;
+                db.query(
+                    "DELETE FROM latest_reaction_notice WHERE channel_id=?1 AND message_id=?2",
+                    &[key(*channel_id), key(*message_id)],
+                )?;
                 db.query(
                     "DELETE FROM message_repair WHERE channel_id=?1 AND message_id=?2",
                     &[key(*channel_id), key(*message_id)],

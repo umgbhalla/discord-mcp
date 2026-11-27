@@ -7,7 +7,7 @@ use crate::inbox::coverage;
 use crate::inbox::coverage::Interval;
 use crate::inbox::sql::{Arg, Backend, Db, Row, count, key};
 use anyhow::Result;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 #[derive(Clone, Copy)]
 pub enum SearchScope {
@@ -22,17 +22,28 @@ impl<B: Backend> Store<B> {
         session: i64,
         rows: &mut Vec<crate::inbox::Unread>,
     ) -> Result<()> {
+        self.filter_unread(session, rows, &mut Vec::new())
+    }
+
+    /// Recheck the same access fence for confirmed unread rows and unknown
+    /// markers. A REST denial can arrive before the reducer observes it.
+    pub fn filter_unread(
+        &self,
+        session: i64,
+        rows: &mut Vec<crate::inbox::Unread>,
+        missing_markers: &mut Vec<String>,
+    ) -> Result<()> {
         let ids: Vec<_> = rows
             .iter()
-            .filter_map(|r| r.channel_id.parse::<u64>().ok())
+            .map(|r| &r.channel_id)
+            .chain(missing_markers.iter())
+            .filter_map(|id| id.parse::<u64>().ok())
             .map(|id| format!("{id:020}"))
             .collect();
         let allowed = self.readable_channels(&ids, session, i64::MAX)?;
-        rows.retain(|r| {
-            r.channel_id
-                .parse::<u64>()
-                .is_ok_and(|id| allowed.contains(&id))
-        });
+        let readable = |id: &str| id.parse::<u64>().is_ok_and(|id| allowed.contains(&id));
+        rows.retain(|r| readable(&r.channel_id));
+        missing_markers.retain(|id| readable(id));
         Ok(())
     }
 
@@ -211,14 +222,7 @@ pub(super) fn merge_page(
     let revision = bump(db)?;
     for body in pages {
         let message_id = id_of(&body["id"]);
-        upsert_fetched(
-            db,
-            channel_id,
-            message_id,
-            body,
-            fence.start_revision,
-            revision,
-        )?;
+        upsert_fetched(db, channel_id, message_id, body, revision)?;
         if mentions {
             index_mention(db, channel_id, message_id, Some(body), None, revision)?;
         }
@@ -320,37 +324,42 @@ fn coverage_of(db: &mut dyn Db, channel_id: u64) -> Result<Vec<Interval>> {
         .collect())
 }
 
-/// Writes a complete message body. A row changed after `start_revision`
-/// (an edit seen while the page was in flight) keeps its fields and only
-/// gains missing ones; a deleted row stays deleted.
+/// Equal edits describe the same body. Each source can supply fields the
+/// other lacks. A later edit owns mutable fields, including the mention list.
 pub(super) fn upsert_fetched(
     db: &mut dyn Db,
     channel_id: u64,
     message_id: u64,
     body: &Value,
-    start_revision: i64,
     revision: i64,
 ) -> Result<()> {
     let existing = db.query(
-        "SELECT body, deleted, partial, revision FROM message WHERE channel_id = ?1 AND message_id = ?2",
+        "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
         &[key(channel_id), key(message_id)],
     )?;
     let merged = match existing.first() {
         Some(r) if r[1].bool() => return Ok(()),
         Some(r) => {
             let mut previous: Value = serde_json::from_str(r[0].text().unwrap_or("{}"))?;
-            let old_edit = edit_time(&previous);
-            let new_edit = edit_time(body);
-            if old_edit > new_edit
-                || (new_edit == old_edit && (r[2].bool() || r[3].int() > start_revision))
-            {
+            if edit_time(&previous) >= edit_time(body) {
                 fill_missing(&mut previous, body);
                 previous
             } else {
-                body.clone()
+                let mut newer = body.clone();
+                for field in ["channel_type", "member", "metadata"] {
+                    if newer.get(field).is_none()
+                        && let Some(value) = previous.get(field)
+                    {
+                        newer[field] = value.clone();
+                    }
+                }
+                if let Some(mentions) = newer.get_mut("mentions") {
+                    fill_mentioned_users(mentions, &previous["mentions"]);
+                }
+                newer
             }
         }
-        _ => body.clone(),
+        None => body.clone(),
     };
     db.query(
         "INSERT INTO message (channel_id, message_id, body, partial, deleted, revision)
@@ -375,9 +384,9 @@ pub(super) fn patch_message(
     message_id: u64,
     fields: &Value,
     revision: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let existing = db.query(
-        "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
+        "SELECT body, deleted, partial FROM message WHERE channel_id = ?1 AND message_id = ?2",
         &[key(channel_id), key(message_id)],
     )?;
     // Discord reports false for tts on every update. Only a full message establishes it.
@@ -386,19 +395,29 @@ pub(super) fn patch_message(
         fields.remove("tts");
     }
     let (body, partial) = match existing.first() {
-        Some(r) if r[1].bool() => return Ok(()),
+        Some(r) if r[1].bool() => return Ok(false),
         Some(r) => {
             let mut body: Value = r[0]
                 .text()
                 .and_then(|t| serde_json::from_str(t).ok())
                 .unwrap_or_default();
             if fields.get("edited_timestamp").is_some() && edit_time(fields) < edit_time(&body) {
-                return Ok(());
+                return Ok(false);
+            }
+            // An update carries changed fields. Preserve missing identity and
+            // thread fields while letting explicit nulls and arrays replace them.
+            for field in ["author", "member", "thread"] {
+                if let Some(incoming) = patch.get_mut(field) {
+                    fill_missing(incoming, &body[field]);
+                }
+            }
+            if let Some(mentions) = patch.get_mut("mentions") {
+                fill_mentioned_users(mentions, &body["mentions"]);
             }
             if let (Some(body), Some(fields)) = (body.as_object_mut(), patch.as_object()) {
                 body.extend(fields.clone());
             }
-            (body, false)
+            (body, r[2].bool())
         }
         None => (patch, true),
     };
@@ -415,7 +434,7 @@ pub(super) fn patch_message(
             Arg::Int(revision),
         ],
     )?;
-    Ok(())
+    Ok(partial)
 }
 
 /// Applies a reaction change to a cached, undeleted message; reactions on
@@ -458,12 +477,33 @@ fn edit_time(body: &Value) -> Option<i64> {
 }
 
 fn fill_missing(target: &mut Value, source: &Value) {
-    if !target.is_object() {
-        *target = Value::Object(Map::new());
-    }
     if let (Some(target), Some(source)) = (target.as_object_mut(), source.as_object()) {
         for (key, value) in source {
-            target.entry(key.clone()).or_insert_with(|| value.clone());
+            if let Some(existing) = target.get_mut(key) {
+                if key == "mentions" {
+                    fill_mentioned_users(existing, value);
+                } else if existing.is_object() {
+                    fill_missing(existing, value);
+                }
+            } else {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// Mention order can differ across responses. Never attach a member to a
+/// different user, or add a mention that a later edit removed.
+fn fill_mentioned_users(target: &mut Value, source: &Value) {
+    if let (Some(users), Some(others)) = (target.as_array_mut(), source.as_array()) {
+        let by_id: std::collections::HashMap<_, _> = others
+            .iter()
+            .filter_map(|user| Some((user["id"].as_str()?, user)))
+            .collect();
+        for user in users {
+            if let Some(other) = user["id"].as_str().and_then(|id| by_id.get(id)) {
+                fill_missing(user, other);
+            }
         }
     }
 }

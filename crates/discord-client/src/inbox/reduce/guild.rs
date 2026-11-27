@@ -112,6 +112,27 @@ impl State {
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild = data["id"].string();
         let mut ops = Vec::new();
+        // The old permission inputs stopped being authoritative at the outage.
+        // A partial guild cannot reauthorize cached private channels.
+        if self.unavailable.contains(&guild) && !unavailable(data) {
+            if !data["roles"].is_array() || !data["channels"].is_array() {
+                return ops;
+            }
+            let restored: HashSet<_> = data["channels"]
+                .items()
+                .chain(data["threads"].items())
+                .filter_map(|c| c["id"].as_str())
+                .collect();
+            for id in self.channels_of(&guild) {
+                self.channels.remove(&id);
+                if !restored.contains(id.as_str()) {
+                    self.read_states.remove(&id);
+                    ops.push(Op::ScopeGone {
+                        channel_id: id.parse().unwrap_or(0),
+                    });
+                }
+            }
+        }
         if !unavailable(data) {
             for field in ["channels", "threads"] {
                 let Some(present) = data[field].as_array() else {
@@ -173,6 +194,9 @@ impl State {
             });
         }
         ops.extend(self.guild_scopes(&guild, now));
+        for id in self.channels_of(&guild) {
+            ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
+        }
         ops.extend(self.feature_ops(&guild));
         ops
     }
@@ -287,7 +311,7 @@ impl State {
     pub(super) fn on_guild_delete(&mut self, data: &Value) -> Vec<Op> {
         let guild_id = data["id"].string();
         if unavailable(data) {
-            self.unavailable.insert(guild_id.clone());
+            self.suspend_guild(&guild_id);
             return vec![
                 Op::ScopeUncertain {
                     guild_id: data["id"].snowflake(),
@@ -297,6 +321,17 @@ impl State {
         }
         // Without `unavailable`, the user left or was removed.
         self.leave_guild(&guild_id)
+    }
+
+    fn suspend_guild(&mut self, guild_id: &str) {
+        self.unavailable.insert(guild_id.to_owned());
+        self.my_roles.remove(guild_id);
+        self.pending_activity.retain(|_, p| p.guild != guild_id);
+        if let Some(guild) = self.guilds.remove(guild_id) {
+            for id in guild.roles.keys() {
+                self.role_names.remove(id);
+            }
+        }
     }
 
     pub(super) fn leave_guild(&mut self, guild_id: &str) -> Vec<Op> {
@@ -330,7 +365,7 @@ impl State {
             return; // N94-N96
         };
         if unavailable(guild) {
-            self.unavailable.insert(guild_id);
+            self.suspend_guild(&guild_id);
             return;
         }
         self.unavailable.remove(&guild_id);
@@ -371,6 +406,7 @@ impl State {
         for channel in guild["channels"].items().chain(guild["threads"].items()) {
             self.add_channel(channel, Some(guild_id.clone()));
         }
+        self.guild_sessions(guild);
         if let Some(states) = guild["voice_states"].as_array() {
             self.voice_members(&guild_id, states, &Value::Null, true);
         }

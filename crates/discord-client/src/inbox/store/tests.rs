@@ -172,6 +172,62 @@ fn late_page_never_resurrects_or_reverts() {
 }
 
 #[test]
+fn rest_backfill_preserves_gateway_fields_and_matches_mentioned_members_by_id() {
+    let store = memory();
+    let session = baseline(&store);
+    let gateway = json!({"id":"601","channel_id":"100","channel_type":0,"content":"original",
+        "member":{"nick":"author"},"metadata":{"task":"42"},"mentions":[
+            {"id":"2","member":{"nick":"second"}},{"id":"3","member":{"nick":"third"}}]});
+    store
+        .apply(
+            session,
+            &[Op::Message {
+                channel_id: 100,
+                message_id: 601,
+                body: gateway,
+                mentions_me: false,
+                own_nonce: None,
+            }],
+        )
+        .unwrap();
+    let mut rest = json!({"id":"601","channel_id":"100","content":"original","embeds":[],
+        "mentions":[{"id":"3","username":"three"},{"id":"2","username":"two"}]});
+    for edited in [false, true] {
+        if edited {
+            rest["edited_timestamp"] = json!("2026-01-01T00:00:00Z");
+            rest["content"] = json!("edited");
+            rest["mentions"] = json!([{"id":"3","username":"three"}]);
+        }
+        store
+            .merge_page(
+                100,
+                fence_now(&store, session),
+                std::slice::from_ref(&rest),
+                None,
+                false,
+            )
+            .unwrap();
+        let body = &store.history(100, 0, u64::MAX, 1).unwrap()[0];
+        assert_eq!(body["content"], rest["content"]);
+        assert_eq!(body["channel_type"], 0);
+        assert_eq!(body["member"]["nick"], "author");
+        assert_eq!(body["metadata"]["task"], "42");
+        assert_eq!(body["embeds"], json!([]));
+        if edited {
+            assert_eq!(
+                body["mentions"],
+                json!([{"id":"3","username":"three","member":{"nick":"third"}}])
+            );
+        } else {
+            assert_eq!(
+                body["mentions"],
+                json!([{"id":"2","username":"two","member":{"nick":"second"}},{"id":"3","username":"three","member":{"nick":"third"}}])
+            );
+        }
+    }
+}
+
+#[test]
 fn revocation_purges_and_fences_pages() {
     let store = memory();
     let session = baseline(&store);
@@ -507,4 +563,39 @@ fn replayed_job_completion_cannot_advance_the_next_page_twice() {
         .finish_job(&replacement, &[], None, None, None)
         .unwrap();
     assert!(store.pending_job_deadline().unwrap().is_none());
+}
+
+#[test]
+fn message_update_repairs_a_partial_body_and_preserves_nested_identity() {
+    let store = memory();
+    let session = baseline(&store);
+    let patch = |fields| Op::MessagePatch {
+        channel_id: 100,
+        message_id: 601,
+        fields,
+    };
+    store
+        .apply(
+            session,
+            &[patch(json!({"content":"edited","member":{"nick":"first"}}))],
+        )
+        .unwrap();
+    let job = store.claim_job(session, 10, "repair").unwrap().unwrap();
+    assert_eq!((job.channel, job.target), (100, Some(601)));
+    let rest = json!({"id":"601","channel_id":"100","content":"original","author":{"id":"2","username":"bob","global_name":"Bob"},
+        "mentions":[{"id":"3","username":"cat","member":{"nick":"c"}}],"embeds":[{"title":"old"}]});
+    store.finish_job(&job, &[rest], None, None, None).unwrap();
+    store.apply(session,&[patch(json!({"author":{"global_name":null},"member":{"roles":["77"]},"mentions":[{"id":"3","username":"kitten"}],"embeds":[]}))]).unwrap();
+    let body = store.message(100, 601).unwrap().unwrap();
+    assert_eq!(body["content"], "edited");
+    assert_eq!(
+        body["author"],
+        json!({"id":"2","username":"bob","global_name":null})
+    );
+    assert_eq!(body["member"], json!({"nick":"first","roles":["77"]}));
+    assert_eq!(
+        body["mentions"],
+        json!([{"id":"3","username":"kitten","member":{"nick":"c"}}])
+    );
+    assert_eq!(body["embeds"], json!([]));
 }

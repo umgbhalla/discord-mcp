@@ -365,15 +365,20 @@ impl Account {
                     .unwrap_or("Gateway is not ready")
             );
             let view = self.tracker.view();
-            let mut rows = self.reducer.borrow().unread(
-                args["include_muted"].as_bool().unwrap_or(false),
-                snowflake_at(self.now_ms()),
-            );
+            let reducer = self.reducer.borrow();
+            let muted = args["include_muted"].as_bool().unwrap_or(false);
+            let now = snowflake_at(self.now_ms());
+            let mut rows = reducer.unread(muted, now);
+            let mut coverage = reducer.unread_coverage(muted, now);
             let store = view
                 .live_store()
                 .ok_or_else(|| anyhow::anyhow!("Gateway store is unavailable"))?;
-            store.verified_unread(view.session, &mut rows)?;
-            return Ok(crate::unread::render(rows, &args));
+            store.filter_unread(
+                view.session,
+                &mut rows,
+                &mut coverage.missing_read_marker_channel_ids,
+            )?;
+            return Ok(crate::unread::render(rows, coverage, &args));
         }
         let page = match name {
             contract::INBOX => serde_json::to_value(read::inbox(

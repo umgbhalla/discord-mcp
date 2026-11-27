@@ -246,10 +246,12 @@ impl<B: Backend> Tracker<B> {
             }
             Ok(_) => {
                 current.last_seq = seq.or(current.last_seq);
-                if ops
-                    .iter()
-                    .any(|op| matches!(op, Op::Reaction { .. } | Op::PollVote { .. }))
-                {
+                if ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        Op::Reaction { .. } | Op::PollVote { .. } | Op::MessagePatch { .. }
+                    )
+                }) {
                     outcome.pending_backfill =
                         store.next_job_due(current.session).ok().flatten().is_some();
                 }

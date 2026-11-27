@@ -43,6 +43,20 @@ pub enum Op {
         account_id: String,
     },
     RequiredAction(Option<String>),
+    NotificationItem(crate::inbox::model::NotificationItem),
+    SavedMessage {
+        channel_id: u64,
+        message_id: u64,
+        save_data: Value,
+        message: Option<Value>,
+    },
+    BookmarkRemoved {
+        channel_id: u64,
+        message_id: u64,
+    },
+    NotificationDeleted(u64),
+    NotificationAcknowledged(u64),
+    NotificationCompleted(u64),
     Scope(ScopeRecord),
     /// The channel was deleted or its guild left.
     ScopeGone {
@@ -64,6 +78,11 @@ pub enum Op {
     FilterAuthor {
         user_id: u64,
         excluded: bool,
+    },
+    ReactionNotice {
+        channel_id: u64,
+        message_id: u64,
+        notice: Value,
     },
     MentionGone {
         message_id: u64,
@@ -261,6 +280,18 @@ struct ChannelInfo {
 }
 
 impl ChannelInfo {
+    fn hidden_from_list(&self) -> bool {
+        self.metadata["flags"]
+            .as_u64()
+            .is_some_and(|flags| flags & ((1 << 7) | (1 << 9)) != 0)
+    }
+
+    fn obfuscated(&self) -> bool {
+        self.metadata["flags"]
+            .as_u64()
+            .is_some_and(|flags| flags & (1 << 17) != 0)
+    }
+
     fn is_spam(&self) -> bool {
         self.spam
             || self.metadata["flags"]
@@ -308,6 +339,10 @@ impl State {
             | "CHANNEL_MEMBER_COUNT_UPDATE"
             | "VOICE_CHANNEL_STATUS_UPDATE"
             | "VOICE_CHANNEL_START_TIME_UPDATE" => self.on_channel_info(event, data, now),
+            "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" | "STAGE_INSTANCE_DELETE" => {
+                self.stage_changed(event, data, now)
+            }
+            "EMBEDDED_ACTIVITY_UPDATE_V2" => self.activity_changed(data, now),
             "VOICE_STATE_UPDATE" => self.voice_update(data, now),
             "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE" => self.on_call(event, data, now),
             "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {
@@ -352,6 +387,12 @@ impl State {
             | "MESSAGE_REACTION_REMOVE"
             | "MESSAGE_REACTION_REMOVE_EMOJI"
             | "MESSAGE_REACTION_REMOVE_ALL" => self.on_reaction(event, data),
+            "SAVED_MESSAGE_CREATE" => Self::on_saved_message(data),
+            "SAVED_MESSAGE_DELETE" => vec![Op::BookmarkRemoved {
+                channel_id: data["channel_id"].snowflake(),
+                message_id: data["message_id"].snowflake(),
+            }],
+            "REACTION_NOTIFICATION_SENT" => self.reaction_notice(data),
             "RECENT_MENTION_DELETE" => vec![Op::MentionGone {
                 message_id: data["message_id"].snowflake(),
             }],
@@ -362,9 +403,26 @@ impl State {
             "GUILD_SCHEDULED_EVENT_CREATE" | "GUILD_SCHEDULED_EVENT_DELETE" => {
                 self.on_scheduled_event(event, data)
             }
-            "NOTIFICATION_CENTER_ITEM_CREATE" => {
-                self.user_badge(true, Some(data["id"].snowflake()))
+            "NOTIFICATION_CENTER_ITEM_CREATE" => self.on_notification_item(data),
+            "NOTIFICATION_CENTER_ITEM_DELETE" if data["user_id"].as_str() == Some(&self.my_id) => {
+                data["id"]
+                    .as_str()
+                    .and_then(|v| v.parse().ok())
+                    .map(Op::NotificationDeleted)
+                    .into_iter()
+                    .collect()
             }
+            "NOTIFICATION_CENTER_ITEMS_ACK" => data["id"]
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .map(Op::NotificationAcknowledged)
+                .into_iter()
+                .collect(),
+            "NOTIFICATION_CENTER_ITEM_COMPLETED" => data["item_enum"]
+                .as_u64()
+                .map(Op::NotificationCompleted)
+                .into_iter()
+                .collect(),
             "MESSAGE_ACK" => self.on_ack(data),
             _ => Vec::new(),
         };
@@ -452,6 +510,7 @@ impl State {
                 }
             }
         }
+        self.discard_unverified_sessions(&ops);
         ops
     }
 
