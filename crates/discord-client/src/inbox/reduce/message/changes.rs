@@ -1,8 +1,8 @@
 //! A bounded record of the inputs to the unread counter. No content or
 //! recipient lists are retained. Outside the observed window an edit or a
 //! deletion can invalidate the count until Discord supplies it again.
+use super::super::observations::{Importance, Observation};
 use super::super::{Op, State};
-use super::observations::{Importance, Observation};
 use crate::json::ValueExt;
 use serde_json::Value;
 

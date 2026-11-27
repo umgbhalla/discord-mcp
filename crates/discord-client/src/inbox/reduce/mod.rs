@@ -10,6 +10,7 @@ mod features;
 mod guild;
 mod member;
 mod message;
+mod observations;
 mod reaction;
 mod read_state;
 mod ready;
@@ -246,7 +247,7 @@ struct ChannelInfo {
     explicit_name: bool,
     last_create: u64,
     #[serde(default)]
-    observations: message::observations::Observations,
+    observations: observations::Observations,
     #[serde(default)]
     metadata: Value,
     spam: bool,

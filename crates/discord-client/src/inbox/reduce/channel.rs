@@ -149,7 +149,7 @@ impl State {
             },
             name: channel.name.clone(),
             last_message_id: channel.last_message_id,
-            access: self.access(channel),
+            access,
             pin: channel.pin,
             mute_until: self.mute_until(id, channel),
             muted: self.is_muted(id, channel, now),

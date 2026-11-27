@@ -38,7 +38,7 @@ impl Observation {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-pub(in crate::inbox::reduce) struct Observations(pub(super) BTreeMap<u64, Observation>);
+pub(super) struct Observations(pub(super) BTreeMap<u64, Observation>);
 
 impl Observations {
     pub(super) fn insert(&mut self, id: u64, observed: Observation) {
@@ -49,7 +49,7 @@ impl Observations {
         }
     }
 
-    pub(in crate::inbox::reduce) fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         self.0.clear();
     }
 }

@@ -1,5 +1,4 @@
 mod changes;
-pub(super) mod observations;
 
 use super::{Op, ReadState, State};
 use crate::json::ValueExt;
