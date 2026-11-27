@@ -494,7 +494,11 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             identify_at = Some(Instant::now() + wait);
                         }
                         Some(op::DISPATCH) => {
-                            if let Some(end) = self.dispatch(&payload, session, writer)? {
+                            let end = {
+                                let wanted = wants.online.borrow();
+                                if *wanted == (true, key.1) { self.dispatch(&payload, session, writer)? } else { Some(End::Stopped) }
+                            };
+                            if let Some(end) = end {
                                 self.close(4000).await;
                                 return Ok(end);
                             }
@@ -525,6 +529,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
             .context(Malformed)?;
         let data = &payload["d"];
         if event == "READY" {
+            if session.replayed_ready(data, seq) {
+                return Ok(None);
+            }
             let account = data["user"]["id"]
                 .as_str()
                 .and_then(|s| s.parse::<u64>().ok())
@@ -545,31 +552,38 @@ impl<S: GatewaySocket> Connection<'_, S> {
             {
                 refreshed.clone_into(&mut self.token);
             }
-        } else {
-            match session.classify(seq) {
-                Sequence::Duplicate => return Ok(None),
-                Sequence::Gap => {
-                    *session = GatewaySession::default();
-                    return Ok(Some(End::Reconnect));
-                }
-                Sequence::Apply => (),
-            }
         }
-        let applied = self.credentials.with_generation(self.generation, || {
-            let ops = self.live.handle(event, data);
-            self.inbox.dispatch(Some(seq), &ops);
-            if event == "READY" {
-                session.ready(data, seq, self.generation);
-                self.live.mark_ready();
-            } else {
-                session.commit(seq);
-                if event == "RESUMED" {
-                    self.inbox.resumed();
-                    self.live.mark_ready();
-                }
-            }
+        let Some(lease) = writer.as_ref() else {
+            return Ok(Some(End::Reconnect));
+        };
+        let outcome = self.credentials.with_generation(self.generation, || {
+            session.dispatch(
+                event,
+                data,
+                seq,
+                self.generation,
+                lease.generation(),
+                |_| {
+                    let ops = self.live.handle(event, data);
+                    self.inbox.dispatch(Some(seq), &ops);
+                    if event == "RESUMED" {
+                        self.inbox.resumed();
+                    }
+                    if matches!(event, "READY" | "RESUMED") {
+                        self.live.mark_ready();
+                    }
+                    Ok::<_, anyhow::Error>(())
+                },
+            )
         });
-        Ok(applied.is_none().then_some(End::Stopped))
+        match outcome.transpose()? {
+            None => Ok(Some(End::Stopped)),
+            Some(Sequence::Gap) => {
+                *session = GatewaySession::default();
+                Ok(Some(End::Reconnect))
+            }
+            Some(Sequence::Apply | Sequence::Duplicate) => Ok(None),
+        }
     }
 
     async fn close(&mut self, code: u16) {
@@ -761,7 +775,9 @@ mod tests {
         live.disconnected();
         let disk = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
         let saved: SessionCheckpoint = serde_json::from_slice(&disk).unwrap();
-        let mut session = GatewaySession::restore(saved, 123421, 0).unwrap();
+        let mut session =
+            GatewaySession::restore(saved, 123_421, 0, writer.as_ref().unwrap().generation())
+                .unwrap();
         connection.identify_or_resume(&mut session).await.unwrap();
         assert_eq!(
             connection.ws.sent.last().unwrap(),

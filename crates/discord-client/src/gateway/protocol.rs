@@ -12,9 +12,25 @@ use serde_json::{Value, json};
 pub struct SessionCheckpoint {
     account_id: u64,
     credential_generation: u64,
+    writer_generation: u64,
     session_id: String,
     resume_gateway_url: String,
     sequence: u64,
+}
+
+impl SessionCheckpoint {
+    pub fn account_id(&self) -> u64 {
+        self.account_id
+    }
+    pub fn credential_generation(&self) -> u64 {
+        self.credential_generation
+    }
+    pub fn writer_generation(&self) -> u64 {
+        self.writer_generation
+    }
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
 }
 
 /// Accept only a Gateway origin. A restored checkpoint must never redirect a
@@ -50,9 +66,10 @@ pub struct GatewaySession {
 
 impl GatewaySession {
     pub fn restore(
-        saved: SessionCheckpoint,
+        mut saved: SessionCheckpoint,
         account_id: u64,
         credential_generation: u64,
+        writer_generation: u64,
     ) -> Option<Self> {
         if account_id == 0
             || saved.account_id != account_id
@@ -62,31 +79,34 @@ impl GatewaySession {
         {
             return None;
         }
+        saved.writer_generation = writer_generation;
         Some(Self {
             sequence: Some(saved.sequence),
             checkpoint: Some(saved),
         })
     }
 
-    pub fn ready(&mut self, data: &Value, sequence: u64, credential_generation: u64) {
-        self.sequence = Some(sequence);
-        self.checkpoint = (|| {
-            Some(SessionCheckpoint {
-                account_id: data["user"]["id"]
-                    .as_str()?
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|id| *id != 0)?,
-                credential_generation,
-                session_id: data["session_id"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())?
-                    .to_owned(),
-                resume_gateway_url: gateway_origin(data["resume_gateway_url"].as_str()?)?
-                    .to_owned(),
-                sequence,
-            })
-        })();
+    fn baseline(
+        data: &Value,
+        sequence: u64,
+        credential_generation: u64,
+        writer_generation: u64,
+    ) -> Option<SessionCheckpoint> {
+        Some(SessionCheckpoint {
+            account_id: data["user"]["id"]
+                .as_str()?
+                .parse::<u64>()
+                .ok()
+                .filter(|id| *id != 0)?,
+            credential_generation,
+            writer_generation,
+            session_id: data["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())?
+                .to_owned(),
+            resume_gateway_url: gateway_origin(data["resume_gateway_url"].as_str()?)?.to_owned(),
+            sequence,
+        })
     }
 
     pub fn checkpoint(&self) -> Option<&SessionCheckpoint> {
@@ -114,16 +134,42 @@ impl GatewaySession {
         }
     }
 
-    pub fn commit(&mut self, next: u64) -> Sequence {
-        let disposition = self.classify(next);
-        if disposition != Sequence::Apply {
-            return disposition;
-        }
+    pub fn replayed_ready(&self, data: &Value, next: u64) -> bool {
+        self.checkpoint.as_ref().is_some_and(|c| {
+            data["session_id"].as_str() == Some(c.session_id.as_str()) && next <= c.sequence
+        })
+    }
+
+    /// The host commits its projection changes and this candidate checkpoint
+    /// in one transaction. A failed or skipped dispatch leaves the cursor intact.
+    pub fn dispatch<E>(
+        &mut self,
+        event: &str,
+        data: &Value,
+        next: u64,
+        credential_generation: u64,
+        writer_generation: u64,
+        persist: impl FnOnce(Option<&SessionCheckpoint>) -> Result<(), E>,
+    ) -> Result<Sequence, E> {
+        let candidate = if event == "READY" {
+            if self.replayed_ready(data, next) {
+                return Ok(Sequence::Duplicate);
+            }
+            Self::baseline(data, next, credential_generation, writer_generation)
+        } else {
+            let disposition = self.classify(next);
+            if disposition != Sequence::Apply {
+                return Ok(disposition);
+            }
+            self.checkpoint.clone().map(|mut c| {
+                c.sequence = next;
+                c
+            })
+        };
+        persist(candidate.as_ref())?;
         self.sequence = Some(next);
-        if let Some(checkpoint) = &mut self.checkpoint {
-            checkpoint.sequence = next;
-        }
-        Sequence::Apply
+        self.checkpoint = candidate;
+        Ok(Sequence::Apply)
     }
 
     pub fn invalid_session(&mut self, resumable: bool) {
@@ -208,13 +254,21 @@ mod tests {
     #[test]
     fn replay_after_restart_checks_owner_and_sequence() {
         let mut session = GatewaySession::default();
-        session.ready(&json!({"user":{"id":"42"},"session_id":"s","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"}), 5, 3);
-        session.commit(6);
+        session.dispatch("READY", &json!({"user":{"id":"42"},"session_id":"s","resume_gateway_url":"wss://gateway-us-east1-b.discord.gg/"}), 5, 3, 1, |_| Ok::<_, ()>(())).unwrap();
+        let failure = session.dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |_| Err("rollback"));
+        assert_eq!(failure, Err("rollback"));
+        assert_eq!(session.sequence(), Some(5));
+        session
+            .dispatch("SOMETHING_NEW", &Value::Null, 6, 3, 1, |candidate| {
+                assert_eq!(candidate.unwrap().sequence(), 6);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
         let saved = serde_json::to_vec(session.checkpoint().unwrap()).unwrap();
         let load = || serde_json::from_slice(&saved).unwrap();
-        assert!(GatewaySession::restore(load(), 43, 3).is_none());
-        assert!(GatewaySession::restore(load(), 42, 4).is_none());
-        let mut restored = GatewaySession::restore(load(), 42, 3).unwrap();
+        assert!(GatewaySession::restore(load(), 43, 3, 2).is_none());
+        assert!(GatewaySession::restore(load(), 42, 4, 2).is_none());
+        let mut restored = GatewaySession::restore(load(), 42, 3, 2).unwrap();
         assert_eq!(restored.classify(6), Sequence::Duplicate);
         assert_eq!(restored.classify(7), Sequence::Apply);
         assert_eq!(restored.classify(8), Sequence::Gap);

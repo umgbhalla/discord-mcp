@@ -40,6 +40,10 @@ impl Writer {
         })
     }
 
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(super) fn account(&self) -> u64 {
         self.account
     }
