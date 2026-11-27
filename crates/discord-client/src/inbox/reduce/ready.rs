@@ -80,6 +80,7 @@ impl State {
             read_version: ready["read_state"]["version"].as_u64(),
             ..Self::default()
         };
+        state.add_user(&ready["user"]);
         for user in ready["users"].items() {
             state.add_user(user);
         }

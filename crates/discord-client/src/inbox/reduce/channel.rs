@@ -164,7 +164,7 @@ impl State {
         let Some(guild_id) = channel.guild_id.as_deref() else {
             return matches!(channel.kind, 1 | 3 | 18).then_some(Grants::ALL); // N80-N97: VIEW_CHANNEL, history, thread membership and nsfw.
         };
-        if self.unavailable.contains(guild_id) {
+        if self.unavailable.contains(guild_id) || self.missing_deletes.contains(guild_id) {
             return None;
         }
         let guild = self.guilds.get(guild_id).filter(|g| !g.roles.is_empty())?;

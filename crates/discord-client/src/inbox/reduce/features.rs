@@ -34,7 +34,9 @@ impl State {
 
     pub(super) fn feature_ops(&self, resource: &str) -> Vec<Op> {
         let allowed = resource == self.my_id
-            || (self.guilds.contains_key(resource) && !self.unavailable.contains(resource));
+            || (self.guilds.contains_key(resource)
+                && !self.unavailable.contains(resource)
+                && !self.missing_deletes.contains(resource));
         if !allowed {
             return Vec::new();
         }

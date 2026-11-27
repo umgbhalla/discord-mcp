@@ -532,3 +532,60 @@ fn edits_and_bulk_deletes_keep_the_badge_and_inbox_mentions_in_sync() {
     dispatch("MESSAGE_DELETE", json!({"id":"450","channel_id":"100"}));
     assert_eq!(count(), None);
 }
+
+#[test]
+fn missing_deletes_fence_guild_until_reconciled_and_recheck_surviving_roles() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |t: &str, data: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(t, &data, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"800","channel_id":"100","content":"guild content"}),
+    );
+    assert!(store.message(100, 800).unwrap().is_some());
+    dispatch(
+        "GUILD_CREATE",
+        json!({"id":"10","unable_to_sync_deletes":true}),
+    );
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch(
+        "DELETED_ENTITY_IDS",
+        json!({"guild_id":"10","channels":["101"]}),
+    );
+    assert!(!store.scope(100).unwrap().unwrap().grants.view);
+    assert!(store.scope(101).unwrap().unwrap().grants.view);
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch(
+        "GUILD_CREATE",
+        json!({"id":"10","partial_updates":{"deleted_role_ids":["10"]}}),
+    );
+    assert_eq!(store.scope(101).unwrap().unwrap().session, 0);
+}
+
+#[test]
+fn losing_age_eligibility_purges_cached_history() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |t: &str, data: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(t, &data, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":true}));
+    dispatch("CHANNEL_UPDATE", json!({"id":"100","nsfw":true}));
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"800","channel_id":"100","content":"guild content"}),
+    );
+    assert!(store.message(100, 800).unwrap().is_some());
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":false}));
+    assert!(store.message(100, 800).unwrap().is_none());
+    dispatch("USER_UPDATE", json!({"id":"1","nsfw_allowed":true}));
+    assert!(store.message(100, 800).unwrap().is_none());
+}

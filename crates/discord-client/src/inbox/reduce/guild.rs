@@ -2,6 +2,7 @@ use super::{Op, State};
 use crate::inbox::perms;
 use crate::json::ValueExt;
 use serde_json::Value;
+use std::collections::HashSet;
 
 impl State {
     pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
@@ -40,6 +41,42 @@ impl State {
             }
         }
         self.add_guild(data);
+        let patches = &data["partial_updates"];
+        for channel in patches["channels"].items() {
+            self.add_channel(channel, Some(guild.clone()));
+        }
+        for id in patches["deleted_channel_ids"]
+            .items()
+            .filter_map(Value::as_str)
+        {
+            if self.guild_of(id).as_deref() == Some(&guild) {
+                ops.extend(self.on_channel_delete(&serde_json::json!({"id":id}), now));
+            }
+        }
+        for role in patches["roles"].items() {
+            self.set_role(&guild, role);
+        }
+        for id in patches["deleted_role_ids"]
+            .items()
+            .filter_map(Value::as_str)
+        {
+            self.remove_role(&guild, id);
+        }
+        for head in data["channel_updates"].items() {
+            if head["id"]
+                .as_str()
+                .and_then(|id| self.guild_of(id))
+                .as_deref()
+                == Some(&guild)
+            {
+                ops.extend(self.on_head(head, now));
+            }
+        }
+        if self.missing_deletes.contains(&guild) || self.unavailable.contains(&guild) {
+            ops.push(Op::ScopeUncertain {
+                guild_id: data["id"].snowflake(),
+            });
+        }
         ops.extend(self.guild_scopes(&guild, now));
         ops.extend(self.feature_ops(&guild));
         ops
@@ -73,25 +110,79 @@ impl State {
 
     pub(super) fn on_role_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let (guild_id, role) = (data["guild_id"].string(), &data["role"]);
-        self.role_names
-            .insert(role["id"].string(), role["name"].string());
-        self.guilds
-            .entry(guild_id.clone())
-            .or_default()
-            .roles
-            .insert(role["id"].string(), perms::bits(&role["permissions"]));
+        self.set_role(&guild_id, role);
         self.guild_scopes(&guild_id, now)
     }
 
+    fn set_role(&mut self, guild: &str, role: &Value) {
+        let Some(id) = role["id"].as_str() else {
+            return;
+        };
+        if let Some(name) = role["name"].as_str() {
+            self.role_names.insert(id.to_owned(), name.to_owned());
+        }
+        if let Some(bits) = role.get("permissions") {
+            self.guilds
+                .entry(guild.to_owned())
+                .or_default()
+                .roles
+                .insert(id.to_owned(), perms::bits(bits));
+        }
+    }
+
+    pub(super) fn reconcile_entities(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let guild = data["guild_id"].string();
+        let mut ops = Vec::new();
+        // Supplied lists are surviving IDs. An omitted field means its hash matched.
+        if let Some(channels) = data["channels"].as_array() {
+            let present: HashSet<_> = channels.iter().filter_map(Value::as_str).collect();
+            let removed: Vec<_> = self
+                .channels
+                .iter()
+                .filter(|(id, c)| {
+                    c.guild_id.as_deref() == Some(&guild)
+                        && !super::channel::is_thread(c.kind)
+                        && !present.contains(id.as_str())
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in removed {
+                ops.extend(self.on_channel_delete(&serde_json::json!({"id":id}), now));
+            }
+        }
+        if let Some(roles) = data["roles"].as_array() {
+            let present: HashSet<_> = roles.iter().filter_map(Value::as_str).collect();
+            let removed: Vec<_> = self
+                .guilds
+                .get(&guild)
+                .into_iter()
+                .flat_map(|g| g.roles.keys())
+                .filter(|id| !present.contains(id.as_str()))
+                .cloned()
+                .collect();
+            for id in removed {
+                self.remove_role(&guild, &id);
+            }
+        }
+        self.missing_deletes.remove(&guild);
+        ops.extend(self.guild_scopes(&guild, now));
+        ops.extend(self.feature_ops(&guild));
+        ops
+    }
+
+    fn remove_role(&mut self, guild_id: &str, role_id: &str) {
+        self.role_names.remove(role_id);
+        if let Some(guild) = self.guilds.get_mut(guild_id) {
+            guild.roles.remove(role_id);
+        }
+        if let Some(roles) = self.my_roles.get_mut(guild_id) {
+            roles.remove(role_id);
+        }
+    }
+
     pub(super) fn on_role_delete(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        let (guild_id, role_id) = (data["guild_id"].string(), data["role_id"].string());
-        self.role_names.remove(&role_id);
-        if let Some(guild) = self.guilds.get_mut(&guild_id) {
-            guild.roles.remove(&role_id);
-        }
-        if let Some(roles) = self.my_roles.get_mut(&guild_id) {
-            roles.remove(&role_id);
-        }
+        let guild_id = data["guild_id"].string();
+        self.remove_role(&guild_id, &data["role_id"].string());
         self.guild_scopes(&guild_id, now)
     }
 
@@ -111,6 +202,7 @@ impl State {
         let gone = self.channels_of(guild_id);
         self.settings.remove(guild_id);
         self.unavailable.remove(guild_id);
+        self.missing_deletes.remove(guild_id);
         for channel in gone {
             self.read_states.remove(&channel);
         }
@@ -139,6 +231,11 @@ impl State {
             return;
         }
         self.unavailable.remove(&guild_id);
+        if guild["unable_to_sync_deletes"] == true {
+            self.missing_deletes.insert(guild_id.clone());
+        } else if guild["channels"].is_array() && guild["roles"].is_array() {
+            self.missing_deletes.remove(&guild_id);
+        }
         self.feature_heads(guild);
         if let Some(me) = guild["members"]
             .items()
@@ -155,12 +252,15 @@ impl State {
         } else {
             guild
         };
-        self.guilds
-            .entry(guild_id.clone())
-            .or_default()
-            .default_notifications = properties["default_message_notifications"].as_u64();
-        self.guilds.entry(guild_id.clone()).or_default().nsfw_level =
-            properties["nsfw_level"].as_u64();
+        if let Some(level) = properties["default_message_notifications"].as_u64() {
+            self.guilds
+                .entry(guild_id.clone())
+                .or_default()
+                .default_notifications = Some(level);
+        }
+        if let Some(level) = properties["nsfw_level"].as_u64() {
+            self.guilds.entry(guild_id.clone()).or_default().nsfw_level = Some(level);
+        }
         if let Some(name) = properties["name"].as_str() {
             self.guild_names.insert(guild_id.clone(), name.to_owned());
         }

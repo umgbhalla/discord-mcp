@@ -175,6 +175,8 @@ pub struct State {
     blocked: HashSet<String>,
     ignored: HashSet<String>,
     unavailable: HashSet<String>,
+    #[serde(default)]
+    missing_deletes: HashSet<String>,
     users: HashMap<String, KnownUser>,
     /// Role ID -> name, across all guilds (snowflakes are globally unique).
     role_names: HashMap<String, String>,
@@ -243,6 +245,8 @@ impl State {
             "READY_SUPPLEMENTAL" => self.on_supplemental(data, now),
             "READY" => self.on_ready(data, now),
             "GUILD_CREATE" => self.on_guild_create(data, now),
+            "DELETED_ENTITY_IDS" => self.reconcile_entities(data, now),
+            "USER_UPDATE" => self.on_user_update(data, now),
             "GUILD_UPDATE" => self.on_guild_update(data, now),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.on_role_update(data, now),
             "GUILD_ROLE_DELETE" => self.on_role_delete(data, now),
@@ -318,6 +322,7 @@ impl State {
             event,
             "GUILD_MEMBER_UPDATE"
                 | "GUILD_CREATE"
+                | "DELETED_ENTITY_IDS"
                 | "GUILD_ROLE_DELETE"
                 | "PASSIVE_UPDATE_V1"
                 | "PASSIVE_UPDATE_V2"

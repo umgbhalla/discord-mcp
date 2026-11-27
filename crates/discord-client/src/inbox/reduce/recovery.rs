@@ -35,6 +35,8 @@ impl State {
             }
             "READY"
             | "READY_SUPPLEMENTAL"
+            | "USER_UPDATE"
+            | "DELETED_ENTITY_IDS"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_REMOVE"
             | "RELATIONSHIP_UPDATE" => true,
