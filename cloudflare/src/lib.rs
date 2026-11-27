@@ -38,47 +38,28 @@ async fn read(env: &Env, name: String, mut args: Value) -> std::result::Result<V
         .secret("DISCORD_TOKEN")
         .map_err(|_| "Discord credential unavailable")?
         .to_string();
-    if let Some(value) = params::read(env, &token, &name, &args).await? {
-        return Ok(value);
-    }
-    let unread = if name == contract::UNREAD {
+    if name == contract::UNREAD {
         let filter: UnreadParams =
             serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
-        if filter.needs_filter() {
-            args["limit"] = json!(1000);
-        }
-        Some(filter)
-    } else {
-        None
-    };
-    // Legacy cache entries lack scope and generation fences. Bypass the cache
-    // for protected reads when the guarded inbox is active, as well as unread.
-    if (inbox_enabled(env) && name != contract::GET_ACCOUNT) || unread.is_some() {
-        let mut data = if inbox_enabled(env) && unread.is_some() {
-            match inbox_read(env, name.clone(), args.clone()).await {
-                Err(error) if error == "Unknown inbox read tool" => {
-                    // The older AccountInbox release does not have a guarded unread projection.
-                    discord::read(&name, &args, &token).await?
-                }
-                result => result?,
-            }
+        // Filter and order the full projection before applying the caller's limit.
+        args["limit"] = json!(u64::MAX);
+        let mut data = if inbox_enabled(env) || env.var("DISCORD_ACCOUNT_ID").is_ok() {
+            inbox_read(env, name, args).await?
         } else {
             discord::read(&name, &args, &token).await?
         };
-        if let (Some(filter), Some(rows)) = (unread, data["unread"].as_array_mut()) {
-            rows.retain(|row| filter.keeps(row["guild_id"].as_str(), row["mentions"].as_u64()));
-            rows.truncate(filter.limit());
-        }
+        let rows = data["unread"]
+            .as_array_mut()
+            .ok_or("invalid unread response")?;
+        rows.retain(|row| filter.keeps(row["guild_id"].as_str(), row["mentions"].as_u64()));
+        rows.sort_by_key(|row| UnreadParams::priority(row["mentions"].as_u64()));
+        rows.truncate(filter.limit());
         return Ok(data);
     }
 
-    let account = format!("{:x}", Sha256::digest(token.as_bytes()));
-    let stub = object(env, "ACCOUNT_READS", &account).ok_or("account storage unavailable")?;
-    let headers = Headers::new();
-    headers
-        .set("Authorization", &format!("Bearer {token}"))
-        .map_err(|_| "invalid credential")?;
-    call_object(&stub, headers, "https://account.internal/read", &name, args).await
+    params::read(env, &token, &name, &args)
+        .await?
+        .ok_or_else(|| format!("Unknown read tool: {name}"))
 }
 
 /// Inbox reads go to the object of this installation's configured account.
@@ -89,19 +70,13 @@ async fn inbox_read(env: &Env, name: String, args: Value) -> std::result::Result
         .var("DISCORD_ACCOUNT_ID")
         .map_err(|_| "the inbox needs DISCORD_ACCOUNT_ID")?
         .to_string();
+    let account = discord_mcp_server::contract::discord_id(&account, "DISCORD_ACCOUNT_ID")?;
     let installation = env
         .var("INSTALLATION_ID")
         .map_or_else(|_| "default".to_owned(), |v| v.to_string());
     let object_name = format!("inbox:v1:{installation}:{account}");
     let stub = object(env, "ACCOUNT_INBOX", &object_name).ok_or("inbox storage unavailable")?;
-    call_object(
-        &stub,
-        Headers::new(),
-        "https://account.internal/inbox",
-        &name,
-        args,
-    )
-    .await
+    call_inbox(&stub, &name, args).await
 }
 
 fn object(env: &Env, binding: &str, name: &str) -> Option<Stub> {
@@ -109,13 +84,8 @@ fn object(env: &Env, binding: &str, name: &str) -> Option<Stub> {
     namespace.id_from_name(name).ok()?.get_stub().ok()
 }
 
-async fn call_object(
-    stub: &Stub,
-    headers: Headers,
-    url: &str,
-    name: &str,
-    args: Value,
-) -> std::result::Result<Value, String> {
+async fn call_inbox(stub: &Stub, name: &str, args: Value) -> std::result::Result<Value, String> {
+    let headers = Headers::new();
     headers
         .set("Content-Type", "application/json")
         .map_err(|_| "invalid request")?;
@@ -123,7 +93,8 @@ async fn call_object(
     init.with_method(Method::Post)
         .with_headers(headers)
         .with_body(Some(json!({"name":name,"args":args}).to_string().into()));
-    let request = Request::new_with_init(url, &init).map_err(|_| "invalid request")?;
+    let request = Request::new_with_init("https://account.internal/inbox", &init)
+        .map_err(|_| "invalid request")?;
     let mut response = stub
         .fetch_with_request(request)
         .await

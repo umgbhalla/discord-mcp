@@ -2,7 +2,10 @@
 //! output must be a JSON object). Doc comments become the schema
 //! descriptions the model reads.
 
-use std::{cmp::Reverse, collections::HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -625,10 +628,6 @@ impl UnreadParams {
         self.include_muted.unwrap_or_default()
     }
 
-    pub fn needs_filter(&self) -> bool {
-        self.mentions_only.unwrap_or_default() || self.dms_only.unwrap_or_default()
-    }
-
     pub fn limit(&self) -> usize {
         self.limit.unwrap_or(30).min(1000)
     }
@@ -638,14 +637,77 @@ impl UnreadParams {
             && (!self.mentions_only.unwrap_or_default()
                 || mentions.into().is_some_and(|count| count > 0))
     }
+
+    pub fn priority(mentions: Option<u64>) -> Reverse<u64> {
+        Reverse(mentions.unwrap_or_default())
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct FindUserParams {
     /// Username, display name or nickname to match.
     pub query: String,
     /// Also search this server's members (needed for people you share no DM with).
     pub guild_id: Option<String>,
+    /// Limit returned matches, default 25. Defaults to `member_limit` for a guild-only lookup.
+    pub limit: Option<u64>,
+    /// Native stdio only. Search just this guild's members and request up to this many matches (1–100).
+    pub member_limit: Option<u8>,
+}
+
+impl FindUserParams {
+    pub fn results(&self, users: Vec<FoundUser>) -> Users {
+        let query = self.query.to_lowercase();
+        let mut ranked: Vec<_> = users
+            .into_iter()
+            .filter_map(|user| {
+                let id = user.id.parse::<u64>().ok().filter(|id| *id != 0)?;
+                let score = [
+                    Some(user.username.as_str()),
+                    user.display_name.as_deref(),
+                    user.nick.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(|name| {
+                    let name = name.to_lowercase();
+                    if name == query {
+                        Some(0_u8)
+                    } else if name.starts_with(&query) {
+                        Some(1)
+                    } else if name.contains(&query) {
+                        Some(2)
+                    } else {
+                        None
+                    }
+                })
+                .min()?;
+                Some((score, id, user))
+            })
+            .collect();
+        ranked.sort_by_key(|(score, id, _)| (*score, *id));
+        let mut seen = HashSet::new();
+        let limit = self
+            .limit
+            .unwrap_or_else(|| self.member_limit.map_or(25, u64::from));
+        let users = ranked
+            .into_iter()
+            .filter_map(|(_, id, user)| seen.insert(id).then_some(user))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        Users { users }
+    }
+}
+
+/// Projects a user and any supplied guild nickname into the find-user result.
+pub fn found_user(user: &Value, nick: Option<&str>) -> Option<FoundUser> {
+    Some(FoundUser {
+        id: user["id"].as_str()?.to_owned(),
+        username: user["username"].as_str()?.to_owned(),
+        display_name: user["global_name"].as_str().map(str::to_owned),
+        nick: nick.map(str::to_owned),
+    })
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1025,5 +1087,42 @@ mod tests {
         let mentions: MentionsParams = decode(json!({"roles":false,"everyone":false}));
         assert!(mentions.query().contains(&("roles", "false".into())));
         assert!(mentions.query().contains(&("everyone", "false".into())));
+    }
+
+    #[test]
+    fn user_results_rank_matches_stably_and_honor_larger_limits() {
+        let mut users = vec![
+            found_user(&json!({"id":"5","username":"The Alpha"}), None).unwrap(),
+            found_user(&json!({"id":"6","username":"alias"}), Some("ALPHA")).unwrap(),
+            found_user(&json!({"id":"4","username":"Alpha"}), None).unwrap(),
+            found_user(&json!({"id":"4","username":"Alpha"}), None).unwrap(),
+        ];
+        users.extend((10..50).rev().map(|id| FoundUser {
+            id: id.to_string(),
+            username: format!("alpha-{id}"),
+            display_name: None,
+            nick: None,
+        }));
+        let params: FindUserParams = decode(json!({"query":"aLpHa","limit":32}));
+        let ids: Vec<_> = params
+            .results(users)
+            .users
+            .into_iter()
+            .map(|user| user.id)
+            .collect();
+        assert_eq!(ids.len(), 32);
+        assert_eq!(&ids[..4], &["4", "6", "10", "11"]);
+    }
+
+    #[test]
+    fn unread_filters_dm_mentions_and_applies_shared_limits() {
+        let params: UnreadParams =
+            decode(json!({"mentions_only":true,"dms_only":true,"limit":4000}));
+        assert!(params.keeps(None, Some(1)));
+        assert!(!params.keeps(None, None));
+        assert!(!params.keeps(Some("5"), Some(5)));
+        assert_eq!(params.limit(), 1000);
+        assert!(UnreadParams::priority(Some(1)) < UnreadParams::priority(None));
+        assert!(serde_json::from_value::<UnreadParams>(json!({"limit":"1"})).is_err());
     }
 }

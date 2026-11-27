@@ -1,12 +1,12 @@
 //! Project typed MCP reads onto the hosted client's read-only transport.
 
-use discord_client::{Message, Thread, inbox::read::search_hits};
+use discord_client::{Message, Thread, User, inbox::read::search_hits};
 use discord_mcp_server::{
     contract,
     params::{
-        ChannelDetails, ChannelParams, ChannelsParams, Dms, DmsParams, GetMessage, GuildDetails,
-        GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams, SearchPage,
-        SearchParams, Threads, ThreadsParams,
+        ChannelDetails, ChannelParams, ChannelsParams, Dms, DmsParams, FindUserParams, GetMessage,
+        GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
+        SearchPage, SearchParams, Threads, ThreadsParams, found_user,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -25,7 +25,8 @@ pub(crate) async fn read(
 ) -> Result<Option<Value>> {
     if !matches!(
         name,
-        contract::GET_MESSAGE
+        contract::GET_ACCOUNT
+            | contract::GET_MESSAGE
             | contract::GET_CHANNEL
             | "discord_list_guilds"
             | "discord_list_channels"
@@ -35,6 +36,7 @@ pub(crate) async fn read(
             | "discord_list_pins"
             | "discord_recent_mentions"
             | "discord_list_threads"
+            | "discord_find_user"
     ) {
         return Ok(None);
     }
@@ -43,6 +45,7 @@ pub(crate) async fn read(
         token,
     };
     let response = match name {
+        contract::GET_ACCOUNT => client.account().await,
         contract::GET_MESSAGE => client.exact_message(&parse(args)?).await,
         contract::GET_CHANNEL => client.channel(&parse(args)?).await,
         "discord_list_guilds" => client.guilds(&parse(args)?).await,
@@ -53,6 +56,7 @@ pub(crate) async fn read(
         "discord_list_pins" => client.pins(&parse(args)?).await,
         "discord_recent_mentions" => client.mentions(&parse(args)?).await,
         "discord_list_threads" => client.threads(&parse(args)?).await,
+        "discord_find_user" => client.find_user(&parse(args)?).await,
         _ => unreachable!("handled tool names were checked above"),
     }?;
     Ok(Some(response))
@@ -108,6 +112,11 @@ impl ReadClient<'_> {
             )
             .cloned()
             .ok_or_else(|| "Discord could not find that message in the requested channel".into())
+    }
+
+    async fn account(&self) -> Result<Value> {
+        let raw = self.get("/users/@me", &[]).await?;
+        serialize(User::from(&raw))
     }
 
     async fn channel(&self, args: &ChannelParams) -> Result<Value> {
@@ -237,6 +246,25 @@ impl ReadClient<'_> {
             has_more: result["has_more"].as_bool(),
             total_results: result["total_results"].as_u64(),
         })
+    }
+
+    async fn find_user(&self, args: &FindUserParams) -> Result<Value> {
+        if args.guild_id.is_some() {
+            return Err("Use stdio for Discord guild member searches".into());
+        }
+        let (relationships, channels) = futures::try_join!(
+            self.get("/users/@me/relationships", &[]),
+            self.get("/users/@me/channels", &[]),
+        )?;
+        let friends = array(&relationships)?
+            .iter()
+            .filter(|relation| relation["type"] == 1)
+            .filter_map(|relation| found_user(&relation["user"], None));
+        let recipients = array(&channels)?
+            .iter()
+            .flat_map(|channel| channel["recipients"].as_array().into_iter().flatten())
+            .filter_map(|user| found_user(user, None));
+        serialize(args.results(friends.chain(recipients).collect()))
     }
 }
 

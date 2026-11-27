@@ -3,7 +3,7 @@ use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
     GetMessage, GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams,
     ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams,
-    Users,
+    Users, found_user,
 };
 use discord_client::{self as discord, Query};
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -246,6 +246,7 @@ impl DiscordServer {
             .await
             .map_err(|e| tool_error(&e))?;
         unread.retain(|row| p.keeps(row.guild_id.as_deref(), row.mentions));
+        unread.sort_by_key(|row| UnreadParams::priority(row.mentions));
         unread.truncate(p.limit());
         Ok(Json(UnreadChannels { unread }))
     }
@@ -255,13 +256,31 @@ impl DiscordServer {
         &self, // T72-T78
         Parameters(p): Parameters<FindUserParams>,
     ) -> ToolResult<Json<Users>> {
-        let mut users = self
-            .discord
-            .find_users(&p.query, p.guild_id.as_deref())
-            .await
-            .map_err(|e| tool_error(&e))?;
-        users.truncate(25);
-        Ok(Json(Users { users }))
+        let users = if let (Some(guild), Some(limit)) = (p.guild_id.as_deref(), p.member_limit) {
+            let chunks = self
+                .discord
+                .request_guild_members(
+                    &[guild],
+                    discord::MemberFilter::Prefix {
+                        query: &p.query,
+                        limit,
+                    },
+                    false,
+                )
+                .await
+                .map_err(|e| tool_error(&e))?;
+            chunks
+                .iter()
+                .flat_map(|chunk| chunk["members"].as_array().into_iter().flatten())
+                .filter_map(|member| found_user(&member["user"], member["nick"].as_str()))
+                .collect()
+        } else {
+            self.discord
+                .find_users(&p.query, p.guild_id.as_deref())
+                .await
+                .map_err(|e| tool_error(&e))?
+        };
+        Ok(Json(p.results(users)))
     }
 }
 

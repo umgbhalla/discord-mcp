@@ -178,10 +178,15 @@ impl ToolContract {
         {
             return Err("Supply only one of before, after, or around".into());
         }
-        if self.name == "discord_find_user"
-            && args["query"].as_str().is_some_and(|q| q.trim().is_empty())
-        {
-            return Err("query must contain a name".into());
+        if self.name == "discord_find_user" {
+            if args["query"].as_str().is_some_and(|q| q.trim().is_empty()) {
+                return Err("query must contain a name".into());
+            }
+            if let Some(limit) = args["member_limit"].as_u64()
+                && (!(1..=100).contains(&limit) || args["guild_id"].is_null())
+            {
+                return Err("member_limit must be 1–100 and requires guild_id".into());
+            }
         }
         if self.name == SEARCH
             && args["content"]
@@ -394,7 +399,7 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_find_user",
         "Find Discord users",
-        "Find users by username, display name, or server nickname. Search friends, DM partners, and a server's members when guild_id is given.",
+        "Find users by username, display name, or server nickname. Search friends and DM partners. Over stdio, pass guild_id to also search members, or member_limit to search just that server.",
         Read,
         READ_HINTS,
         FindUserParams,
