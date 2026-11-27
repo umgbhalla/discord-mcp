@@ -79,18 +79,12 @@ impl State {
         Ok((full || !entries.is_empty()).then_some(Op::Recovery { full, entries }))
     }
 
-    pub(crate) fn restore(entries: Vec<crate::inbox::sql::Row>) -> Result<Self> {
+    pub(crate) fn restore(entries: Vec<(String, String, String)>) -> Result<Self> {
         let mut root = serde_json::to_value(Self::default())?;
-        for row in entries {
-            let field = row[0]
-                .text()
-                .ok_or_else(|| anyhow::anyhow!("missing reducer field"))?;
-            let id = row[1]
-                .text()
-                .ok_or_else(|| anyhow::anyhow!("missing reducer key"))?;
-            let value = serde_json::from_str(row[2].text().unwrap_or(""))?;
-            if let Some(map) = root[field].as_object_mut() {
-                map.insert(id.to_owned(), value);
+        for (field, id, body) in entries {
+            let value = serde_json::from_str(&body)?;
+            if let Some(map) = root[&field].as_object_mut() {
+                map.insert(id, value);
             } else {
                 root[field] = value;
             }

@@ -389,3 +389,53 @@ fn persisted_reducer_resumes_with_only_committed_state() {
     assert!(!tracker.view().healthy);
     assert_eq!(reducer.unread(false, 0)[0].mentions, Some(1));
 }
+
+#[test]
+fn populated_v1_migrates_after_an_interrupted_upgrade() {
+    use crate::inbox::sql::{Backend, key};
+    let db = NativeDb::in_memory().unwrap();
+    db.transaction(&mut |tx| {
+        tx.query(super::schema::META, &[])?;
+        for statement in super::schema::V1 {
+            tx.query(statement, &[])?;
+        }
+        super::checkpoint::set_meta(tx, "schema_version", 1)?;
+        tx.query("INSERT INTO owner VALUES (?1)", &[key(ME)])?;
+        tx.query(
+            "INSERT INTO message(channel_id,message_id,body,revision) VALUES(?1,?2,'{}',1)",
+            &[key(100), key(600)],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        db.transaction(&mut |tx| {
+            super::migrate::apply(tx)?;
+            anyhow::bail!("interrupted");
+        })
+        .is_err()
+    );
+    db.transaction(&mut |tx| {
+        assert_eq!(super::checkpoint::meta(tx, "schema_version")?, 1);
+        assert!(
+            tx.query(
+                "SELECT 1 FROM sqlite_master WHERE name='sync_checkpoint'",
+                &[]
+            )?
+            .is_empty()
+        );
+        Ok(())
+    })
+    .unwrap();
+    let store = Store::new(db, ME).unwrap();
+    store
+        .tx(|tx| {
+            assert!(super::checkpoint::meta(tx, "schema_version")? > 1);
+            assert_eq!(
+                tx.query("SELECT message_id FROM message", &[])?[0][0],
+                key(600)
+            );
+            Ok(())
+        })
+        .unwrap();
+}

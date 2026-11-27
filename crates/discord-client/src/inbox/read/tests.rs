@@ -154,6 +154,14 @@ fn cold_warm_stale_and_resumed_inbox_with_zero_requests() {
 
     let mut state = State::default();
     host.dispatch(Some(1), &state.apply("READY", &ready(), NOW));
+    let view = host.view();
+    assert!(
+        view.live_store()
+            .unwrap()
+            .next_job_due(view.session)
+            .unwrap()
+            .is_some()
+    );
     let warm = inbox(&host, &query).unwrap();
     assert_eq!(warm.freshness, Freshness::Current);
     // Newest activity first; the fully read channel is left out.

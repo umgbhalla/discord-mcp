@@ -60,17 +60,26 @@ impl<B: Backend> Store<B> {
     }
 
     pub(crate) fn claim_job(&self, session: i64, now: i64, token: &str) -> Result<Option<Job>> {
+        const CLAIM: &str = "UPDATE preload_job SET lease=?3,lease_until=?4 WHERE channel_id=(
+            SELECT channel_id FROM preload_job WHERE session=?1 AND due<=?2 AND lease_until<=?2
+            ORDER BY priority LIMIT 1) RETURNING channel_id";
         self.tx(|db| {
-            if now < super::checkpoint::meta(db,"preload_after")? { return Ok(None); }
-            let rows=db.query("UPDATE preload_job SET lease=?3,lease_until=?4 WHERE channel_id=(
-                SELECT channel_id FROM preload_job WHERE session=?1 AND due<=?2 AND lease_until<=?2 ORDER BY priority LIMIT 1
-            ) RETURNING channel_id",&[session.into(),now.into(),token.into(),now.saturating_add(60_000).into()])?;
-            let Some(row) = rows.first() else { return Ok(None); };
+            if now < super::checkpoint::meta(db, "preload_after")? {
+                return Ok(None);
+            }
+            let until = now.saturating_add(60_000);
+            let rows = db.query(
+                CLAIM,
+                &[session.into(), now.into(), token.into(), until.into()],
+            )?;
+            let Some(row) = rows.first() else {
+                return Ok(None);
+            };
             Ok(Some(Job {
-                channel:row[0].id(),
+                channel: row[0].id(),
                 session,
-                token:token.to_owned(),
-                start_revision:super::checkpoint::meta(db,"revision")?,
+                token: token.to_owned(),
+                start_revision: super::checkpoint::meta(db, "revision")?,
             }))
         })
     }
@@ -83,27 +92,58 @@ impl<B: Backend> Store<B> {
         interval: Option<crate::inbox::coverage::Interval>,
         cooldown: Option<i64>,
     ) -> Result<()> {
+        const FINISH: &str = "DELETE FROM preload_job WHERE channel_id=?1 AND session=?2 AND lease=?3 RETURNING channel_id";
+        const ACCESS: &str = "SELECT acl_generation FROM scope WHERE channel_id=?1 AND session=?2
+            AND visible AND history AND acl_revision<=?3";
         self.tx(|db| {
-            if db.query("DELETE FROM preload_job WHERE channel_id=?1 AND session=?2 AND lease=?3 RETURNING channel_id",
-                &[super::key(job.channel), job.session.into(), job.token.as_str().into()])?.is_empty() {return Ok(());}
-            if let Some(deadline)=cooldown {
-                let current=super::checkpoint::meta(db,"preload_after")?;
-                super::checkpoint::set_meta(db,"preload_after",deadline.max(current))?;
+            let claimed = db.query(
+                FINISH,
+                &[
+                    super::key(job.channel),
+                    job.session.into(),
+                    job.token.as_str().into(),
+                ],
+            )?;
+            if claimed.is_empty() {
+                return Ok(());
             }
-            let mut channels=std::collections::BTreeMap::<u64,Vec<serde_json::Value>>::new();
+            if let Some(deadline) = cooldown {
+                let current = super::checkpoint::meta(db, "preload_after")?;
+                super::checkpoint::set_meta(db, "preload_after", deadline.max(current))?;
+            }
+            let mut channels = std::collections::BTreeMap::<u64, Vec<serde_json::Value>>::new();
             for body in pages {
-                let id=super::messages::id_of(&body["channel_id"]);
-                if id!=0 && (job.channel==0 || id==job.channel) { channels.entry(id).or_default().push(body.clone()); }
+                let id = super::messages::id_of(&body["channel_id"]);
+                if id != 0 && (job.channel == 0 || id == job.channel) {
+                    channels.entry(id).or_default().push(body.clone());
+                }
             }
-            if job.channel!=0 && interval.is_some() { channels.entry(job.channel).or_default(); }
-            for (id,bodies) in channels {
-                // Require unchanged access across the HTTP request, including a loss
-                // followed by a re-grant. Unrelated activity may advance scope.revision.
-                let row=db.query("SELECT acl_generation FROM scope WHERE channel_id=?1 AND session=?2 AND visible AND history AND acl_revision<=?3",
-                    &[super::key(id),job.session.into(),job.start_revision.into()])?;
-                if let Some(r)=row.first() {
-                    let fence=super::Fence{ session:job.session,acl_generation:r[0].int(),start_revision:job.start_revision };
-                    super::messages::merge_page(db,id,fence,&bodies,interval,job.channel==0)?;
+            if job.channel != 0 && interval.is_some() {
+                channels.entry(job.channel).or_default();
+            }
+            for (id, bodies) in channels {
+                let rows = db.query(
+                    ACCESS,
+                    &[
+                        super::key(id),
+                        job.session.into(),
+                        job.start_revision.into(),
+                    ],
+                )?;
+                if let Some(row) = rows.first() {
+                    let fence = super::Fence {
+                        session: job.session,
+                        acl_generation: row[0].int(),
+                        start_revision: job.start_revision,
+                    };
+                    super::messages::merge_page(
+                        db,
+                        id,
+                        fence,
+                        &bodies,
+                        interval,
+                        job.channel == 0,
+                    )?;
                 }
             }
             Ok(())

@@ -109,3 +109,5 @@ pub(super) const V9: &[&str] = &[
     "CREATE TABLE feature_read_state(resource_id TEXT NOT NULL,kind INTEGER NOT NULL,session INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(resource_id,kind)) WITHOUT ROWID",
     "CREATE INDEX feature_page ON feature_read_state(session,resource_id,kind)",
 ];
+
+pub(super) const V10: &[&str] = &["ALTER TABLE sync_checkpoint ADD COLUMN last_sync_ms INTEGER"];

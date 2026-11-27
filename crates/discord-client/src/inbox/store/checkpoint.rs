@@ -51,13 +51,31 @@ impl<B: Backend> Store<B> {
             crate::inbox::State,
         )>,
     > {
-        self.tx(|db|{
-            let row=db.query("SELECT session,gateway FROM sync_checkpoint WHERE singleton=1 AND gateway IS NOT NULL",&[])?;
-            let Some(row)=row.first() else { return Ok(None); };
-            let checkpoint:crate::gateway_protocol::SessionCheckpoint=serde_json::from_str(row[1].text().unwrap_or(""))?;
-            let state=crate::inbox::State::restore(db.query("SELECT field,id,body FROM reducer_projection",&[])?)?;
-            if state.my_id().parse::<u64>().ok()!=Some(checkpoint.account_id()) { return Ok(None); }
-            Ok(Some((row[0].int(),checkpoint,state)))
+        const CHECKPOINT: &str =
+            "SELECT session,gateway FROM sync_checkpoint WHERE singleton=1 AND gateway IS NOT NULL";
+        self.tx(|db| {
+            let rows = db.query(CHECKPOINT, &[])?;
+            let Some(row) = rows.first() else {
+                return Ok(None);
+            };
+            let saved: crate::gateway_protocol::SessionCheckpoint =
+                serde_json::from_str(row[1].text().unwrap_or(""))?;
+            let entries = db.query("SELECT field,id,body FROM reducer_projection", &[])?;
+            let fields = entries
+                .into_iter()
+                .map(|r| {
+                    (
+                        r[0].string().unwrap_or_default(),
+                        r[1].string().unwrap_or_default(),
+                        r[2].string().unwrap_or_default(),
+                    )
+                })
+                .collect();
+            let state = crate::inbox::State::restore(fields)?;
+            if state.my_id().parse::<u64>().ok() != Some(saved.account_id()) {
+                return Ok(None);
+            }
+            Ok(Some((row[0].int(), saved, state)))
         })
     }
 

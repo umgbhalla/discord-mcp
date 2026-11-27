@@ -93,9 +93,16 @@ impl<B: Backend> Store<B> {
         seq: Option<u64>,
         gateway: Option<&SessionCheckpoint>,
     ) -> Result<i64> {
+        const PREVIOUS: &str =
+            "SELECT sequence FROM sync_checkpoint WHERE singleton=1 AND session=?1";
+        const SAVE:&str="INSERT OR REPLACE INTO sync_checkpoint(singleton,session,sequence,gateway,last_sync_ms)
+            VALUES(1,?1,?2,?3,CAST(unixepoch('subsec')*1000 AS INTEGER))";
         self.tx(|db| {
-            if let Some(writer)=self.writer {
-                anyhow::ensure!(writer==checkpoint::meta(db,"writer")?,"inbox writer was replaced");
+            if let Some(writer) = self.writer {
+                anyhow::ensure!(
+                    writer == checkpoint::meta(db, "writer")?,
+                    "inbox writer was replaced"
+                );
             }
             let baseline = matches!(ops.first(), Some(Op::Baseline { .. }));
             if !baseline && session != checkpoint::meta(db, "session")? {
@@ -103,14 +110,27 @@ impl<B: Backend> Store<B> {
             }
             if let Some(seq) = seq {
                 if let Some(candidate) = gateway {
-                    anyhow::ensure!(candidate.sequence() == seq, "gateway checkpoint sequence mismatch");
+                    anyhow::ensure!(
+                        candidate.sequence() == seq,
+                        "gateway checkpoint sequence mismatch"
+                    );
                     let owner = db.query("SELECT account_id FROM owner", &[])?;
-                    anyhow::ensure!(owner.first().is_some_and(|r| r[0].id() == candidate.account_id()), "gateway checkpoint account mismatch");
+                    anyhow::ensure!(
+                        owner
+                            .first()
+                            .is_some_and(|r| r[0].id() == candidate.account_id()),
+                        "gateway checkpoint account mismatch"
+                    );
                 }
-                if !baseline && let Some(row) = db.query("SELECT sequence FROM sync_checkpoint WHERE singleton=1 AND session=?1",&[session.into()])?.first() {
-                    let last = row[0].id();
-                    if seq <= last { return Ok(session); }
-                    anyhow::ensure!(last.checked_add(1) == Some(seq), "inbox dispatch sequence gap");
+                if !baseline && let Some(row) = db.query(PREVIOUS, &[session.into()])?.first() {
+                    let previous = row[0].id();
+                    if seq <= previous {
+                        return Ok(session);
+                    }
+                    anyhow::ensure!(
+                        previous.checked_add(1) == Some(seq),
+                        "inbox dispatch sequence gap"
+                    );
                 }
             }
             let revision = bump(db)?;
@@ -126,10 +146,12 @@ impl<B: Backend> Store<B> {
                 let _ = n;
                 session = apply_op(db, session, revision, op)?;
             }
-            if baseline { jobs::seed(db,session)?; }
+            if baseline {
+                jobs::seed(db, session)?;
+            }
             if let Some(seq) = seq {
-                db.query("INSERT OR REPLACE INTO sync_checkpoint(singleton,session,sequence,gateway) VALUES(1,?1,?2,?3)",
-                    &[session.into(), key(seq), gateway.map(serde_json::to_string).transpose()?.into()])?;
+                let saved = gateway.map(serde_json::to_string).transpose()?;
+                db.query(SAVE, &[session.into(), key(seq), saved.into()])?;
             } else if baseline {
                 db.query("DELETE FROM sync_checkpoint", &[])?;
             }
