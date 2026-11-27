@@ -64,7 +64,7 @@ impl<B: Backend> Store<B> {
             SELECT channel_id FROM preload_job WHERE session=?1 AND due<=?2 AND lease_until<=?2
             ORDER BY priority LIMIT 1) RETURNING channel_id";
         self.tx(|db| {
-            if now < super::checkpoint::meta(db, "preload_after")? {
+            if !self.owns_writer(db)? || now < super::checkpoint::meta(db, "preload_after")? {
                 return Ok(None);
             }
             let until = now.saturating_add(60_000);

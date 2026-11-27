@@ -35,7 +35,7 @@ pub use replies::{ReplyRow, Reserved};
 
 pub struct Store<B> {
     backend: B,
-    pub(super) requests: super::requests::Requests,
+    requests: super::requests::Requests,
     writer: Option<i64>,
     #[cfg(test)]
     fail_after_ops: std::sync::atomic::AtomicUsize,
@@ -79,6 +79,13 @@ impl<B: Backend> Store<B> {
         out.context("inbox transaction returned nothing")
     }
 
+    fn owns_writer(&self, db: &mut dyn Db) -> Result<bool> {
+        match self.writer {
+            Some(writer) => Ok(writer == checkpoint::meta(db, "writer")?),
+            None => Ok(true),
+        }
+    }
+
     /// Applies one dispatch's operations atomically. `session` is the live
     /// session the operations come from; a `Baseline` starts a new one, and
     /// the session in effect afterwards is returned.
@@ -100,12 +107,7 @@ impl<B: Backend> Store<B> {
         const SAVE:&str="INSERT OR REPLACE INTO sync_checkpoint(singleton,session,sequence,gateway,last_sync_ms)
             VALUES(1,?1,?2,?3,CAST(unixepoch('subsec')*1000 AS INTEGER))";
         self.tx(|db| {
-            if let Some(writer) = self.writer {
-                anyhow::ensure!(
-                    writer == checkpoint::meta(db, "writer")?,
-                    "inbox writer was replaced"
-                );
-            }
+            anyhow::ensure!(self.owns_writer(db)?, "inbox writer was replaced");
             let baseline = matches!(ops.first(), Some(Op::Baseline { .. }));
             if !baseline && session != checkpoint::meta(db, "session")? {
                 bail!("inbox session was replaced");

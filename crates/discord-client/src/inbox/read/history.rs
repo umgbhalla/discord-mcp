@@ -224,14 +224,7 @@ pub(super) async fn fetch_history<H: Host>(
         && let Some(scope) = store.scope(channel_id)?
         && view.verified(&scope)
     {
-        let key = crate::inbox::requests::PageKey {
-            session: view.session,
-            access: scope.acl_generation,
-            channel: channel_id,
-            before,
-            limit,
-        };
-        store.requests.share(key, fetch).await?
+        store.share_history(&scope, before, limit, fetch).await?
     } else {
         std::sync::Arc::new(fetch.await?)
     };

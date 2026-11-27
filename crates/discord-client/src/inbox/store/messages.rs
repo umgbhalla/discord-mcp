@@ -30,6 +30,23 @@ impl<B: Backend> Store<B> {
         })
     }
 
+    pub(crate) async fn share_history(
+        &self,
+        scope: &super::ScopeRow,
+        before: Option<u64>,
+        limit: usize,
+        fetch: impl std::future::Future<Output = Result<crate::inbox::model::Raw>>,
+    ) -> Result<std::sync::Arc<crate::inbox::model::Raw>> {
+        let key = crate::inbox::requests::PageKey {
+            session: scope.session,
+            access: scope.acl_generation,
+            channel: scope.channel_id,
+            before,
+            limit,
+        };
+        self.requests.share(key, fetch).await
+    }
+
     /// The newest complete message of a channel.
     pub fn latest(&self, channel_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {
@@ -143,7 +160,12 @@ impl<B: Backend> Store<B> {
         interval: Option<Interval>,
         mentions: bool,
     ) -> Result<bool> {
-        self.tx(|db| merge_page(db, channel_id, fence, pages, interval, mentions))
+        self.tx(|db| {
+            if !self.owns_writer(db)? {
+                return Ok(false);
+            }
+            merge_page(db, channel_id, fence, pages, interval, mentions)
+        })
     }
 }
 
