@@ -21,21 +21,6 @@ fn login_token(body: &Value) -> Result<String> {
     )
 }
 
-fn mfa_body(response: &Value, code: &str) -> Result<Value> {
-    let ticket = response["ticket"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .context("Discord returned no MFA ticket")?;
-    if code.trim().is_empty() {
-        bail!("enter a verification code");
-    }
-    let mut body = json!({"ticket":ticket, "code":code});
-    if let Some(id) = response["login_instance_id"].as_str() {
-        body["login_instance_id"] = json!(id);
-    }
-    Ok(body)
-}
-
 pub(super) async fn mfa_input(
     http: &LoginHttp,
     methods: &[&str],
@@ -100,16 +85,15 @@ impl Discord {
                 .filter(|s| !s.is_empty())
                 .context("Discord returned no MFA ticket")?;
             let (method, code) = mfa_input(&http, &methods, ticket, ask).await?;
-            let body = mfa_body(&response, &code)?;
+            let mut body = json!({"ticket":ticket, "code":code});
+            if let Some(instance) = response["login_instance_id"].as_str() {
+                body["login_instance_id"] = json!(instance);
+            }
             response = http.post(&format!("/auth/mfa/{method}"), &body).await?;
         }
-        super::finish(
-            &self.transport,
-            &self.credentials,
-            generation,
-            login_token(&response)?,
-        )
-        .await
+        self.credentials
+            .finish_login(&self.transport, generation, login_token(&response)?)
+            .await
     }
 
     /// Creates a single-use handoff for another native client on the same IP.
@@ -161,13 +145,9 @@ impl Discord {
                 &json!({"key":key,"handoff_token":ticket}),
             )
             .await?;
-        super::finish(
-            &self.transport,
-            &self.credentials,
-            generation,
-            login_token(&reply)?,
-        )
-        .await
+        self.credentials
+            .finish_login(&self.transport, generation, login_token(&reply)?)
+            .await
     }
 
     /// Consumes a one-time login ticket supplied by the account owner.
@@ -180,13 +160,9 @@ impl Discord {
         let response = LoginHttp::new()?
             .post("/auth/one-time-login", &json!({"ticket":ticket}))
             .await?;
-        super::finish(
-            &self.transport,
-            &self.credentials,
-            generation,
-            login_token(&response)?,
-        )
-        .await
+        self.credentials
+            .finish_login(&self.transport, generation, login_token(&response)?)
+            .await
     }
 }
 
@@ -198,11 +174,6 @@ mod tests {
     fn password_and_mfa_responses_are_distinct() {
         let challenge = json!({"mfa":true,"ticket":"challenge","login_instance_id":"instance"});
         assert!(login_token(&challenge).is_err());
-        assert_eq!(
-            mfa_body(&challenge, "012345").unwrap(),
-            json!({"ticket":"challenge","login_instance_id":"instance","code":"012345"})
-        );
-        assert!(mfa_body(&json!({}), "111111").is_err());
         assert!(
             login_token(&json!({"token":"example","required_actions":["update_password"]}))
                 .is_err()

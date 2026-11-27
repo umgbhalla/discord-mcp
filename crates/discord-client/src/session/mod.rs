@@ -29,7 +29,9 @@ impl crate::Discord {
     pub async fn login_with_token(&self, token: &str) -> Result<String> {
         let generation = self.credentials.begin_login()?;
         let token = credentials::clean(token)?;
-        finish(&self.transport, &self.credentials, generation, token).await
+        self.credentials
+            .finish_login(&self.transport, generation, token)
+            .await
     }
 
     pub async fn start_login(&self) -> Result<LoginSession> {
@@ -59,22 +61,10 @@ impl crate::Discord {
             }
         })
         .await?;
-        finish(&self.transport, &self.credentials, generation, token).await
+        self.credentials
+            .finish_login(&self.transport, generation, token)
+            .await
     }
-}
-
-async fn finish(
-    transport: &Transport,
-    credentials: &Credentials,
-    generation: u64,
-    token: String,
-) -> Result<String> {
-    let username = transport
-        .validate_token(&token)
-        .await
-        .context("could not verify the new token")?;
-    credentials.save_login(generation, token)?;
-    Ok(username)
 }
 
 #[derive(Clone, Debug)]
@@ -125,7 +115,10 @@ impl LoginSession {
             })
             .await;
             let status = match result {
-                Ok(token) => match finish(&transport, &credentials, generation, token).await {
+                Ok(token) => match credentials
+                    .finish_login(&transport, generation, token)
+                    .await
+                {
                     Ok(name) => LoginStatus::Done(name),
                     Err(e) => LoginStatus::Failed(format!("{e:#}")),
                 },

@@ -177,6 +177,20 @@ impl Credentials {
             .context("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.")
     }
 
+    pub async fn finish_login(
+        &self,
+        transport: &crate::transport::Transport,
+        generation: u64,
+        token: String,
+    ) -> Result<String> {
+        let username = transport
+            .validate_token(&token)
+            .await
+            .context("could not verify the new token")?;
+        self.save_login(generation, token)?;
+        Ok(username)
+    }
+
     pub fn save_login(&self, expected: u64, token: String) -> Result<()> {
         let account = self.login_account()?;
         let mut generation = self.generation();
