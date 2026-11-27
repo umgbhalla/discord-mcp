@@ -68,6 +68,9 @@ impl State {
         let mut ops = vec![Op::Baseline {
             account_id: self.my_id.clone(),
         }];
+        if let Some(action) = data["required_action"].as_str() {
+            ops.push(Op::RequiredAction(Some(action.to_owned())));
+        }
         for guild in data["guilds"]
             .items()
             .filter(|g| self.unavailable.contains(&g["id"].string()))
@@ -100,6 +103,14 @@ impl State {
             let id = channel["id"].string();
             ops.extend(self.scope(&id, now).map(Op::Scope));
             ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
+        }
+        for guild in data["guilds"].items() {
+            if let (Some(id), Some(states)) =
+                (guild["id"].as_str(), guild["voice_states"].as_array())
+            {
+                let changed = self.voice_members(id, states, &Value::Null, true);
+                ops.extend(self.scopes(changed.iter().map(String::as_str), now));
+            }
         }
         for (guild, members) in data["guilds"].items().zip(data["merged_members"].items()) {
             ops.extend(self.members_changed(&guild["id"].string(), members, now));

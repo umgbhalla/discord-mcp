@@ -569,3 +569,101 @@ fn stale_delta_cannot_introduce_a_badge_and_null_clears_last_viewed() {
     );
     assert_eq!(state.read_states["100"].last_viewed, None);
 }
+
+#[test]
+fn recipient_deltas_preserve_named_groups_and_cleared_names_use_members() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    state.apply(
+        "CHANNEL_CREATE",
+        &json!({"id":"201","type":3,"name":"Friday","recipient_ids":["2"]}),
+        NOW,
+    );
+    let ops = state.apply(
+        "CHANNEL_UPDATE",
+        &json!({"id":"201","recipients":[{"id":"2","username":"bob"},{"id":"3","username":"mia"}]}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 201).unwrap().name, "Friday");
+    let ops = state.apply("CHANNEL_UPDATE", &json!({"id":"201","name":null}), NOW);
+    assert_eq!(scope_of(&ops, 201).unwrap().name, "@bob, @mia");
+}
+
+#[test]
+fn voice_rosters_reconcile_supplemental_passive_and_individual_updates() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["guilds"][0]["roles"][0]["permissions"] =
+        (perms::VIEW_CHANNEL | perms::CONNECT | perms::READ_MESSAGE_HISTORY)
+            .to_string()
+            .into();
+    data["guilds"][0]["channels"] = json!([{"id":"101","type":2},{"id":"102","type":13}]);
+    state.apply("READY", &data, NOW);
+    let members = |s: &State, id: &str| s.scope(id, NOW).unwrap().metadata["voice_members"].clone();
+    assert!(members(&state, "101").is_null());
+    state.apply(
+        "READY_SUPPLEMENTAL",
+        &json!({"guilds":[{"id":"10","voice_states":[
+        {"user_id":"2","channel_id":"101","session_id":"secret"}]}]}),
+        NOW,
+    );
+    assert_eq!(
+        members(&state, "101"),
+        json!({"complete":true,"user_ids":["2"]})
+    );
+    state.apply(
+        "VOICE_STATE_UPDATE",
+        &json!({"guild_id":"10","user_id":"2","channel_id":"102"}),
+        NOW,
+    );
+    assert_eq!(members(&state, "101")["user_ids"], json!([]));
+    assert_eq!(members(&state, "102")["user_ids"], json!(["2"]));
+    state.apply(
+        "PASSIVE_UPDATE_V2",
+        &json!({"guild_id":"10","removed_voice_states":["2"],"updated_voice_states":[
+        {"user_id":"3","channel_id":"101"}]}),
+        NOW,
+    );
+    assert_eq!(members(&state, "102")["user_ids"], json!([]));
+    assert_eq!(members(&state, "101")["user_ids"], json!(["3"]));
+}
+
+#[test]
+fn channel_metadata_deltas_stay_in_the_announced_guild() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["guilds"][0]["roles"][0]["permissions"] =
+        (perms::VIEW_CHANNEL | perms::CONNECT | perms::READ_MESSAGE_HISTORY)
+            .to_string()
+            .into();
+    data["guilds"][0]["channels"] =
+        json!([{"id":"101","type":2,"status":"old"},{"id":"102","type":2,"status":"also old"}]);
+    state.apply("READY", &data, NOW);
+    state.apply(
+        "CHANNEL_STATUSES",
+        &json!({"guild_id":"10","channels":[{"id":"102","status":"new"}]}),
+        NOW,
+    );
+    assert!(state.scope("101", NOW).unwrap().metadata["status"].is_null());
+    state.apply(
+        "VOICE_CHANNEL_STATUS_UPDATE",
+        &json!({"guild_id":"99","id":"102","status":null}),
+        NOW,
+    );
+    state.apply(
+        "CHANNEL_MEMBER_COUNT_UPDATE",
+        &json!({"guild_id":"10","channel_id":"102","member_count":12,"presence_count":3}),
+        NOW,
+    );
+    let meta = state.scope("102", NOW).unwrap().metadata;
+    assert_eq!(
+        (meta["status"].as_str(), meta["presence_count"].as_u64()),
+        (Some("new"), Some(3))
+    );
+    state.apply(
+        "GUILD_CREATE",
+        &json!({"id":"10","data_mode":"unavailable"}),
+        NOW,
+    );
+    assert!(state.scope("102", NOW).unwrap().access.is_none());
+}

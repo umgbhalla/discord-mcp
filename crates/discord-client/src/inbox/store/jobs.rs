@@ -1,3 +1,5 @@
+pub(super) mod repair;
+
 use super::Store;
 
 use crate::inbox::sql::{Arg, Backend, count};
@@ -24,6 +26,7 @@ impl<B: Backend> Store<B> {
 /// request missing unread history. Each lease handles exactly one page.
 pub(crate) struct Job {
     pub channel: u64,
+    pub target: Option<u64>,
     pub session: i64,
     pub before: Option<u64>,
     pub token: String,
@@ -32,6 +35,7 @@ pub(crate) struct Job {
 
 pub(super) fn seed(db: &mut dyn super::Db, session: i64) -> Result<()> {
     db.query("DELETE FROM preload_job", &[])?;
+    db.query("DELETE FROM message_repair", &[])?;
     db.query(
         "INSERT INTO preload_job(channel_id,session,priority) VALUES(?1,?2,0)",
         &[super::key(0), session.into()],
@@ -60,9 +64,10 @@ impl<B: Backend> Store<B> {
 
     fn job_deadline(&self, session: Option<i64>) -> Result<Option<i64>> {
         self.tx(|db| {
-            let rows = db.query("SELECT max(min(max(due,lease_until)),
-                coalesce((SELECT value FROM meta WHERE key='preload_after'),0))
-                FROM preload_job WHERE session=coalesce(?1,(SELECT value FROM meta WHERE key='session'))",
+            let rows = db.query("WITH active AS (SELECT coalesce(?1,(SELECT value FROM meta WHERE key='session')) AS session),
+                deadlines AS (SELECT max(due,lease_until) AS at FROM preload_job JOIN active USING(session)
+                UNION ALL SELECT lease_until FROM message_repair JOIN active USING(session))
+                SELECT max(min(at),coalesce((SELECT value FROM meta WHERE key='preload_after'),0)) FROM deadlines",
                 &[session.into()])?;
             Ok(rows.first().and_then(|r| r[0].opt_int()))
         })
@@ -77,6 +82,9 @@ impl<B: Backend> Store<B> {
                 return Ok(None);
             }
             let until = now.saturating_add(60_000);
+            if let Some(repair) = repair::claim(db, session, now, token, until)? {
+                return Ok(Some(repair));
+            }
             let rows = db.query(
                 CLAIM,
                 &[session.into(), now.into(), token.into(), until.into()],
@@ -86,6 +94,7 @@ impl<B: Backend> Store<B> {
             };
             Ok(Some(Job {
                 channel: row[0].id(),
+                target: None,
                 before: row[1].opt_id(),
                 session,
                 token: token.to_owned(),
@@ -110,6 +119,9 @@ impl<B: Backend> Store<B> {
             if !self.owns_writer(db)? {
                 return Ok(());
             }
+            if let Some(target) = job.target {
+                return repair::finish(db,job,target,pages,cooldown);
+            }
             let claimed = db.query(
                 FINISH,
                 &[
@@ -122,8 +134,7 @@ impl<B: Backend> Store<B> {
                 return Ok(());
             }
             if let Some(deadline) = cooldown {
-                let current = super::checkpoint::meta(db, "preload_after")?;
-                super::checkpoint::set_meta(db, "preload_after", deadline.max(current))?;
+                set_cooldown(db,deadline)?;
             }
             let mut channels = std::collections::BTreeMap::<u64, Vec<serde_json::Value>>::new();
             for body in pages {
@@ -180,4 +191,9 @@ impl<B: Backend> Store<B> {
             Ok(())
         })
     }
+}
+
+pub(super) fn set_cooldown(db: &mut dyn super::Db, deadline: i64) -> Result<()> {
+    let current = super::checkpoint::meta(db, "preload_after")?;
+    super::checkpoint::set_meta(db, "preload_after", deadline.max(current))
 }

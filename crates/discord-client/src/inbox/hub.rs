@@ -76,7 +76,7 @@ impl Inbox {
         if let Some(failure) = outcome.failure {
             anyhow::bail!("{failure}");
         }
-        if outcome.new_session {
+        if outcome.new_session || outcome.pending_backfill {
             self.preload.notify_one();
         }
         Ok(())

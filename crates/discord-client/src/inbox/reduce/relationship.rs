@@ -9,6 +9,7 @@ impl State {
         let old = self.relationships.get(&id).copied();
         if data["type"].as_u64().is_some_and(|kind| Some(kind) != old) {
             self.relationship_details.remove(&id);
+            self.nicknames.remove(&id);
         }
         for field in [
             "type",

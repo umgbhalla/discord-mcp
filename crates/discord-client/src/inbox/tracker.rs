@@ -65,6 +65,8 @@ impl<B> View<B> {
 pub struct Dispatched {
     /// READY established a new session: time to preload.
     pub new_session: bool,
+    /// A message delta queued repair work in this session.
+    pub pending_backfill: bool,
     /// The dispatch could not be committed; the session is no longer trusted.
     pub failure: Option<String>,
 }
@@ -117,15 +119,36 @@ impl<B: Backend> Tracker<B> {
         credential: u64,
         writer: u64,
     ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
-        let saved = store.resume_state()?;
         let mut current = self.current();
         current.account_id = Some(account);
         current.store = Some(Arc::new(store));
+        Self::restore_committed(&mut current, credential, writer)
+    }
+
+    /// Reload the checkpoint and the matching projection after a failed dispatch.
+    /// Reads remain unverified until Discord accepts Resume and replay completes.
+    pub fn recover(
+        &self,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
+        Self::restore_committed(&mut self.current(), credential, writer)
+    }
+
+    fn restore_committed(
+        current: &mut Current<B>,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
         current.session = 0;
         current.healthy = false;
         current.preloaded = false;
         current.last_seq = None;
-        if let Some((session, checkpoint, reducer)) = saved
+        current.unavailable = None;
+        let (Some(account), Some(store)) = (current.account_id, &current.store) else {
+            return Ok(None);
+        };
+        if let Some((session, checkpoint, reducer)) = store.resume_state()?
             && let Some(gateway) = crate::gateway_protocol::GatewaySession::restore(
                 checkpoint, account, credential, writer,
             )
@@ -221,7 +244,16 @@ impl<B: Backend> Tracker<B> {
                 current.preloaded = false;
                 outcome.new_session = true;
             }
-            Ok(_) => current.last_seq = seq.or(current.last_seq),
+            Ok(_) => {
+                current.last_seq = seq.or(current.last_seq);
+                if ops
+                    .iter()
+                    .any(|op| matches!(op, Op::Reaction { .. } | Op::PollVote { .. }))
+                {
+                    outcome.pending_backfill =
+                        store.next_job_due(current.session).ok().flatten().is_some();
+                }
+            }
             Err(e) => {
                 current.healthy = false;
                 outcome.failure = Some(format!("inbox commit failed: {e:#}"));

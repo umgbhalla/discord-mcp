@@ -10,7 +10,6 @@ mod features;
 mod guild;
 mod member;
 mod message;
-mod observations;
 mod reaction;
 mod read_state;
 mod ready;
@@ -43,6 +42,7 @@ pub enum Op {
     Baseline {
         account_id: String,
     },
+    RequiredAction(Option<String>),
     Scope(ScopeRecord),
     /// The channel was deleted or its guild left.
     ScopeGone {
@@ -221,6 +221,8 @@ struct GuildAccess {
     own_member: Value,
     default_notifications: Option<u64>,
     nsfw_level: Option<u64>,
+    #[serde(default)]
+    nsfw: Option<bool>,
     owner_id: String, // N80-N97
     /// Role ID -> permission bits; the guild ID is @everyone.
     roles: HashMap<String, u64>,
@@ -241,6 +243,8 @@ struct ChannelInfo {
     kind: u64,
     overwrites: Vec<Overwrite>,
     pin: Option<i64>,
+    #[serde(default)]
+    voice_members: Option<channel::voice::Roster>,
     joined: bool,
     archived: bool,
     locked: bool,
@@ -249,7 +253,7 @@ struct ChannelInfo {
     explicit_name: bool,
     last_create: u64,
     #[serde(default)]
-    observations: observations::Observations,
+    observations: channel::observations::Observations,
     #[serde(default)]
     metadata: Value,
     spam: bool,
@@ -289,10 +293,23 @@ impl State {
             "READY" => self.on_ready(data, now),
             "GUILD_CREATE" => self.on_guild_create(data, now),
             "DELETED_ENTITY_IDS" => self.reconcile_entities(data, now),
+            "USER_REQUIRED_ACTION_UPDATE" => data
+                .get("required_action")
+                .into_iter()
+                .filter(|v| v.is_null() || v.is_string())
+                .map(|v| Op::RequiredAction(v.opt_string()))
+                .collect(),
             "USER_UPDATE" => self.on_user_update(data, now),
             "GUILD_UPDATE" => self.on_guild_update(data, now),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.on_role_update(data, now),
             "GUILD_ROLE_DELETE" => self.on_role_delete(data, now),
+            "CHANNEL_INFO"
+            | "CHANNEL_STATUSES"
+            | "CHANNEL_MEMBER_COUNT_UPDATE"
+            | "VOICE_CHANNEL_STATUS_UPDATE"
+            | "VOICE_CHANNEL_START_TIME_UPDATE" => self.on_channel_info(event, data, now),
+            "VOICE_STATE_UPDATE" => self.voice_update(data, now),
+            "CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE" => self.on_call(event, data, now),
             "CHANNEL_RECIPIENT_ADD" | "CHANNEL_RECIPIENT_REMOVE" => {
                 self.recipient_change(event, data, now)
             }
@@ -431,6 +448,7 @@ impl State {
                 self.read_states.remove(&id);
                 if let Some(c) = self.channels.get_mut(&id) {
                     c.observations.clear();
+                    c.voice_members = None;
                 }
             }
         }

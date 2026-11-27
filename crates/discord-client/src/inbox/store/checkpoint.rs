@@ -26,7 +26,12 @@ impl<B: Backend> Store<B> {
                     "INSERT OR REPLACE INTO writer_identity VALUES(1,?1)",
                     &[digest.into()],
                 )?;
-                for table in ["sync_checkpoint", "reducer_projection", "preload_job"] {
+                for table in [
+                    "sync_checkpoint",
+                    "reducer_projection",
+                    "preload_job",
+                    "message_repair",
+                ] {
                     db.query(&format!("DELETE FROM {table}"), &[])?;
                 }
                 increment(db, "credential")?;
@@ -34,6 +39,10 @@ impl<B: Backend> Store<B> {
             }
             db.query(
                 "UPDATE preload_job SET lease=NULL,lease_until=0 WHERE lease IS NOT NULL",
+                &[],
+            )?;
+            db.query(
+                "UPDATE message_repair SET lease=NULL,lease_until=0 WHERE lease IS NOT NULL",
                 &[],
             )?;
             Ok((meta(db, "credential")?, increment(db, "writer")?))
@@ -51,9 +60,9 @@ impl<B: Backend> Store<B> {
             crate::inbox::State,
         )>,
     > {
-        const CHECKPOINT: &str =
-            "SELECT session,gateway FROM sync_checkpoint WHERE singleton=1 AND gateway IS NOT NULL";
+        const CHECKPOINT: &str = "SELECT session,gateway FROM sync_checkpoint WHERE singleton=1 AND gateway IS NOT NULL AND session=(SELECT value FROM meta WHERE key='session')";
         self.tx(|db| {
+            anyhow::ensure!(self.owns_writer(db)?, "inbox writer was replaced");
             let rows = db.query(CHECKPOINT, &[])?;
             let Some(row) = rows.first() else {
                 return Ok(None);

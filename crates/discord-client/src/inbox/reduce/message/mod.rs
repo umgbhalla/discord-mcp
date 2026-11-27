@@ -84,7 +84,7 @@ impl State {
         let mention = advances && observation.counted();
         let low = mention && !ping;
         let unknown =
-            advances && observation.importance == super::observations::Importance::Unknown;
+            advances && observation.importance == super::channel::observations::Importance::Unknown;
         if advances && let Some(channel) = self.channels.get_mut(&channel_id) {
             channel.observations.insert(message_id, observation);
         }

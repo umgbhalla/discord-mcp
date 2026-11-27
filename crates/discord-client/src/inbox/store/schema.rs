@@ -137,3 +137,14 @@ pub(super) const V15: &[&str] = &["ALTER TABLE scope ADD COLUMN send_after_ms IN
 pub(super) const V16: &[&str] = &["ALTER TABLE scope ADD COLUMN denied_session INTEGER"];
 
 pub(super) const V17: &[&str] = &["ALTER TABLE preload_job ADD COLUMN before_id TEXT"];
+
+pub(super) const V18: &[&str] = &[
+    "CREATE TABLE account_notice(singleton INTEGER PRIMARY KEY CHECK(singleton=1), session INTEGER NOT NULL, required_action TEXT NOT NULL)",
+];
+
+pub(super) const V19: &[&str] = &[
+    "CREATE TABLE message_repair(message_id TEXT PRIMARY KEY,channel_id TEXT NOT NULL,session INTEGER NOT NULL,changed INTEGER NOT NULL,
+      lease TEXT,lease_until INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID",
+    "CREATE INDEX repair_due ON message_repair(session,lease_until,changed)",
+    "CREATE INDEX repair_scope ON message_repair(channel_id)",
+];

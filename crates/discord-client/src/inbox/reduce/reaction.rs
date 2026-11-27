@@ -155,6 +155,11 @@ fn change_count(
 
 impl State {
     pub(super) fn on_reaction(&self, event: &str, data: &Value) -> Vec<Op> {
+        if let Some(guild) = data["guild_id"].as_str()
+            && self.guild_of(&data["channel_id"].string()).as_deref() != Some(guild)
+        {
+            return Vec::new();
+        }
         Reaction::from_event(event, data, &self.my_id)
             .map(|change| Op::Reaction {
                 channel_id: data["channel_id"].snowflake(),
