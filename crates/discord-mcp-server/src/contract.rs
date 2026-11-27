@@ -1,5 +1,6 @@
 //! Names, schemas, annotations and input validation shared by stdio and HTTP.
 
+use crate::date::search_bound;
 use discord_client::inbox::model::{
     HistoryItem, HistoryQuery, InboxItem, InboxQuery, Page, ReplyOutcome, ReplyRequest, SearchHit,
     SearchQuery,
@@ -10,9 +11,9 @@ use serde_json::{Value, json};
 
 use crate::params::{
     ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams, FindUserParams,
-    GetMessage, GuildPage, Guilds, MentionsParams, MessageParams, Messages, NoArguments,
-    ReactParams, ReadParams, SearchParams, SendParams, Threads, ThreadsParams, UnreadChannels,
-    UnreadParams, Users,
+    GetMessage, GuildPage, Guilds, MentionsParams, MessageParams, Messages, NoArguments, PinPage,
+    PinsParams, ReactParams, ReadParams, SearchPage, SearchParams, SendParams, Threads,
+    ThreadsParams, UnreadChannels, UnreadParams, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -57,7 +58,7 @@ pub const HISTORY_DESCRIPTION: &str = "Messages of a channel, thread or DM, newe
 Pass `next_cursor` back as `cursor` to load older messages; it is absent at the start of the channel. `coverage` tells which ID ranges are known. Never marks anything as read.";
 
 pub const SEARCH_DESCRIPTION: &str = "Search an explicit server (guild_id) or channel/DM (channel_id) with Discord's search before any local history. Hits are the matching messages; `context` holds surrounding messages, not matches. \
-`upstream` reports indexing or throttling with `retry_after_ms`; cached matches returned meanwhile are labeled origin \"cache\" and coverage \"partial\". Never marks anything as read.";
+`upstream` reports indexing or throttling with `retry_after_ms`. Cached matches are labeled origin \"cache\" and coverage \"partial\" and are withheld when the cache cannot verify the requested filters. Never marks anything as read.";
 
 pub const REPLY_DESCRIPTION: &str = "Reply as the user to one specific message. Requires the parent message ID and a caller-chosen request_id: repeating the same request_id returns the recorded outcome and never sends twice. \
 \"ambiguous\" means delivery is unknown; it is not re-sent automatically. Only send what the user explicitly asked for.";
@@ -103,11 +104,16 @@ impl ToolContract {
         self.surface == Surface::InboxRead
     }
 
-    pub fn definition(&self) -> Value {
+    pub fn definition(&self, hosted: bool) -> Value {
+        let input = if hosted && self.name == "discord_list_pins" {
+            schema::<PinsParams>()
+        } else {
+            (self.input_schema)()
+        };
         let mut definition = json!({
             "name": self.name,
             "description": self.description,
-            "inputSchema": (self.input_schema)(),
+            "inputSchema": input,
             "annotations": {
                 "title": self.title,
                 "readOnlyHint": self.read_only,
@@ -155,7 +161,9 @@ impl ToolContract {
         ] {
             if let Some(value) = object.get(key).and_then(Value::as_str) {
                 match (self.name, key) {
-                    ("discord_search_messages" | SEARCH, "before" | "after") => {}
+                    ("discord_search_messages" | SEARCH, "before" | "after") => {
+                        search_bound(value)?;
+                    }
                     ("discord_list_pins", "before") => {}
                     ("discord_search_messages", "mentions") if value == "me" => {}
                     _ => {
@@ -178,20 +186,36 @@ impl ToolContract {
         {
             return Err("query must contain a name".into());
         }
+        if self.name == REPLY {
+            let count = args["content"].as_str().unwrap_or_default().chars().count();
+            if !(1..=2000).contains(&count)
+                || args["content"]
+                    .as_str()
+                    .is_some_and(|text| text.trim().is_empty())
+            {
+                return Err("content must contain 1–2000 characters".into());
+            }
+            let count = args["request_id"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .count();
+            if !(1..=64).contains(&count) {
+                return Err("request_id must contain 1–64 characters".into());
+            }
+        }
         Ok(())
     }
 }
 
-/// Parses a nonzero Discord snowflake in its decimal wire format.
-///
-/// # Errors
-/// Returns a field-specific error for an invalid ID.
-pub fn discord_id(value: &str, field: &str) -> Result<u64, String> {
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|&id| id != 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .ok_or_else(|| format!("{field} must be a Discord ID"))
+pub use crate::params::discord_id;
+
+/// The cached search verifies text and author. Other filters need upstream evidence.
+pub fn allows_search_fallback(query: &SearchQuery) -> bool {
+    query.has.is_none()
+        && query.mentions.is_none()
+        && query.before.is_none()
+        && query.after.is_none()
 }
 
 fn schema<T: JsonSchema>() -> Value {
@@ -308,7 +332,7 @@ pub const TOOLS: &[ToolContract] = &[
         Read,
         READ_HINTS,
         SearchParams,
-        Some(schema::<discord_client::SearchResult>)
+        Some(schema::<SearchPage>)
     ),
     route!(
         "discord_list_pins",
@@ -317,7 +341,7 @@ pub const TOOLS: &[ToolContract] = &[
         Read,
         READ_HINTS,
         ChannelParams,
-        Some(schema::<Messages>)
+        Some(schema::<PinPage>)
     ),
     route!(
         "discord_recent_mentions",

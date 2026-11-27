@@ -64,8 +64,13 @@ impl DiscordServer {
         &self, // T90-T92
         Parameters(p): Parameters<ReactParams>,
     ) -> ToolResult<CallToolResult> {
+        let emoji = p
+            .emoji
+            .strip_prefix("<a:")
+            .and_then(|value| value.strip_suffix('>'))
+            .unwrap_or(&p.emoji);
         self.discord
-            .add_reaction(&p.channel_id, &p.message_id, &p.emoji)
+            .add_reaction(&p.channel_id, &p.message_id, emoji)
             .await
             .map_err(|e| tool_error(&e))?;
         Ok(done("Reaction added."))

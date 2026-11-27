@@ -1,10 +1,7 @@
 use super::{DiscordServer, ToolResult, tool_error};
-use discord_client::{
-    self as discord,
-    inbox::model::{
-        HistoryItem, HistoryQuery, InboxItem, InboxQuery, Page, ReplyOutcome, ReplyRequest,
-        SearchHit, SearchQuery,
-    },
+use discord_client::inbox::model::{
+    HistoryItem, HistoryQuery, InboxItem, InboxQuery, Page, ReplyOutcome, ReplyRequest, SearchHit,
+    SearchQuery, Source,
 };
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
 
@@ -15,10 +12,7 @@ impl DiscordServer {
         &self, // T94-T98
         Parameters(q): Parameters<InboxQuery>,
     ) -> ToolResult<Json<Page<InboxItem>>> {
-        let mut page = self.discord.inbox(&q).map_err(|e| tool_error(&e))?;
-        let previews = page.items.iter_mut().filter_map(|i| i.preview.as_mut());
-        self.discord.resolve_mentions(previews.collect()).await;
-        Ok(Json(page))
+        self.discord.inbox(&q).map(Json).map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -26,14 +20,11 @@ impl DiscordServer {
         &self, // T103-T108
         Parameters(q): Parameters<HistoryQuery>,
     ) -> ToolResult<Json<Page<HistoryItem>>> {
-        let mut page = self
-            .discord
+        self.discord
             .inbox_history(&q)
             .await
-            .map_err(|e| tool_error(&e))?;
-        self.name_mentions(page.items.iter_mut().map(|i| &mut i.message))
-            .await;
-        Ok(Json(page))
+            .map(Json)
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -46,12 +37,9 @@ impl DiscordServer {
             .inbox_search(&q)
             .await
             .map_err(|e| tool_error(&e))?;
-        let mut messages: Vec<&mut discord::Message> = Vec::new();
-        for hit in &mut page.items {
-            messages.push(&mut hit.message);
-            messages.extend(hit.context.iter_mut());
+        if page.source == Source::Cache && !crate::contract::allows_search_fallback(&q) {
+            page.items.clear();
         }
-        self.name_mentions(messages.into_iter()).await;
         Ok(Json(page))
     }
 

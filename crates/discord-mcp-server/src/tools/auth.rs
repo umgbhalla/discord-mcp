@@ -9,12 +9,10 @@ use rmcp::{
     service::{RequestContext, RoleServer},
     tool, tool_router,
 };
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 /// Key of the login URL elicitation in multi round-trip requests.
 const LOGIN_INPUT: &str = "discord_login";
-/// How long `discord_login` waits for the user to scan and confirm.
-const LOGIN_WAIT: Duration = Duration::from_secs(150);
 
 #[tool_router(router = auth_router, vis = "pub(super)")]
 impl DiscordServer {
@@ -46,7 +44,7 @@ impl DiscordServer {
             let accepted = serde_json::from_value::<ElicitResult>(response.clone())
                 .is_ok_and(|r| r.action == ElicitationAction::Accept);
             return Ok(if accepted {
-                Self::await_login(&session).await
+                Self::login_progress(&session)
             } else {
                 text("Login cancelled.")
             });
@@ -82,7 +80,7 @@ impl DiscordServer {
                 .map_err(|e| e.to_string())?;
             return Ok(
                 match context.peer.elicit_url(message, url, LOGIN_INPUT).await {
-                    Ok(ElicitationAction::Accept) => Self::await_login(&session).await,
+                    Ok(ElicitationAction::Accept) => Self::login_progress(&session),
                     Ok(_) => text("Login cancelled."),
                     Err(e) => text(format!(
                         "Open {} in a browser and scan the QR code with the Discord mobile app, then call discord_login again. ({e})",
@@ -126,8 +124,8 @@ impl DiscordServer {
         Ok(session)
     }
 
-    async fn await_login(session: &LoginSession) -> CallToolResponse {
-        match session.wait(LOGIN_WAIT).await {
+    fn login_progress(session: &LoginSession) -> CallToolResponse {
+        match session.status() {
             LoginStatus::Done(name) => text(format!("Logged in as {name}.")),
             LoginStatus::Failed(e) => text(format!(
                 "Login failed: {e}. Call discord_login to get a new code."

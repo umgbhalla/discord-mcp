@@ -1,10 +1,10 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
     ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams, GetMessage, GuildPage,
-    Guilds, MentionsParams, Messages, ReadParams, SearchParams, Threads, ThreadsParams,
-    UnreadChannels, UnreadParams, Users,
+    Guilds, MentionsParams, Messages, PinPage, ReadParams, SearchPage, SearchParams, Threads,
+    ThreadsParams, UnreadChannels, UnreadParams, Users,
 };
-use discord_client::{self as discord, Query, parse_snowflake};
+use discord_client::{self as discord, Query};
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
 
 #[tool_router(router = read_router, vis = "pub(super)")]
@@ -29,10 +29,9 @@ impl DiscordServer {
             .messages(&p.channel_id, &query)
             .await
             .map_err(|e| tool_error(&e))?;
-        let key = |id: &str| id.trim_start_matches('0').parse::<u64>().ok();
         messages
             .into_iter()
-            .find(|m| key(&m.id) == key(&p.message_id) && key(&m.channel_id) == key(&p.channel_id))
+            .find(|m| p.matches(&m.channel_id, &m.id))
             .map(Json)
             .ok_or_else(|| {
                 "Discord could not find that message in the requested channel".to_owned()
@@ -45,10 +44,20 @@ impl DiscordServer {
         Parameters(p): Parameters<GuildPage>,
     ) -> ToolResult<Json<Guilds>> {
         let mut guilds = self.discord.guilds().await.map_err(|e| tool_error(&e))?;
-        if let Some(after) = p.after {
-            let after = crate::contract::discord_id(&after, "after")?;
-            guilds.retain(|guild| guild.id.parse::<u64>().is_ok_and(|id| id > after));
+        let after = p.after.as_deref().and_then(|id| id.parse::<u64>().ok());
+        let before = p.before.as_deref().and_then(|id| id.parse::<u64>().ok());
+        if after.is_some() || before.is_some() || p.limit.is_some() {
+            guilds.retain(|guild| {
+                guild.id.parse::<u64>().is_ok_and(|id| {
+                    after.is_none_or(|bound| id > bound) && before.is_none_or(|bound| id < bound)
+                })
+            });
+            guilds.sort_by_key(|guild| guild.id.parse::<u64>().unwrap_or_default());
+            if before.is_some() && after.is_none() {
+                guilds.reverse();
+            }
         }
+        guilds.truncate(usize::try_from(p.limit()).unwrap_or(200));
         Ok(Json(Guilds { guilds }))
     }
 
@@ -57,11 +66,12 @@ impl DiscordServer {
         &self, // T26-T29
         Parameters(p): Parameters<ChannelsParams>,
     ) -> ToolResult<Json<Channels>> {
-        let channels = self
+        let mut channels = self
             .discord
             .channels(&p.guild_id, p.query.as_deref())
             .await
             .map_err(|e| tool_error(&e))?;
+        p.filter(&mut channels);
         Ok(Json(Channels { channels }))
     }
 
@@ -83,11 +93,7 @@ impl DiscordServer {
         &self, // T32-T39
         Parameters(p): Parameters<ReadParams>,
     ) -> ToolResult<Json<Messages>> {
-        let query = Query::new()
-            .set("limit", p.limit.unwrap_or(50).clamp(1, 100))
-            .set_opt("before", p.before)
-            .set_opt("after", p.after)
-            .set_opt("around", p.around);
+        let query = native_query(p.query());
         let messages = self
             .discord
             .messages(&p.channel_id, &query)
@@ -100,13 +106,19 @@ impl DiscordServer {
     async fn discord_search_messages(
         &self, // T40-T57
         Parameters(p): Parameters<SearchParams>,
-    ) -> ToolResult<Json<discord::SearchResult>> {
-        let mentions = match p.mentions.as_deref() {
-            Some("me") => Some(self.discord.whoami().await.map_err(|e| tool_error(&e))?.id),
-            other => other.map(str::to_owned),
-        };
-        // Only DMs have their own search; a server channel is a filter on its
-        // server's search.
+    ) -> ToolResult<Json<SearchPage>> {
+        let mut pairs = p.query()?;
+        if pairs
+            .iter()
+            .any(|(key, value)| *key == "mentions" && value == "me")
+        {
+            let user = self.discord.whoami().await.map_err(|e| tool_error(&e))?;
+            for (key, value) in &mut pairs {
+                if *key == "mentions" && value == "me" {
+                    value.clone_from(&user.id);
+                }
+            }
+        }
         let guild_id = match (p.guild_id, p.channel_id.as_deref()) {
             (None, Some(channel)) => self
                 .discord
@@ -115,47 +127,36 @@ impl DiscordServer {
                 .map_err(|e| tool_error(&e))?,
             (guild_id, _) => guild_id,
         };
-        let channel_filter = guild_id.as_ref().and(p.channel_id.clone());
-        let query = Query::new()
-            .set("limit", 25)
-            // Discord leaves NSFW channels out unless asked, even when
-            // searching one; it ignores this for accounts that can't see them.
-            .set("include_nsfw", true)
-            .set_opt("channel_id", channel_filter)
-            .set_opt("content", p.content)
-            .set_opt("author_id", p.author_id)
-            .set_opt("has", p.has)
-            .set_opt("mentions", mentions)
-            .set_opt(
-                "max_id",
-                p.before.as_deref().map(parse_snowflake).transpose()?,
-            )
-            .set_opt(
-                "min_id",
-                p.after.as_deref().map(parse_snowflake).transpose()?,
-            )
-            .set_opt("pinned", p.pinned)
-            .set_opt("offset", p.offset);
-        let mut result = self
+        let channel_filter = guild_id.as_ref().and(p.channel_id.as_deref());
+        let query = native_query(pairs).set_opt("channel_id", channel_filter);
+        let result = self
             .discord
             .search(guild_id.as_deref(), p.channel_id.as_deref(), &query)
             .await
             .map_err(|e| tool_error(&e))?;
-        result.messages = self.readable(result.messages).await.messages;
-        Ok(Json(result))
+        Ok(Json(SearchPage {
+            messages: self.readable(result.messages).await.messages,
+            total_results: result.total_results,
+            context: std::collections::BTreeMap::new(),
+        }))
     }
 
     #[tool]
     async fn discord_list_pins(
         &self, // T58-T60, M276-M277
         Parameters(p): Parameters<ChannelParams>,
-    ) -> ToolResult<Json<Messages>> {
+    ) -> ToolResult<Json<PinPage>> {
         let messages = self
             .discord
             .pins(&p.channel_id)
             .await
             .map_err(|e| tool_error(&e))?;
-        Ok(Json(self.readable(messages).await))
+        Ok(Json(PinPage {
+            messages: self.readable(messages).await.messages,
+            pinned_at: std::collections::BTreeMap::new(),
+            next_cursor: None,
+            has_more: None,
+        }))
     }
 
     #[tool]
@@ -163,12 +164,7 @@ impl DiscordServer {
         &self, // T61
         Parameters(p): Parameters<MentionsParams>,
     ) -> ToolResult<Json<Messages>> {
-        let query = Query::new()
-            .set("limit", p.limit.unwrap_or(25).clamp(1, 100))
-            .set("roles", true)
-            .set("everyone", true)
-            .set_opt("guild_id", p.guild_id)
-            .set_opt("before", p.before);
+        let query = native_query(p.query());
         let messages = self
             .discord
             .recent_mentions(&query)
@@ -182,13 +178,7 @@ impl DiscordServer {
         &self, // T62-T65
         Parameters(p): Parameters<ThreadsParams>,
     ) -> ToolResult<Json<Threads>> {
-        let query = Query::new()
-            .set("sort_by", "last_message_time")
-            .set("sort_order", "desc")
-            .set("limit", 25)
-            .set_opt("name", p.query)
-            .set_opt("archived", p.archived)
-            .set_opt("offset", p.offset);
+        let query = native_query(p.query()?);
         let mut threads = self
             .discord
             .threads(&p.channel_id, &query)
@@ -196,7 +186,11 @@ impl DiscordServer {
             .map_err(|e| tool_error(&e))?;
         let previews = threads.iter_mut().filter_map(|t| t.first_message.as_mut());
         self.discord.resolve_mentions(previews.collect()).await;
-        Ok(Json(Threads { threads }))
+        Ok(Json(Threads {
+            threads,
+            has_more: None,
+            total_results: None,
+        }))
     }
 
     #[tool]
@@ -209,7 +203,8 @@ impl DiscordServer {
             .unread(p.include_muted.unwrap_or(false))
             .await
             .map_err(|e| tool_error(&e))?;
-        unread.truncate(p.limit.unwrap_or(30));
+        unread.retain(|row| p.keeps(row.guild_id.as_deref(), row.mentions));
+        unread.truncate(p.limit());
         Ok(Json(UnreadChannels { unread }))
     }
 
@@ -244,4 +239,10 @@ impl DiscordServer {
             messages.flat_map(|m| std::iter::once(&mut m.content).chain(m.reply_preview.as_mut()));
         self.discord.resolve_mentions(texts.collect()).await;
     }
+}
+
+fn native_query(pairs: Vec<(&'static str, String)>) -> Query {
+    pairs
+        .into_iter()
+        .fold(Query::new(), |query, (key, value)| query.set(key, value))
 }
