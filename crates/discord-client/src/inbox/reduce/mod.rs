@@ -11,6 +11,7 @@ mod guild;
 mod member;
 mod message;
 mod message_changes;
+mod observations;
 mod reaction;
 mod read_state;
 mod ready;
@@ -219,7 +220,7 @@ struct ChannelInfo {
     explicit_name: bool,
     last_create: u64,
     #[serde(default)]
-    observations: message_changes::Observations,
+    observations: observations::Observations,
     #[serde(default)]
     metadata: Value,
     spam: bool,
@@ -376,6 +377,19 @@ impl State {
             }
         }
         ops
+    }
+
+    fn on_user_update(&mut self, user: &Value, now: u64) -> Vec<Op> {
+        if user["id"].as_str() != Some(&self.my_id) {
+            return Vec::new();
+        }
+        self.add_user(user);
+        if user.get("nsfw_allowed").is_some() && self.nsfw_allowed != user["nsfw_allowed"].as_bool()
+        {
+            self.nsfw_allowed = user["nsfw_allowed"].as_bool();
+            return self.scopes(self.channels.keys().map(String::as_str), now);
+        }
+        Vec::new()
     }
 
     pub fn my_id(&self) -> &str {

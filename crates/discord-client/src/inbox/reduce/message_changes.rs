@@ -1,63 +1,10 @@
 //! A bounded record of the inputs to the unread counter. No content or
 //! recipient lists are retained. Outside the observed window an edit or a
 //! deletion can invalidate the count until Discord supplies it again.
+use super::observations::{Importance, Observation};
 use super::{Op, State};
 use crate::json::ValueExt;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
-
-#[derive(Clone, Copy, Default, Deserialize, PartialEq, Serialize)]
-enum Importance {
-    #[default]
-    None,
-    Low,
-    Mention,
-}
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent Discord mention indicators and a deletion marker"
-)]
-pub(super) struct Observation {
-    author: String,
-    message_type: u64,
-    direct: bool,
-    role: bool,
-    everyone: bool,
-    importance: Importance,
-    previous: Option<u64>,
-    edited: Option<i64>,
-    deleted: bool,
-}
-
-impl Observation {
-    pub(super) fn ping(&self) -> bool {
-        self.importance == Importance::Mention
-    }
-
-    pub(super) fn counted(&self) -> bool {
-        self.importance != Importance::None
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-pub(super) struct Observations(BTreeMap<u64, Observation>);
-
-impl Observations {
-    pub(super) fn insert(&mut self, id: u64, observed: Observation) {
-        self.0.insert(id, observed);
-        // Older messages still have their ordinary durable cache and tombstones.
-        if self.0.len() > 64 {
-            self.0.pop_first();
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        self.0.clear();
-    }
-}
 
 impl State {
     pub(super) fn observe(&self, channel: &str, data: &Value, head: u64, now: u64) -> Observation {

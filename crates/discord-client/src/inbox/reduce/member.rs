@@ -1,5 +1,5 @@
 use super::KnownUser;
-use super::{Op, State};
+use super::State;
 use crate::json::ValueExt;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -36,19 +36,6 @@ impl State {
                 nick: self.nicknames.get(id).cloned(),
             })
             .collect()
-    }
-
-    pub(super) fn on_user_update(&mut self, user: &Value, now: u64) -> Vec<Op> {
-        if user["id"].as_str() != Some(&self.my_id) {
-            return Vec::new();
-        }
-        self.add_user(user);
-        if user.get("nsfw_allowed").is_some() && self.nsfw_allowed != user["nsfw_allowed"].as_bool()
-        {
-            self.nsfw_allowed = user["nsfw_allowed"].as_bool();
-            return self.scopes(self.channels.keys().map(String::as_str), now);
-        }
-        Vec::new()
     }
 
     pub(super) fn add_user(&mut self, user: &Value) {
