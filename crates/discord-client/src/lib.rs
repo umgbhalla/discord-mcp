@@ -60,6 +60,13 @@ pub struct Discord {
 }
 
 #[cfg(feature = "native")]
+impl Drop for Discord {
+    fn drop(&mut self) {
+        self.gateway.shutdown();
+    }
+}
+
+#[cfg(feature = "native")]
 impl Discord {
     pub fn from_saved_login() -> Result<Self> {
         let inbox = Arc::new(Inbox::new());

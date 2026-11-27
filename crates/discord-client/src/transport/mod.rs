@@ -311,6 +311,7 @@ impl LoginHttp {
         Ok(Self(
             wreq::Client::builder()
                 .redirect(wreq::redirect::Policy::none())
+                .retry(wreq::retry::Policy::never())
                 .timeout(Duration::from_secs(30))
                 .build()?,
         ))

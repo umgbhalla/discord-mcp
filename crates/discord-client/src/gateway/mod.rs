@@ -11,7 +11,10 @@ mod writer;
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -81,6 +84,7 @@ pub(crate) struct Gateway {
     inbox: Arc<Inbox>,
     online: watch::Sender<(bool, u64)>,
     commands: Mutex<Option<mpsc::Receiver<Value>>>,
+    shutdown: AtomicBool,
 }
 
 impl Gateway {
@@ -91,6 +95,7 @@ impl Gateway {
             inbox,
             online: watch::Sender::new((false, 0)),
             commands: Mutex::new(Some(commands)),
+            shutdown: AtomicBool::new(false),
         }
     }
 
@@ -108,6 +113,14 @@ impl Gateway {
             };
             tokio::spawn(self.clone().run(transport, credentials, wants));
         }
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        self.online.send_modify(|(online, epoch)| {
+            *online = false;
+            *epoch += 1;
+        });
     }
 
     pub fn credentials_changed(&self) {
@@ -179,8 +192,12 @@ impl Gateway {
         let mut blocked = false;
         let mut writer = None;
         loop {
+            // Observe shutdown after registering the current watch version.
             wants.token.borrow_and_update();
             let (online, epoch) = *wants.online.borrow_and_update();
+            if self.shutdown.load(Ordering::Acquire) {
+                return;
+            }
             let (generation, token) = credentials.snapshot();
             if previous != Some((generation, epoch)) {
                 previous = Some((generation, epoch));
@@ -340,7 +357,12 @@ async fn connect(
     if session.resume_origin().is_none() {
         live.reset();
     }
-    connection.identify_or_resume(session).await?;
+    tokio::select! {
+        biased;
+        () = wants.stopped(credentials, key) => return Ok(connection.stop(1000).await),
+        result = tokio::time::timeout(READY_TIMEOUT, connection.identify_or_resume(session)) =>
+            result.context("Gateway handshake timed out")??,
+    }
     connection.run(session, writer, wants, interval, key).await
 }
 
