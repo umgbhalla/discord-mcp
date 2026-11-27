@@ -79,11 +79,12 @@ opened by a Durable Object stays active until the session closes.
 
 The shared transport gives each REST exchange five seconds for headers and
 body. Successful JSON bodies are capped at 8 MiB. An HTTP 429 reports
-`Retry-After` or the JSON `retry_after` in seconds. HTTP 401 asks the operator
-to re-authenticate the Discord account. HTTP 5xx reports upstream
+`Retry-After` or the JSON `retry_after` in seconds. If neither supplies a delay
+within the budget, the response still reports the rate limit. HTTP 401 asks
+the operator to re-authenticate the Discord account. HTTP 5xx reports upstream
 unavailability. The transport makes one attempt, uses manual redirects, and
-gives Gateway upgrades their own five-second budget. Gateway faults after an
-upgrade belong to the session owner.
+gives Gateway upgrades their own five-second budget. The session owner handles
+Gateway faults after an upgrade.
 [Discord rate limits](https://docs.discord.food/topics/rate-limits) ·
 [Gateway close codes](https://docs.discord.food/gateway/opcodes-and-close-codes)
 
@@ -100,13 +101,21 @@ integration. The transport connector itself is exercised by an emulation-only
 Durable Object.
 [Workers HTTP service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/)
 
+Use a separate authenticated private origin if the installation needs one.
+A fixed Workers VPC Service can reach an origin through Cloudflare Tunnel.
+Use a proxy that supports WebSocket upgrades if Discord egress must also use
+that origin. A tailnet exit node advertised by a networking object provides
+egress for tailnet clients. The hosted Worker requires its own verified route.
+[Workers VPC Services](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) ·
+[Runtime network paths](../docs/target/RUNTIME.md#network-paths-and-host-choice)
+
 Run `emulation/run.sh network` with Bun, Python 3, Node.js, and `worker-build`
 installed. The harness uses local Wrangler 4.168.0, isolated ports and storage,
 and fixture credentials. It checks direct loopback and service-bound REST,
 request counts, failure mapping, and Gateway upgrade, close, and Resume
 transport. The fixture route requires both loopback endpoint variables shown
-in `wrangler.toml`. Tests use the production MCP REST handler and a separate
-emulation-only Gateway probe.
+in `wrangler.toml`. The public route rejects these overrides. Tests use the
+production MCP REST handler and a separate emulation-only Gateway probe.
 
 Local emulation on 2026-11-27 measured 20 uncached `discord_get_message`
 calls per route after one warm-up call. Each sample includes local MCP, the
@@ -114,14 +123,21 @@ calls per route after one warm-up call. Each sample includes local MCP, the
 
 | Emulated REST route | p50 | p95 |
 | --- | ---: | ---: |
-| Direct loopback | 12.0 ms | 21.6 ms |
-| Local service binding | 8.4 ms | 14.2 ms |
+| Direct loopback | 8.7 ms | 12.0 ms |
+| Local service binding | 6.9 ms | 8.1 ms |
 
 Slow direct REST headers and body, a slow bound REST response, and a slow
-Gateway upgrade each returned the deadline error in 5.01–5.02 seconds. The
-bound TCP reset returned in 13.2 ms, and the bound Gateway Resume exchange
-completed in 20.9 ms. The run passed all 28 scenarios. Hosted latency and
-live Discord behavior remain unverified.
+Gateway upgrade each returned the deadline error in 5.02–5.05 seconds. The
+bound TCP reset returned in 13.3 ms, and the bound regional Gateway Resume
+exchange completed in 19.3 ms. The run passed all 32 scenarios. Hosted
+latency and live Discord behavior remain unverified.
+
+A separate release-artifact smoke test measured 7.5 ms p50 and 11.6 ms p95 on
+direct loopback, and 10.4 ms p50 and 20.3 ms p95 through the local binding.
+When the fixture sent HTTP 429 headers after 4.75 seconds and stalled the body,
+the Worker reported the upstream rate limit as an MCP tool error in 5.01 seconds.
+The final 33-scenario run also verified that fixture overrides on the public
+route produce a configuration error.
 
 ## Protocol versions
 
