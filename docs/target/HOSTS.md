@@ -10,8 +10,9 @@ decides what differs per host.
 | Local headless | One long-lived process serving many local clients | The same local SQLite | `ALWAYS_ON` |
 | Hosted | Worker in front of one `AccountInbox` Durable Object per account | The object's SQLite | `ON_DEMAND` (10-minute active window) |
 
-Status: slice level (step S2 in [PROGRESS.md](PROGRESS.md)). Q1, Q3, Q6 and Q12
-are decided below. Q2, Q4, Q5, Q7–Q11 and Q13 are open and listed at the end.
+Status: all thirteen questions (Q1–Q13 in [PROGRESS.md](PROGRESS.md)) are
+decided below, each with its evidence, the tasks it constrains, and its exit
+check.
 
 ## Q1. One writer per account per host; hosts are independent
 
@@ -157,16 +158,231 @@ stops reads).
 **Exit check.** `inbox::wake` tests (8) pass. The `eviction` journey passes.
 The S4 evidence file exists.
 
-## Open (after the slice)
+## Q2. Local store sharing for headless
 
-| ID | Question | Leaning |
-|---|---|---|
-| Q2 | Local store sharing for headless; how `inbox` CLI reaches a running instance | Loopback HTTP MCP from `serve`; the CLI calls it when the lease is held |
-| Q4 | One HTTP MCP implementation for both HTTP hosts | rmcp streamable HTTP natively; the Worker keeps its dispatchers, with one contract test for both |
-| Q5 | MCP authentication | Per-installation bearer for hosted; loopback plus a token file for headless |
-| Q7 | Secrets, rotation signal, rejected-token alert | `CredentialWatch` on both hosts; the alert channel is open |
-| Q8 | Which halts persist | Rejected credential and Gateway rate limit persist on both hosts |
-| Q9 | Rate-limit budget | Per-route buckets, foreground before background |
-| Q10 | Activity and webhooks | The store is in `discord-client` (A12); delivery stays host-specific |
-| Q11 | Write surface per host | Hosted stays read-only; the reply journal is per store |
-| Q13 | Evidence paths | `docs/target/evidence/{host}/{date}-{check}.md` |
+**Decision.** The running process holds the store. Nothing else opens a
+store while that process is alive.
+
+- **Native today.** `NativeDb::open` takes the lock `inbox-{account}.lock`.
+  The `inbox` CLI (`session/local_inbox.rs`) takes the same lock, so it works
+  only on an idle store and fails while a server runs.
+- **Clients.** Headless `serve` exposes MCP on a loopback HTTP listener
+  (Q4). Local clients connect there instead of spawning their own stdio
+  process, so every client reads one snapshot from one writer.
+- **`inbox` CLI.** `inbox info`, `inbox list` and `inbox export` first try
+  the listener.
+  - A running instance answers `info` and `list` itself.
+  - `export` uses SQLite's online backup on the held connection, so it
+    stays consistent.
+  - `delete` is refused while an instance is running.
+  - With no listener, the CLI falls back to the offline path it uses today.
+- **No IPC read proxy.** The listener is the one transport. A Unix socket is
+  only a fallback where loopback TCP is unavailable.
+
+**Constrains.** X5 (new, headless serve) and the CLI rework.
+
+**Exit check.**
+- While `serve` holds the lease, `inbox info` returns its data through the
+  listener.
+- `inbox delete` is refused.
+- A second stdio process fails with the lease error.
+
+## Q4. One HTTP MCP implementation
+
+**Decision.**
+
+- **Native.** Headless serves rmcp's streamable HTTP transport. rmcp is
+  already the native router (`rmcp = "3.9"`), so the native host has no second
+  dispatcher.
+- **Worker.** The Worker keeps `protocol.rs` (legacy) and `modern.rs`. rmcp is
+  gated behind `discord-mcp-server`'s `native` feature, and the Worker builds
+  without it; porting rmcp's HTTP transport to Workers I/O is not worth a
+  second runtime.
+  Both share `discord_mcp_server::contract` (tool list, schemas, errors) and
+  `reads` (behaviour) since A11.
+- **One check for both.** The `protocol` journey's assertions become a
+  transport-neutral script, run against the Worker and against `serve`:
+  negotiation, tool-list parity and -32602 errors.
+- **`serverInfo`.** The name is `discord-mcp` on every host. The version is
+  the crate version, and the host goes in `serverInfo.title`.
+
+**Constrains.** X5 (serve transport) and B-rows on protocol parity.
+
+**Exit check.** The protocol script passes against both hosts, with
+identical `tools/list` output.
+
+## Q5. MCP authentication
+
+**Decision.**
+
+- **Hosted.** A bearer secret per installation, `MCP_ACCESS_TOKEN`, compared
+  in constant time (`lib.rs`, SHA-256 then `ct_eq`). The Worker also checks
+  `Origin`, requires `POST`, and only serves `/mcp`. Rotation means setting a
+  new secret; old sessions fail at once. Multi-account (Q6) gives each
+  installation its own secret, never one shared across installations.
+- **Headless.**
+  - The listener binds `127.0.0.1` only.
+  - On first start, `serve` writes a random token to
+    `DISCORD_MCP_DATA_DIR/serve.token` with mode 0600, and clients send it as
+    a bearer.
+  - The same `Origin` check applies, which blocks DNS rebinding from a
+    browser.
+  - Non-loopback binding is refused.
+- **stdio.** No authentication: the parent process owns the pipe.
+
+**Constrains.** X5. For the hosted service, nothing changes.
+
+**Exit check.** Each of these is refused:
+- a missing or wrong bearer: 401 on both hosts
+- a cross-origin request: 403
+- a non-loopback bind
+
+## Q7. Secrets, rotation and rejected-token alert
+
+**Decision.**
+
+- **Where the Discord credential lives.**
+  - Hosted: the `DISCORD_TOKEN` secret. The object re-reads it on every
+    activation through `CredentialWatch`, so a rotated secret is picked up on
+    the next request or alarm with no redeploy.
+  - Native: the keychain, or `DISCORD_TOKEN`.
+- **A rejected token is the same event on both hosts.** It comes from REST
+  401 or Gateway close 4004 (`CloseAction::RejectCredential`).
+  - The host stops syncing (`terminal`).
+  - It persists the rejection (Q8).
+  - Every tool response carries `credential_rejected`.
+- **Alerting.**
+  - Hosted: a structured `console_error` line with a stable code, which
+    Workers Logs can alert on. It is also a delivery event when a webhook
+    destination is configured (Q10).
+  - Native: the tool response and the stderr log.
+- **No token ever reaches a log, a response or the store.** Only
+  `token_digest` is stored.
+
+**Constrains.** H2 (fencing on rotation, partial), B-rows on credential
+status.
+
+**Exit check.**
+- Rotating the hosted secret fences pending jobs. The store test
+  `credential_rotation_bumps_generations_wipes_resume_and_rejects_late_pages`
+  already passes.
+- A 4004 close yields a persisted `credential_rejected` that survives
+  eviction (journey to add under H2).
+
+## Q8. Which halts persist
+
+**Decision.**
+
+| Halt | Native today | Hosted today | Target (both) |
+|---|---|---|---|
+| Rejected credential | `reject_generation` clears the login | `terminal` in memory | Persisted with the credential digest; cleared only by a new digest |
+| Gateway rate limit or throttle close | `End::Halt`, in memory | `terminal` in memory; `HTTP 429` string match in `run_gateway` | Persisted with `retry_at`; cleared when that time passes |
+| Writer fenced | Lease error | `terminal` in memory | Not persisted: a fenced writer is replaced, and the new one claims |
+| Account mismatch | n/a | `terminal` in memory | Persisted until the configured account or credential changes |
+| Sequence gap, invalid session | Reconnect | Invalidate checkpoint | Not a halt |
+
+Persisted halts go in the store's `meta` table, so both backends share them.
+Waking from an alarm or a restart then never retries a rejected token or
+reconnects during a Gateway cooldown. The `HTTP 429` string match becomes a
+typed `RestError::RateLimited` or close-code check (A11 follow-up).
+
+**Constrains.** H4, H5 (an alarm never retries a persisted halt), X-rows.
+
+**Exit check.** A journey checks that a rejected credential, followed by
+eviction and an alarm, makes zero upstream calls. A native test checks that
+a halted store stays halted after a restart until its condition clears.
+
+## Q9. Rate-limit budget
+
+**Decision.**
+
+- **Foreground first.** MCP reads never wait behind background work.
+  - Background jobs (preload and repair, `store/jobs.rs`, claimed by
+    priority) run only between requests: one job per wake, with
+    `BACKGROUND_PAUSE_MS` (300 ms) between pages.
+- **Per-route buckets.** Track buckets by Discord's `X-RateLimit-Bucket` and
+  honour `retry_after`.
+  - A 429 on a background job persists the deadline on the job row
+    (`next_attempt`), so the alarm reschedules it instead of spinning.
+  - A global 429 pauses all background work until the deadline. Foreground
+    requests return the typed rate-limit error (`ToolFailure::from_error`
+    keeps `retry_after`).
+- **Cost by host.**
+  - Always-on native spends budget continuously, but only on due jobs.
+  - On-demand hosted spends nothing while idle: alarms wake only for due
+    work (Q12).
+
+**Constrains.** H5 (persisted rate-limit deadlines on jobs) and H9.
+
+**Exit check.** In a journey where the fixture returns 429 on the history
+page, the job's next attempt moves to `retry_after` and the next alarm is not
+earlier. Inbox reads during the cooldown make zero calls.
+
+## Q10. Activity and webhooks
+
+**Decision.**
+
+- **Writes.** The activity and outbox tables are engine state
+  (`discord_client::inbox::activity`, A12). Rows are written in the same
+  transaction as the Gateway checkpoint, with stable event IDs.
+- **Delivery is per host.**
+  - Hosted delivers from the account object's single alarm. The webhook code
+    (`cloudflare/src/webhook.rs`: lease 30 s, 8 attempts, 8 per wake) runs as
+    one more job kind under the same wake policy. A second timer is not
+    allowed.
+  - Native delivery is not planned. Native callers poll `discord_inbox`.
+- **Wiring.** `webhook.rs` is not yet called from `AccountInbox`. Wiring it
+  into `alarm()` as a due-job source is C3 work.
+- **Inbound application events on hosted** (interactions, app webhooks) are
+  out of scope. The hosted surface is a user-account reader.
+
+**Constrains.** C3 (X-rows on delivery), H5 (one alarm for all job kinds).
+
+**Exit check.** An interrupted delivery retries with the same event ID. A
+revoked scope's events are never sent (BUILD order 4).
+
+## Q11. Write surface per host
+
+**Decision.**
+
+- **Hosted.** Read-only: `Surface::Read`, plus `InboxRead` behind
+  `INBOX_ENABLED`. No write tool is listed or dispatched.
+- **Native and headless.** Writes stay behind explicit opt-in
+  (`NativeReply` needs `DISCORD_MCP_INBOX` and `DISCORD_MCP_INBOX_REPLY`).
+- **Reply journal.** The journal (`store/replies.rs`: fingerprint, nonce,
+  state) lives in the one store that the writer owns. Under headless, every
+  client goes through that one process, so the journal dedupes across clients
+  by fingerprint. Under stdio, the lease makes a second process fail, so no
+  two journals ever exist for one account.
+- **Hosted writes,** if ever added, would come through a separate surface
+  with its own authentication scope (BUILD order 3), not by widening the read
+  token.
+
+**Constrains.** None in C1. A future write surface reopens this question.
+
+**Exit check.** `hosted_tools(true)` lists no write tool (contract test).
+Two headless clients sending the same reply produce one Discord send.
+
+## Q13. Evidence paths
+
+**Decision.**
+
+- Evidence goes in `docs/target/evidence/{host}/{YYYY-MM-DD}-{check}.md`,
+  where `host` is one of `native`, `headless`, `hosted-fixture`,
+  `hosted-deployed` or `live`. Pantheon keeps `docs/target/evidence/live/`
+  (E2E.md).
+- Each file records:
+  - the commit
+  - the tool versions
+  - the command
+  - the raw result lines
+  - the measure: p50 and p95, upstream calls, rows and bytes when measured
+- Fixture journeys keep `cloudflare/emulation/journeys/RESULTS.md` as their
+  running log, and each S or H closure copies its lines into an evidence
+  file.
+- Deployed measures (S4, BUILD order 5) go under `hosted-deployed/`.
+
+**Constrains.** S4, S5 and every `done` row from here on.
+
+**Exit check.** The directory exists with the first fixture evidence file,
+and every H row marked `done` cites one.

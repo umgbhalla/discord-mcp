@@ -162,9 +162,10 @@ question below gets a decision, with its evidence and its exit check.
 | Q12 | Sync policy per host (always-on vs on-demand), idle window, p50/p95 instrumentation | `inbox.rs:41,420-425`; journey eviction FAIL |
 | Q13 | Evidence paths per host (`docs/target/evidence/` does not exist yet) | BUILD.md delivery order 5–6 |
 
-Slice level (S2): HOSTS.md answers Q1, Q3, Q6 and Q12, the questions the
-warm hosted read depends on. Phase B is fully done when HOSTS.md answers Q1–Q13
-and Phase C's tasks are updated to match.
+**Phase B is done (2026-11-28).** HOSTS.md decides all of Q1–Q13, each with
+evidence, the tasks it constrains and an exit check. Phase C's new tasks from
+those decisions: H12–H14 below (Q7, Q8, Q9) and C6, the local headless
+instance (Q2–Q5, Q11).
 
 ## Phase C entry point
 
@@ -198,6 +199,9 @@ named gap, and each gap becomes the next H task. Start here:
 | H9 | History miss and search: one shared page fetch per need, background coverage extension, upstream search while coverage is partial; decide FTS5 from query plans | H5 | todo | Concurrent identical misses make one upstream call | `inbox/coverage.rs` |
 | H10 | Scope denial on legacy `AccountReads` cache before the hosted inbox is exposed; keep `ACCOUNT_READS` during transition | H2 | done | `AccountReads` is a 410 stub and no route reaches it (A12), so no legacy cache can serve a revoked scope; its `deleted_classes` migration is a D1 step | `cloudflare/src/cache.rs` |
 | H11 | Restore path: after point-in-time restore, reverify access and reconcile external sends before delivery resumes | H6, X2 | todo | Restore journey (emulated) passes | RUNTIME.md "Database and recovery" |
+| H12 | Persisted halts (HOSTS Q8): rejected credential, Gateway cooldown with `retry_at`, account mismatch stored in `meta` on both backends; an alarm or restart never retries them; replace the `HTTP 429` string match in `run_gateway` with typed checks | H4 | todo | Journey: rejected credential, then eviction and an alarm, makes 0 upstream calls; native test: a halted store stays halted after restart until its condition clears | `cloudflare/src/inbox.rs:676-685`, `gateway/mod.rs:302-345` |
+| H13 | Rate-limit budget (HOSTS Q9): per-bucket tracking, background 429 persists `next_attempt` on the job, global 429 pauses background work, foreground returns the typed error | H5 | todo | Journey: 429 on the history page moves the job's next attempt to `retry_after`; reads during the cooldown make 0 calls | `store/jobs.rs`, `api/rest/mod.rs` |
+| H14 | Rejected-token signal (HOSTS Q7): `credential_rejected` in every tool response, stable-code `console_error` on hosted, delivery event when a destination exists | H12 | todo | A 4004 close yields a persisted `credential_rejected` that survives eviction | `credentials.rs`, `cloudflare/src/inbox.rs` |
 
 ## C2: breadth the service depends on (BUILD packages 1–4)
 
@@ -243,6 +247,17 @@ Critical subsets only; the rest is in the breadth tail below.
 | E4 | Per-family scenarios as families land, native and hosted | E3, D1 | todo | Every `live-required` row PASS or disposition |
 | E5 | Hosted run against Pantheon with order-5 measures | E4, D2 | todo | Evidence file |
 
+## C6: local headless instance (HOSTS Q2–Q5, Q11)
+
+| ID | Task | Depends | Status | Exit check | Pointers |
+|---|---|---|---|---|---|
+| L1 | `discord-mcp serve`: one `ALWAYS_ON` process holding the writer lease, rmcp streamable HTTP on `127.0.0.1` with a 0600 bearer token file and an `Origin` check; non-loopback bind refused | Phase A | todo | 401 without the token, 403 cross-origin, a second stdio process fails with the lease error | `src/main.rs`, HOSTS Q2/Q4/Q5 |
+| L2 | Drain on SIGTERM/SIGINT: stop accepting, 5 s in-flight bound, close the Gateway with a resumable code, flush checkpoint, drop the lease | L1 | todo | After SIGTERM the next start sends Resume, not Identify | HOSTS Q3, `gateway/mod.rs` |
+| L3 | `inbox` CLI through the running instance: `info`/`list` answered by it, `export` via online backup, `delete` refused while running | L1 | todo | Each command while `serve` runs | `session/local_inbox.rs`, HOSTS Q2 |
+| L4 | Transport-neutral protocol script run against the Worker and `serve`; `serverInfo.title` names the host | L1 | todo | Identical `tools/list` and -32602 behaviour on both | `cloudflare/emulation/journeys/protocol.ts`, HOSTS Q4 |
+| L5 | launchd plist and systemd user unit with restart delay ≥ `DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS` | L2 | todo | Units in the repo; a killed `serve` restarts after the delay | HOSTS Q3 |
+| L6 | Reply journal across headless clients | L1 | todo | Two clients sending the same reply produce one Discord send | `store/replies.rs`, HOSTS Q11 |
+
 ## Side tracks
 
 | ID | Task | Status | Note |
@@ -257,6 +272,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | Phase B done: HOSTS.md now decides Q2, Q4, Q5, Q7–Q11 and Q13 as well (headless store sharing through its own listener, rmcp HTTP natively plus a shared protocol script, loopback bearer auth, rejected-token signal, persisted halts, per-bucket rate limits with persisted job deadlines, delivery as one more job kind on the single alarm, read-only hosted surface, evidence paths). New tasks: H12–H14, C6 (L1–L6). First evidence file: `evidence/hosted-fixture/2026-11-28-journeys.md`. |
 | 2026-11-28 | New `migration` journey: the object's real DO database rebuilt offline as a populated schema-1 store migrates to schema 22, keeps its rows and serves a verified inbox. Journeys 8/8. |
 | 2026-11-28 | H7 done: new `warm-read` journey, 20 inbox reads with the history backfill held in flight make 0 upstream calls (p50 5 ms, p95 9 ms locally). Journeys 7/7. |
 | 2026-11-28 | S3 done, journeys 6/6. Restart: the fixture advertised a `ws://127.0.0.1` resume URL, which `gateway_origin` correctly refuses, so no checkpoint was ever saved; the fixture now advertises a real-shaped origin (the fixture route already dials itself). Eviction: the journey demanded rows with zero calls right after eviction, contradicting RUNTIME fast-read 2 (withhold until the session is verified, then serve cache without refetch); it now checks that rule and passes. HOSTS.md Q6 corrected the same way. H0 fact table filled; H8 and H10 done. |
