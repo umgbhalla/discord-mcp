@@ -1065,9 +1065,36 @@
         "fields": [
           {
             "name": "rule_name",
-            "value": "Fixture rule"
+            "value": "Fixture rule",
+            "inline": false
+          },
+          {
+            "name": "decision_id",
+            "value": "00000000000000000000000000000000",
+            "inline": false
+          },
+          {
+            "name": "decision_outcome",
+            "value": "flagged",
+            "inline": false
+          },
+          {
+            "name": "channel_id",
+            "value": "1985523115622400004",
+            "inline": false
+          },
+          {
+            "name": "keyword",
+            "value": "fixture keyword",
+            "inline": false
+          },
+          {
+            "name": "keyword_matched_content",
+            "value": "fixture keyword",
+            "inline": false
           }
-        ]
+        ],
+        "description": "Fixture keyword triggered a sample rule."
       }
     ],
     "components": [],
@@ -1709,23 +1736,28 @@
         "fields": [
           {
             "name": "poll_question_text",
-            "value": "Choose a fixture"
+            "value": "Choose a fixture",
+            "inline": false
           },
           {
             "name": "victor_answer_id",
-            "value": "1"
+            "value": "1",
+            "inline": false
           },
           {
             "name": "victor_answer_text",
-            "value": "Alpha"
+            "value": "Alpha",
+            "inline": false
           },
           {
             "name": "victor_answer_votes",
-            "value": "2"
+            "value": "2",
+            "inline": false
           },
           {
             "name": "total_votes",
-            "value": "3"
+            "value": "3",
+            "inline": false
           }
         ]
       }

@@ -220,7 +220,7 @@
   },
   {
     "id": "1985523115622400322",
-    "type": 0,
+    "type": 24,
     "channel_id": "1985523115622400004",
     "author": {
       "id": "1985523115622400012",
@@ -244,9 +244,36 @@
         "fields": [
           {
             "name": "rule_name",
-            "value": "Fixture rule"
+            "value": "Fixture rule",
+            "inline": false
+          },
+          {
+            "name": "decision_id",
+            "value": "00000000000000000000000000000000",
+            "inline": false
+          },
+          {
+            "name": "decision_outcome",
+            "value": "flagged",
+            "inline": false
+          },
+          {
+            "name": "channel_id",
+            "value": "1985523115622400004",
+            "inline": false
+          },
+          {
+            "name": "keyword",
+            "value": "fixture keyword",
+            "inline": false
+          },
+          {
+            "name": "keyword_matched_content",
+            "value": "fixture keyword",
+            "inline": false
           }
-        ]
+        ],
+        "description": "Fixture keyword triggered a sample rule."
       }
     ],
     "components": [],
@@ -255,7 +282,7 @@
   },
   {
     "id": "1985523115622400323",
-    "type": 0,
+    "type": 24,
     "channel_id": "1985523115622400004",
     "author": {
       "id": "1985523115622400012",
@@ -279,7 +306,23 @@
         "fields": [
           {
             "name": "notification_type",
-            "value": "raid"
+            "value": "raid",
+            "inline": false
+          },
+          {
+            "name": "raid_type",
+            "value": "JOIN_RAID",
+            "inline": false
+          },
+          {
+            "name": "raid_datetime",
+            "value": "2030-01-01T00:00:00.000000+00:00",
+            "inline": false
+          },
+          {
+            "name": "join_attempts",
+            "value": "3",
+            "inline": false
           }
         ]
       }
@@ -315,23 +358,28 @@
         "fields": [
           {
             "name": "poll_question_text",
-            "value": "Choose a fixture"
+            "value": "Choose a fixture",
+            "inline": false
           },
           {
             "name": "victor_answer_id",
-            "value": "1"
+            "value": "1",
+            "inline": false
           },
           {
             "name": "victor_answer_text",
-            "value": "Alpha"
+            "value": "Alpha",
+            "inline": false
           },
           {
             "name": "victor_answer_votes",
-            "value": "2"
+            "value": "2",
+            "inline": false
           },
           {
             "name": "total_votes",
-            "value": "3"
+            "value": "3",
+            "inline": false
           }
         ]
       }
@@ -348,8 +396,8 @@
   },
   {
     "id": "1985523115622400325",
-    "type": 0,
-    "channel_id": "1985523115622400004",
+    "type": 41,
+    "channel_id": "1985523115622400007",
     "author": {
       "id": "1985523115622400012",
       "username": "writer",
@@ -374,19 +422,29 @@
     ],
     "components": [],
     "pinned": false,
-    "flags": 0
+    "flags": 0,
+    "gift_info": {
+      "emoji": {
+        "id": null,
+        "name": "🎁"
+      },
+      "sound": {
+        "id": "1985523115622400046"
+      }
+    }
   },
   {
     "id": "1985523115622400326",
     "type": 0,
-    "channel_id": "1985523115622400004",
+    "channel_id": "1985523115622400007",
     "author": {
-      "id": "1985523115622400012",
-      "username": "writer",
-      "global_name": "Writer",
+      "id": "1985523115622400113",
+      "username": "fixture_system",
+      "global_name": "Fixture System",
       "discriminator": "0",
       "avatar": null,
-      "public_flags": 0
+      "public_flags": 0,
+      "system": true
     },
     "content": "",
     "timestamp": "2030-01-01T00:00:00.000000+00:00",
@@ -401,8 +459,19 @@
         "type": "safety_policy_notice",
         "fields": [
           {
-            "name": "policy",
-            "value": "fixture"
+            "name": "client_version_message",
+            "value": "Open the fixture to see the sample notice.",
+            "inline": false
+          },
+          {
+            "name": "classification_id",
+            "value": "1985523115622400107",
+            "inline": false
+          },
+          {
+            "name": "incident_time",
+            "value": "1893456000.0",
+            "inline": false
           }
         ]
       }
@@ -414,14 +483,15 @@
   {
     "id": "1985523115622400327",
     "type": 0,
-    "channel_id": "1985523115622400004",
+    "channel_id": "1985523115622400007",
     "author": {
-      "id": "1985523115622400012",
-      "username": "writer",
-      "global_name": "Writer",
+      "id": "1985523115622400113",
+      "username": "fixture_system",
+      "global_name": "Fixture System",
       "discriminator": "0",
       "avatar": null,
-      "public_flags": 0
+      "public_flags": 0,
+      "system": true
     },
     "content": "",
     "timestamp": "2030-01-01T00:00:00.000000+00:00",
@@ -436,8 +506,49 @@
         "type": "safety_system_notification",
         "fields": [
           {
-            "name": "notification_type",
-            "value": "fixture"
+            "name": "client_version_message",
+            "value": "Open the fixture to see the sample notice.",
+            "inline": false
+          },
+          {
+            "name": "classification_id",
+            "value": "1985523115622400107",
+            "inline": false
+          },
+          {
+            "name": "body",
+            "value": "Synthetic notice.",
+            "inline": false
+          },
+          {
+            "name": "icon_type",
+            "value": "default",
+            "inline": false
+          },
+          {
+            "name": "header",
+            "value": "Fixture safety notice",
+            "inline": false
+          },
+          {
+            "name": "timestamp",
+            "value": "1893456000.0",
+            "inline": false
+          },
+          {
+            "name": "theme",
+            "value": "default",
+            "inline": false
+          },
+          {
+            "name": "ctas",
+            "value": "learn_more_link",
+            "inline": false
+          },
+          {
+            "name": "learn_more_link",
+            "value": "https://fixture.invalid/safety",
+            "inline": false
           }
         ]
       }
@@ -449,14 +560,15 @@
   {
     "id": "1985523115622400328",
     "type": 0,
-    "channel_id": "1985523115622400004",
+    "channel_id": "1985523115622400007",
     "author": {
-      "id": "1985523115622400012",
-      "username": "writer",
-      "global_name": "Writer",
+      "id": "1985523115622400113",
+      "username": "fixture_system",
+      "global_name": "Fixture System",
       "discriminator": "0",
       "avatar": null,
-      "public_flags": 0
+      "public_flags": 0,
+      "system": true
     },
     "content": "",
     "timestamp": "2030-01-01T00:00:00.000000+00:00",
@@ -471,8 +583,14 @@
         "type": "age_verification_system_notification",
         "fields": [
           {
-            "name": "notification_type",
-            "value": "fixture"
+            "name": "content_type",
+            "value": "error",
+            "inline": false
+          },
+          {
+            "name": "ctas",
+            "value": "retry",
+            "inline": false
           }
         ]
       }
