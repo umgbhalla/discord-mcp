@@ -122,10 +122,17 @@ impl GatewayConnector for DiscordNetwork {
 
     async fn connect(&self, url: &str) -> anyhow::Result<WorkerSocket> {
         let resume = (!url.is_empty()).then_some(url);
-        let ws = self
-            .connect_gateway(resume)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        let ws = self.connect_gateway(resume).await.map_err(|e| match e {
+            crate::discord::UpgradeError::RateLimited(seconds) => {
+                anyhow::Error::new(discord_client::platform::RateLimited {
+                    // Whole milliseconds; `retry_seconds` already rejected
+                    // negative and non-finite values.
+                    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    retry_after_ms: seconds.map(|s| (s * 1000.0).ceil() as u64),
+                })
+            }
+            crate::discord::UpgradeError::Failed(message) => anyhow::Error::msg(message),
+        })?;
         let (sender, events) = futures::channel::mpsc::unbounded();
         let pump = ws.clone();
         worker::wasm_bindgen_futures::spawn_local(async move {

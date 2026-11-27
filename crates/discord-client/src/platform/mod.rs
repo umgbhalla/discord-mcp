@@ -83,6 +83,27 @@ pub trait GatewaySocket {
 
 /// Opens Gateway connections. The URL includes version, encoding and
 /// compression query parameters chosen by the caller.
+/// A connector's typed failure for a rate-limited Gateway upgrade (HTTP 429),
+/// so a host can persist the cooldown instead of matching error text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimited {
+    pub retry_after_ms: Option<u64>,
+}
+
+impl std::fmt::Display for RateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.retry_after_ms {
+            Some(ms) => write!(
+                f,
+                "Discord rate limit exceeded (HTTP 429). Retry after {ms} ms."
+            ),
+            None => f.write_str("Discord rate limit exceeded (HTTP 429)"),
+        }
+    }
+}
+
+impl std::error::Error for RateLimited {}
+
 pub trait GatewayConnector {
     type Socket: GatewaySocket;
     fn connect(&self, url: &str) -> impl Future<Output = Result<Self::Socket>>;

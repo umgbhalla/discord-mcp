@@ -166,3 +166,10 @@ pub(super) const V22: &[&str] = &[
         save_data TEXT NOT NULL, PRIMARY KEY(channel_id,message_id))",
     "CREATE INDEX bookmark_order ON bookmark(activity DESC,channel_id,message_id)",
 ];
+
+/// A persisted halt (HOSTS.md Q8): an alarm or restart must not retry it.
+/// Cleared with the other credential state when the credential digest changes.
+pub(super) const V23: &[&str] = &[
+    "CREATE TABLE halt(singleton INTEGER PRIMARY KEY CHECK(singleton=1), kind TEXT NOT NULL,
+        retry_at INTEGER NOT NULL, reason TEXT NOT NULL)",
+];

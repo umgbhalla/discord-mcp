@@ -8,11 +8,12 @@ import protocol from "./protocol";
 import revokedAccess from "./revoked-access";
 import warmRead from "./warm-read";
 import migration from "./migration";
+import rejected from "./rejected";
 
 const journeys = [
   ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
   ["eviction", eviction], ["protocol", protocol], ["revoked-access", revokedAccess],
-  ["warm-read", warmRead], ["migration", migration],
+  ["warm-read", warmRead], ["migration", migration], ["rejected", rejected],
 ] as const;
 const names = process.argv.slice(2);
 if (names.some((name) => !journeys.some(([id]) => id === name))) {

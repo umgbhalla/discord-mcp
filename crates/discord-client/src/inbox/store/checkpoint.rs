@@ -31,6 +31,7 @@ impl<B: Backend> Store<B> {
                     "reducer_projection",
                     "preload_job",
                     "message_repair",
+                    "halt",
                 ] {
                     db.query(&format!("DELETE FROM {table}"), &[])?;
                 }

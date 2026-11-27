@@ -11,6 +11,8 @@
 mod apply;
 mod checkpoint;
 mod cursors;
+mod halt;
+pub use halt::{Halt, HaltKind};
 mod jobs;
 mod messages;
 mod migrate;

@@ -635,3 +635,34 @@ fn credential_rotation_bumps_generations_wipes_resume_and_rejects_late_pages() {
         "a page fetched under the old credential is rejected"
     );
 }
+
+#[test]
+fn halts_persist_until_their_condition_clears() {
+    use super::halt::{Halt, HaltKind};
+    let mut store = memory();
+    store.claim_writer("digest-a").unwrap();
+    assert_eq!(store.active_halt(0).unwrap(), None);
+
+    let rejected = Halt {
+        kind: HaltKind::Credential,
+        retry_at: 0,
+        reason: "Discord closed the gateway (4004)".into(),
+    };
+    store.persist_halt(&rejected).unwrap();
+    // A restart with the same credential still sees the halt.
+    store.claim_writer("digest-a").unwrap();
+    assert_eq!(store.active_halt(i64::MAX).unwrap(), Some(rejected));
+    // A new credential clears it.
+    store.claim_writer("digest-b").unwrap();
+    assert_eq!(store.active_halt(0).unwrap(), None);
+
+    let cooldown = Halt {
+        kind: HaltKind::Cooldown,
+        retry_at: 5_000,
+        reason: "Discord rate limit exceeded".into(),
+    };
+    store.persist_halt(&cooldown).unwrap();
+    assert_eq!(store.active_halt(4_999).unwrap(), Some(cooldown));
+    assert_eq!(store.active_halt(5_000).unwrap(), None, "a cooldown lapses");
+    assert_eq!(store.active_halt(0).unwrap(), None, "and is removed");
+}

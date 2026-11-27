@@ -22,10 +22,10 @@ use discord_client::{
         model::{HistoryQuery, InboxQuery, SearchQuery},
         read::{self, Host, Raw},
         sql::{Arg, Backend, Db, Row},
-        store::Store,
+        store::{Halt, HaltKind, Store},
         tracker::{Tracker, View},
     },
-    platform::{Credential, CredentialChange, CredentialWatch, token_digest},
+    platform::{Credential, CredentialChange, CredentialWatch, Scheduler, token_digest},
     snowflake_at,
 };
 use discord_mcp_server::contract;
@@ -163,6 +163,8 @@ struct Account {
     gateway_session: RefCell<GatewaySession>,
     generations: Cell<(u64, u64)>,
     terminal: Cell<bool>,
+    /// A persisted Gateway cooldown (HOSTS.md Q8): no reconnect before it.
+    cooldown_until: Cell<i64>,
     fixture: bool,
     gateway_error: RefCell<Option<String>>,
     ready_waiters: RefCell<Vec<futures::channel::oneshot::Sender<()>>>,
@@ -198,7 +200,7 @@ impl DurableObject for AccountInbox {
         };
         account.last_request.set(account.now_ms());
         account.ensure_wake(Reason::Request).await?;
-        if !account.connected.get() && !account.terminal.get() {
+        if !account.connected.get() && !account.halted() {
             account.start_gateway();
         }
         let result = match account.read(&input.name, input.args).await {
@@ -224,8 +226,9 @@ impl DurableObject for AccountInbox {
             account.last_request.set(last);
             account.recorded.set(last);
         }
-        if account.terminal.get() {
-            return Response::ok("idle");
+        if account.halted() {
+            account.ensure_wake(Reason::Alarm).await?;
+            return Response::ok("halted");
         }
         if account.idle() {
             let now = account.now_ms();
@@ -308,6 +311,7 @@ impl AccountInbox {
             gateway_session: RefCell::default(),
             generations: Cell::new((0, 0)),
             terminal: Cell::new(false),
+            cooldown_until: Cell::new(0),
             fixture: self
                 .env
                 .var("DISCORD_NETWORK_ROUTE")
@@ -319,6 +323,13 @@ impl AccountInbox {
         let digest = token_digest(&account.token);
         let generations = store.claim_writer(&digest).map_err(|e| e.to_string())?;
         account.generations.set(generations);
+        // A halt persisted by an earlier activation still holds (HOSTS.md Q8).
+        if let Some(halt) = store
+            .active_halt(account.now_ms())
+            .map_err(|e| e.to_string())?
+        {
+            account.apply_halt(&halt);
+        }
         if let Some((gateway, reducer)) = account
             .tracker
             .attach(store, expected, generations.0, generations.1)
@@ -333,8 +344,37 @@ impl AccountInbox {
 }
 
 impl Account {
+    /// Stopped for good, or cooling down after a Gateway rate limit.
+    fn halted(&self) -> bool {
+        self.terminal.get() || self.now_ms() < self.cooldown_until.get()
+    }
+
+    fn apply_halt(&self, halt: &Halt) {
+        if halt.kind == HaltKind::Cooldown {
+            self.cooldown_until.set(halt.retry_at);
+        } else {
+            self.terminal.set(true);
+        }
+        self.gateway_error.replace(Some(halt.reason.clone()));
+    }
+
+    /// Stop syncing and record why, so no restart, eviction or alarm retries it.
+    fn halt(&self, kind: HaltKind, retry_at: i64, reason: &str) {
+        let halt = Halt {
+            kind,
+            retry_at,
+            reason: reason.to_owned(),
+        };
+        self.apply_halt(&halt);
+        if let Some(store) = self.tracker.view().store
+            && let Err(error) = store.persist_halt(&halt)
+        {
+            worker::console_error!("could not persist the inbox halt: {error:#}");
+        }
+    }
+
     async fn read(&self, name: &str, args: Value) -> anyhow::Result<Value> {
-        if self.terminal.get() {
+        if self.halted() {
             anyhow::bail!(
                 "{}",
                 self.gateway_error
@@ -358,7 +398,7 @@ impl Account {
             ))?);
         }
         if name == "discord_unread" {
-            if !view.healthy && !self.terminal.get() {
+            if !view.healthy && !self.halted() {
                 let (tx, rx) = futures::channel::oneshot::channel();
                 {
                     let mut waiters = self.ready_waiters.borrow_mut();
@@ -436,6 +476,18 @@ impl Account {
             self.recorded.set(last);
         }
         if self.terminal.get() {
+            return Ok(());
+        }
+        if now < self.cooldown_until.get() {
+            // Wake when the cooldown lapses, not before.
+            let at = self.cooldown_until.get();
+            if !Policy::reuse_armed(self.armed.get(), now, at) {
+                self.scheduler
+                    .arm(at)
+                    .await
+                    .map_err(|e| worker::Error::RustError(format!("{e:#}")))?;
+                self.armed.set(Some(at));
+            }
             return Ok(());
         }
         if reason == Reason::Request && self.armed.get().is_some_and(|at| at > now) {
@@ -546,8 +598,9 @@ impl Account {
         if event == "READY"
             && data["user"]["id"].as_str().and_then(|id| id.parse().ok()) != Some(self.expected)
         {
-            self.terminal.set(true);
-            return Err("Discord account does not match DISCORD_ACCOUNT_ID".into());
+            let reason = "Discord account does not match DISCORD_ACCOUNT_ID";
+            self.halt(HaltKind::Account, 0, reason);
+            return Err(reason.into());
         }
         let mut session = self.gateway_session.borrow_mut();
         let (credential, writer) = self.generations.get();
@@ -677,18 +730,14 @@ impl discord_client::engine::Runtime for Account {
 
 async fn run_gateway(account: Rc<Account>) {
     if let Err(error) = gateway(&account).await {
-        if error.contains("HTTP 429") {
-            account.terminal.set(true);
-        }
         worker::console_warn!("inbox gateway closed: {error}");
         account.gateway_error.replace(Some(error));
     }
     account.tracker.disconnected();
     account.connected.set(false);
     account.notify_ready();
-    if !account.terminal.get() {
-        let _ = account.ensure_wake(Reason::Progress).await;
-    }
+    // A cooldown arms its own end; a terminal halt arms nothing.
+    let _ = account.ensure_wake(Reason::Progress).await;
 }
 
 /// One gateway session on the shared protocol driver: identify or resume,
@@ -703,11 +752,24 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
         .map(str::to_owned);
     let resume_host = resume.is_some() && !account.fixture;
     let url = resume.filter(|_| !account.fixture).unwrap_or_default();
-    let mut socket = account
-        .network
-        .connect(&url)
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut socket = match account.network.connect(&url).await {
+        Ok(socket) => socket,
+        Err(e) => {
+            if let Some(limit) = e.downcast_ref::<discord_client::platform::RateLimited>() {
+                let wait = limit
+                    .retry_after_ms
+                    .and_then(|ms| i64::try_from(ms).ok())
+                    .unwrap_or(RECOVERY_MS);
+                let reason = limit.to_string();
+                account.halt(
+                    HaltKind::Cooldown,
+                    account.now_ms().saturating_add(wait),
+                    &reason,
+                );
+            }
+            return Err(e.to_string());
+        }
+    };
     let identity = Identity {
         token: account.token.clone(),
         properties: crate::unread::hosted_properties(),
@@ -743,16 +805,20 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 Either::Left((Some(Ok(Frame::Close(close))), _)) => {
                     use discord_client::gateway_protocol::{CloseAction, close_action};
                     let code = close.map_or(1005, |(code, _)| code);
+                    let reason = format!("Discord closed the gateway ({code})");
                     match close_action(code) {
-                        CloseAction::RejectCredential
-                        | CloseAction::Stop
-                        | CloseAction::Throttle => {
-                            account.terminal.set(true);
+                        CloseAction::RejectCredential => {
+                            account.halt(HaltKind::Credential, 0, &reason);
                         }
+                        CloseAction::Throttle => {
+                            let until = account.now_ms().saturating_add(RECOVERY_MS);
+                            account.halt(HaltKind::Cooldown, until, &reason);
+                        }
+                        CloseAction::Stop => account.terminal.set(true),
                         CloseAction::Identify => account.invalidate()?,
                         CloseAction::Resume => {}
                     }
-                    return Err(format!("Discord closed the gateway ({code})"));
+                    return Err(reason);
                 }
                 Either::Left((Some(Ok(Frame::Binary(_))), _)) => continue,
                 Either::Left((Some(Ok(Frame::Text(text))), _)) => driver.on_text(

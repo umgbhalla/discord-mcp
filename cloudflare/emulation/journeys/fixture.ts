@@ -50,6 +50,7 @@ export function startDiscordProxy(upstream: URL) {
   let restGate = Promise.resolve();
   let searchIndexing = false;
   let revoked = false;
+  let rejected = false;
 
   const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
   const dispatch = (ws: ServerWebSocket<undefined>, s: number, t: string, d: object) =>
@@ -89,6 +90,10 @@ export function startDiscordProxy(upstream: URL) {
         packets.push(packet);
         // Heartbeat ACK is Gateway housekeeping, not a message read receipt.
         if (packet.op === 1) send(ws, { op: 11, d: null });
+        if (rejected && (packet.op === 2 || packet.op === 6)) {
+          ws.close(4004, "Authentication failed.");
+          return;
+        }
         if (packet.op === 2 && packet.d?.token === accountToken) {
           if (!ready) await readyGate;
           dispatch(ws, 1, "READY", {
@@ -156,6 +161,11 @@ export function startDiscordProxy(upstream: URL) {
           permission_overwrites: [{ id: "10", type: 0, allow: "0", deny: permissions }],
         });
       }
+    },
+    /** Discord now rejects the credential: close 4004 on every handshake. */
+    rejectCredential() {
+      rejected = true;
+      for (const ws of sockets) ws.close(4004, "Authentication failed.");
     },
     assertPassive() {
       assert.ok(calls.every(({ method, path }) => method === "GET" && !/\/ack(?:\/|$)/.test(path)),

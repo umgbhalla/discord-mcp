@@ -167,7 +167,10 @@ impl DiscordNetwork {
         dead_code,
         reason = "AccountInbox connector exercised by the network emulation target"
     )]
-    pub(crate) async fn connect_gateway(&self, resume_url: Option<&str>) -> Result<WebSocket> {
+    pub(crate) async fn connect_gateway(
+        &self,
+        resume_url: Option<&str>,
+    ) -> std::result::Result<WebSocket, UpgradeError> {
         let mut url = if let Some(resume_url) = resume_url {
             let url = Url::parse(resume_url).map_err(|_| "Invalid Discord Gateway resume URL")?;
             if !self.valid_resume_url(&url) {
@@ -211,9 +214,9 @@ impl DiscordNetwork {
             }
             if status == 429 {
                 let (retry_after, _) = status_body(&mut response, &mut deadline).await;
-                return Err(rate_limit(retry_after));
+                return Err(UpgradeError::RateLimited(retry_after));
             }
-            Err(status_message(status))
+            Err(status_message(status).into())
         };
         let result = operation.await;
         if result.is_err() {
@@ -319,11 +322,22 @@ fn retry_seconds(seconds: Option<f64>) -> Option<f64> {
     seconds.filter(|value| value.is_finite() && *value >= 0.0)
 }
 
-fn rate_limit(retry_after: Option<f64>) -> String {
-    retry_after.map_or_else(
-        || "Discord rate limit exceeded (HTTP 429)".into(),
-        |seconds| format!("Discord rate limit exceeded (HTTP 429). Retry after {seconds} seconds."),
-    )
+/// Why a Gateway upgrade failed: a typed rate limit, or a message.
+pub(crate) enum UpgradeError {
+    RateLimited(Option<f64>),
+    Failed(String),
+}
+
+impl From<String> for UpgradeError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl From<&str> for UpgradeError {
+    fn from(message: &str) -> Self {
+        Self::Failed(message.to_owned())
+    }
 }
 
 fn status_message(status: u16) -> String {

@@ -275,16 +275,17 @@ status.
 
 | Halt | Native today | Hosted today | Target (both) |
 |---|---|---|---|
-| Rejected credential | `reject_generation` clears the login | `terminal` in memory | Persisted with the credential digest; cleared only by a new digest |
-| Gateway rate limit or throttle close | `End::Halt`, in memory | `terminal` in memory; `HTTP 429` string match in `run_gateway` | Persisted with `retry_at`; cleared when that time passes |
+| Rejected credential | Durable: `reject_generation` removes the keychain login or records the rejection in the data dir | Persisted in the store's `halt` table (H12) | Done on both hosts; cleared only by a new credential |
+| Gateway rate limit or throttle close | `End::Halt`, in memory; the account is unknown before READY, so it cannot go in the account store; the unit restart delay (Q3) bounds retries | Persisted `cooldown` with `retry_at` from the typed upgrade error (`platform::RateLimited`) or a 4008/4015 close; the alarm is armed for its end (H12) | Hosted done; native stays in memory |
 | Writer fenced | Lease error | `terminal` in memory | Not persisted: a fenced writer is replaced, and the new one claims |
-| Account mismatch | n/a | `terminal` in memory | Persisted until the configured account or credential changes |
+| Account mismatch | n/a | Persisted `account` halt (H12) | Cleared by a new credential |
 | Sequence gap, invalid session | Reconnect | Invalidate checkpoint | Not a halt |
 
-Persisted halts go in the store's `meta` table, so both backends share them.
+Persisted halts go in the store's `halt` table (schema 23), so both backends
+share the code.
 Waking from an alarm or a restart then never retries a rejected token or
-reconnects during a Gateway cooldown. The `HTTP 429` string match becomes a
-typed `RestError::RateLimited` or close-code check (A11 follow-up).
+reconnects during a Gateway cooldown. The `HTTP 429` string match in `run_gateway` is gone: the upgrade returns a
+typed `platform::RateLimited`.
 
 **Constrains.** H4, H5 (an alarm never retries a persisted halt), X-rows.
 
