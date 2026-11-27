@@ -87,24 +87,8 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
                     ));
                 }
                 "pending_ticket" => {
-                    // id:discriminator:avatar:username
                     let payload = decrypt(&key, &msg["encrypted_user_payload"])?;
-                    let payload = String::from_utf8_lossy(&payload);
-                    let mut fields = payload.splitn(4, ':');
-                    let account = fields
-                        .next()
-                        .and_then(|id| id.parse::<u64>().ok())
-                        .context("remote auth returned no scanner account ID")?;
-                    let discriminator = fields.next().unwrap_or_default();
-                    let _avatar = fields.next();
-                    let username = fields
-                        .next()
-                        .context("remote auth returned no scanner username")?;
-                    let tag = match discriminator {
-                        "" | "0" => username.to_owned(),
-                        value => format!("{username}#{value}"),
-                    };
-                    on_step(Step::Scanned(format!("{tag} (ID {account})"), deadline));
+                    on_step(Step::Scanned(scanner_label(&payload)?, deadline));
                 }
                 "pending_login" => {
                     let ticket = msg["ticket"]
@@ -131,6 +115,30 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
     .context("remote auth ticket exchange timed out")??;
     let token = String::from_utf8(decrypt(&key, &Value::String(encrypted))?)?;
     credentials::clean(&token)
+}
+
+/// Display the account the phone selected, including a disambiguating ID.
+fn scanner_label(payload: &[u8]) -> Result<String> {
+    let mut fields = std::str::from_utf8(payload)?.splitn(4, ':');
+    let account = fields
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|id| *id != 0)
+        .context("remote auth returned no scanner account ID")?;
+    let discriminator = fields.next().unwrap_or_default();
+    let _avatar = fields.next();
+    let username = fields
+        .next()
+        .filter(|s| !s.is_empty())
+        .context("remote auth returned no scanner username")?;
+    if username.chars().any(char::is_control) || !discriminator.bytes().all(|b| b.is_ascii_digit())
+    {
+        bail!("remote auth returned an invalid scanner name");
+    }
+    match discriminator {
+        "" | "0" => Ok(format!("{username} (ID {account})")),
+        value => Ok(format!("{username}#{value} (ID {account})")),
+    }
 }
 
 fn hello_timing(hello: &Value, now: Instant) -> Result<(Instant, Duration)> {
@@ -182,6 +190,17 @@ fn decrypt(key: &RsaPrivateKey, b64: &Value) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scanner_confirmation_includes_the_account_id() {
+        assert_eq!(scanner_label(b"42:0::sample").unwrap(), "sample (ID 42)");
+        assert_eq!(
+            scanner_label(b"42:0012:avatar:old:name").unwrap(),
+            "old:name#0012 (ID 42)"
+        );
+        assert!(scanner_label(b"0:0::sample").is_err());
+        assert!(scanner_label(b"42:0::sample\rhidden").is_err());
+    }
 
     #[test]
     fn qr_timing_comes_from_hello() {
