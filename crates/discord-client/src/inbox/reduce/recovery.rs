@@ -9,7 +9,7 @@ impl State {
     pub fn recovery_op(&self, event: &str, data: &Value, ops: &[Op]) -> Result<Option<Op>> {
         let mut entries = Vec::new();
         let full = match event {
-            "MESSAGE_CREATE" => {
+            "MESSAGE_CREATE" | "MESSAGE_UPDATE" | "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => {
                 if let Some(id) = data["channel_id"].as_str() {
                     if let Some(channel) = self.channels.get(id) {
                         entries.push((

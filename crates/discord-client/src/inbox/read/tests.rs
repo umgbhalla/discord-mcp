@@ -481,3 +481,54 @@ fn requests_are_opt_in_and_keep_discord_classification() {
     assert_eq!(request.kind, InboxKind::SpamRequest);
     assert_eq!(request.channel_metadata["safety_warnings"][0]["id"], "88");
 }
+
+#[test]
+fn edits_and_bulk_deletes_keep_the_badge_and_inbox_mentions_in_sync() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |event: &str, fields: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(event, &fields, NOW));
+    };
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    let count = || store.read_state(100).unwrap().unwrap().mention_count;
+    let mentions = || store.mentions(view.session, 5).unwrap();
+    let message = json!({"id":"600","channel_id":"100","author":{"id":"2"},"tts":true});
+    dispatch("MESSAGE_CREATE", message);
+    let edit = json!({"id":"600","channel_id":"100","mentions":[{"id":"1"}],
+        "tts":false,"edited_timestamp":"2025-01-01T11:00:00Z"});
+    dispatch("MESSAGE_UPDATE", edit.clone());
+    dispatch("MESSAGE_UPDATE", edit);
+    assert_eq!(count(), Some(2));
+    assert_eq!(mentions(), [(100, 600)]);
+    assert_eq!(store.message(100, 600).unwrap().unwrap()["tts"], true);
+    dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"600","channel_id":"100","mentions":[],
+        "edited_timestamp":"2025-01-01T10:00:00Z"}),
+    );
+    assert_eq!(count(), Some(2));
+    dispatch(
+        "MESSAGE_UPDATE",
+        json!({"id":"600","channel_id":"100","mentions":[],
+        "edited_timestamp":"2025-01-01T12:00:00Z"}),
+    );
+    assert_eq!(count(), Some(1));
+    assert!(mentions().is_empty());
+    dispatch(
+        "MESSAGE_CREATE",
+        json!({"id":"601","channel_id":"100","author":{"id":"2"},"mentions":[{"id":"1"}]}),
+    );
+    for _ in 0..2 {
+        dispatch(
+            "MESSAGE_DELETE_BULK",
+            json!({"ids":["600","601"],"channel_id":"100","guild_id":"10"}),
+        );
+    }
+    assert_eq!(count(), Some(1));
+    assert!(mentions().is_empty());
+    assert_eq!(store.scope(100).unwrap().unwrap().last_message_id, 500);
+    dispatch("MESSAGE_DELETE", json!({"id":"450","channel_id":"100"}));
+    assert_eq!(count(), None);
+}

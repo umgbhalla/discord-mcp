@@ -10,6 +10,7 @@ mod features;
 mod guild;
 mod member;
 mod message;
+mod message_changes;
 mod reaction;
 mod read_state;
 mod ready;
@@ -86,6 +87,16 @@ pub enum Op {
         mentions_me: bool,
         /// The nonce of a message the account itself sent.
         own_nonce: Option<String>,
+    },
+    MentionChanged {
+        channel_id: u64,
+        message_id: u64,
+        present: bool,
+    },
+    DeletedHead {
+        channel_id: u64,
+        previous: u64,
+        remaining: u64,
     },
     /// The fields present in an update; absent ones are unchanged.
     MessagePatch {
@@ -202,6 +213,8 @@ struct ChannelInfo {
     explicit_name: bool,
     last_create: u64,
     #[serde(default)]
+    observations: message_changes::Observations,
+    #[serde(default)]
     metadata: Value,
     spam: bool,
     member: Value,
@@ -264,9 +277,8 @@ impl State {
             }
             "RELATIONSHIP_REMOVE" => self.on_relationship_remove(data),
             "MESSAGE_CREATE" => self.on_message(data, now),
-            "MESSAGE_UPDATE" => Self::on_message_update(data),
-            "MESSAGE_DELETE" => Self::on_message_delete(data),
-            "MESSAGE_DELETE_BULK" => Self::on_message_delete_bulk(data),
+            "MESSAGE_UPDATE" => self.on_message_update(data, now),
+            "MESSAGE_DELETE" | "MESSAGE_DELETE_BULK" => self.on_message_delete(data),
             "MESSAGE_REACTION_ADD"
             | "MESSAGE_REACTION_REMOVE"
             | "MESSAGE_REACTION_REMOVE_EMOJI"
@@ -347,7 +359,11 @@ impl State {
             if let Op::Scope(scope) = op
                 && scope.access.is_some_and(|g| !g.view || !g.history)
             {
-                self.read_states.remove(&scope.channel_id.to_string());
+                let id = scope.channel_id.to_string();
+                self.read_states.remove(&id);
+                if let Some(c) = self.channels.get_mut(&id) {
+                    c.observations.clear();
+                }
             }
         }
         ops

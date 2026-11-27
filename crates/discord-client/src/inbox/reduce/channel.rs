@@ -285,6 +285,7 @@ impl State {
             }
         }
         let info = ChannelInfo {
+            observations: previous.map(|c| c.observations.clone()).unwrap_or_default(),
             metadata,
             name,
             guild_id,

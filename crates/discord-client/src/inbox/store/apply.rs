@@ -12,6 +12,8 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
     let protected = match op {
         Op::ReadState { channel_id, .. }
         | Op::Message { channel_id, .. }
+        | Op::DeletedHead { channel_id, .. }
+        | Op::MentionChanged { channel_id, .. }
         | Op::MessagePatch { channel_id, .. }
         | Op::MessageDelete { channel_id, .. }
         | Op::Reaction { channel_id, .. } => Some(channel_id),
@@ -186,6 +188,31 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                      WHERE nonce = ?1 AND channel_id = ?3 AND parent_id = ?4
                        AND state IN ('pending', 'ambiguous')",
                     &[nonce.as_str().into(), message, channel, key(parent)],
+                )?;
+            }
+        }
+        Op::DeletedHead {
+            channel_id,
+            previous,
+            remaining,
+        } => {
+            db.query("UPDATE scope SET last_message_id=?3, revision=?4 WHERE channel_id=?1 AND last_message_id=?2",
+                &[key(*channel_id), key(*previous), key(*remaining), rev])?;
+        }
+        Op::MentionChanged {
+            channel_id,
+            message_id,
+            present,
+        } => {
+            if *present {
+                db.query("INSERT OR IGNORE INTO mention(channel_id,message_id,revision)
+                    SELECT channel_id,message_id,?3 FROM message WHERE channel_id=?1 AND message_id=?2 AND NOT deleted
+                    AND NOT EXISTS(SELECT 1 FROM dismissed_mention WHERE message_id=?2)",
+                    &[key(*channel_id),key(*message_id),rev])?;
+            } else {
+                db.query(
+                    "DELETE FROM mention WHERE channel_id=?1 AND message_id=?2",
+                    &[key(*channel_id), key(*message_id)],
                 )?;
             }
         }

@@ -333,6 +333,11 @@ pub(super) fn patch_message(
         "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
         &[key(channel_id), key(message_id)],
     )?;
+    // Discord reports false for tts on every update. Only a full message establishes it.
+    let mut patch = fields.clone();
+    if let Some(fields) = patch.as_object_mut() {
+        fields.remove("tts");
+    }
     let (body, partial) = match existing.first() {
         Some(r) if r[1].bool() => return Ok(()),
         Some(r) => {
@@ -343,12 +348,12 @@ pub(super) fn patch_message(
             if fields.get("edited_timestamp").is_some() && edit_time(fields) < edit_time(&body) {
                 return Ok(());
             }
-            if let (Some(body), Some(fields)) = (body.as_object_mut(), fields.as_object()) {
+            if let (Some(body), Some(fields)) = (body.as_object_mut(), patch.as_object()) {
                 body.extend(fields.clone());
             }
             (body, false)
         }
-        None => (fields.clone(), true),
+        None => (patch, true),
     };
     db.query(
         "INSERT INTO message (channel_id, message_id, body, partial, deleted, revision)

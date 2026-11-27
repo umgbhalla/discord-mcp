@@ -175,10 +175,17 @@ fn messages_edits_and_deletes_become_ops() {
     );
     assert_eq!(
         ops,
-        [Op::MessageDelete {
-            channel_id: 100,
-            message_ids: vec![600, 601]
-        }]
+        [
+            Op::MessageDelete {
+                channel_id: 100,
+                message_ids: vec![600, 601]
+            },
+            Op::DeletedHead {
+                channel_id: 100,
+                previous: 601,
+                remaining: 500
+            }
+        ]
     );
     let gone = state.apply("GUILD_DELETE", &json!({"id": "10"}), NOW);
     assert!(gone.contains(&Op::GuildGone { guild_id: 10 }));
