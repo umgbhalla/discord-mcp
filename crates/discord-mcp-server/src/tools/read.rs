@@ -229,9 +229,9 @@ impl DiscordServer {
     }
 
     /// Names role and channel mentions in message text and reply previews.
-    pub(super) async fn name_mentions(
+    pub(super) async fn name_mentions<'message>(
         &self,
-        messages: impl Iterator<Item = &mut discord::Message>,
+        messages: impl Iterator<Item = &'message mut discord::Message>,
     ) {
         let texts =
             messages.flat_map(|m| std::iter::once(&mut m.content).chain(m.reply_preview.as_mut()));
