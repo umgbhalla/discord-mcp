@@ -443,8 +443,6 @@ impl State {
     }
 }
 
-#[cfg(test)]
-mod tests;
 impl ReadState {
     fn op(self, id: &str) -> Op {
         Op::ReadState {
@@ -457,3 +455,6 @@ impl ReadState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -364,19 +364,25 @@ pub(super) fn upsert_scope(
     let channel_id = scope.channel_id;
     let before = db
         .query(
-            "SELECT visible, history FROM scope WHERE channel_id = ?1",
+            "SELECT visible, history, denied_session FROM scope WHERE channel_id = ?1",
             &[key(channel_id)],
         )?
         .first()
-        .map(|r| (r[0].bool(), r[1].bool()));
+        .map(|r| (r[0].bool(), r[1].bool(), r[2].opt_int()));
     // Unknown access keeps the row but leaves it unverified.
-    let (stated_in, access) = match scope.access {
+    let grants = if before.is_some_and(|(_, _, deny)| deny == Some(session)) {
+        Some(Grants::default())
+    } else {
+        scope.access
+    };
+    let (stated_in, access) = match grants {
         Some(grants) => (session, grants),
         None => (0, Grants::default()),
     };
-    let changed =
-        scope.access.is_some() && before.is_some_and(|b| b != (access.view, access.history));
-    let denied = scope.access.is_some_and(|g| !g.view || !g.history);
+    let changed = grants.is_some()
+        && before
+            .is_some_and(|(view, history, _)| (view, history) != (access.view, access.history));
+    let denied = grants.is_some_and(|g| !g.view || !g.history);
     if denied {
         purge(db, channel_id)?;
     }

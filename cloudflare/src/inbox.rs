@@ -357,11 +357,16 @@ impl Account {
                     .as_deref()
                     .unwrap_or("Gateway is not ready")
             );
-            return Ok(crate::unread::render(
-                &self.reducer.borrow(),
-                &args,
+            let view = self.tracker.view();
+            let mut rows = self.reducer.borrow().unread(
+                args["include_muted"].as_bool().unwrap_or(false),
                 snowflake_at(self.now_ms()),
-            ));
+            );
+            let store = view
+                .live_store()
+                .ok_or_else(|| anyhow::anyhow!("Gateway store is unavailable"))?;
+            store.verified_unread(view.session, &mut rows)?;
+            return Ok(crate::unread::render(rows, &args));
         }
         let page = match name {
             contract::INBOX => serde_json::to_value(read::inbox(

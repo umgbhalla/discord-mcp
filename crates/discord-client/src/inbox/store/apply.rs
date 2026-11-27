@@ -273,3 +273,23 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
     }
     Ok(session)
 }
+
+impl<B: crate::inbox::sql::Backend> super::Store<B> {
+    /// A scoped REST denial invalidates cached history and outstanding pages.
+    /// Only the writer and access generation that issued the request can apply it.
+    pub(crate) fn deny_history(&self, scope: &super::ScopeRow) -> Result<()> {
+        self.tx(|db| {
+            if !self.owns_writer(db)? { return Ok(()); }
+            let matches = db.query("SELECT 1 FROM scope WHERE channel_id=?1 AND session=?2
+                AND session=(SELECT value FROM meta WHERE key='session') AND visible AND history AND acl_generation=?3",
+                &[key(scope.channel_id),scope.session.into(),scope.acl_generation.into()])?;
+            if !matches.is_empty() {
+                let rev = super::checkpoint::bump(db)?;
+                apply_op(db,scope.session,rev,&super::Op::ScopeGone{channel_id:scope.channel_id})?;
+                db.query("UPDATE scope SET denied_session=?2 WHERE channel_id=?1",
+                    &[key(scope.channel_id),scope.session.into()])?;
+            }
+            Ok(())
+        })
+    }
+}

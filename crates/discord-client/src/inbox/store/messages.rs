@@ -17,6 +17,26 @@ pub enum SearchScope {
 }
 
 impl<B: Backend> Store<B> {
+    /// Confirm which reducer unread rows still pass the durable access fence.
+    pub fn verified_unread(
+        &self,
+        session: i64,
+        rows: &mut Vec<crate::inbox::Unread>,
+    ) -> Result<()> {
+        let ids: Vec<_> = rows
+            .iter()
+            .filter_map(|r| r.channel_id.parse::<u64>().ok())
+            .map(|id| format!("{id:020}"))
+            .collect();
+        let allowed = self.readable_channels(&ids, session, i64::MAX)?;
+        rows.retain(|r| {
+            r.channel_id
+                .parse::<u64>()
+                .is_ok_and(|id| allowed.contains(&id))
+        });
+        Ok(())
+    }
+
     /// A message's current body, unless deleted or only partly known.
     pub fn message(&self, channel_id: u64, message_id: u64) -> Result<Option<Value>> {
         self.tx(|db| {

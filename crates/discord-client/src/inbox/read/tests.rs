@@ -663,3 +663,44 @@ fn a_large_inbox_pages_past_500_with_frozen_order_and_current_access() {
     );
     assert!(host.requests.borrow().is_empty());
 }
+
+#[test]
+fn a_history_denial_purges_cached_pages_and_survives_passive_activity() {
+    let (host, mut state) = connected();
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "MESSAGE_CREATE",
+            &json!({"id":"600","channel_id":"100","content":"withheld"}),
+            NOW,
+        ),
+    );
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    assert!(store.message(100, 600).unwrap().is_some());
+    host.respond(403, json!({}));
+    let page = block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "100".into(),
+            limit: Some(5),
+            cursor: None,
+        },
+    ))
+    .unwrap();
+    assert_eq!(page.freshness, Freshness::Inaccessible);
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "PASSIVE_UPDATE_V2",
+            &json!({"guild_id":"10","updated_channels":[{"id":"100","last_message_id":"701"}]}),
+            NOW,
+        ),
+    );
+    assert!(store.message(100, 600).unwrap().is_none());
+    assert!(!store.scope(100).unwrap().unwrap().grants.view);
+    let mut unread = state.unread(true, NOW);
+    store.verified_unread(view.session, &mut unread).unwrap();
+    assert!(unread.iter().all(|r| r.channel_id != "100"));
+    assert!(unread.iter().any(|r| r.channel_id == "200"));
+}

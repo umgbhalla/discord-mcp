@@ -224,7 +224,11 @@ pub(super) async fn fetch_history<H: Host>(
         && let Some(scope) = store.scope(channel_id)?
         && view.verified(&scope)
     {
-        store.share_history(&scope, before, limit, fetch).await?
+        let raw = store.share_history(&scope, before, limit, fetch).await?;
+        if matches!(raw.status, 403 | 404) && view.matches(&host.view()) {
+            store.deny_history(&scope)?;
+        }
+        raw
     } else {
         std::sync::Arc::new(fetch.await?)
     };
