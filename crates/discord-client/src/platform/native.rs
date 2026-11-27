@@ -12,23 +12,17 @@ use wreq::ws::{
     message::{CloseCode, CloseFrame, Message},
 };
 
-use super::{
-    Clock, Credential, CredentialSource, Frame, GatewayConnector, GatewaySocket, Scheduler,
-    token_digest,
-};
-use crate::{Discord, credentials::Credentials, transport::Transport};
+use super::{Clock, Frame, GatewayConnector, GatewaySocket, Scheduler};
+use crate::transport::Transport;
 
 /// Opens Gateway sockets through the shared native transport.
 pub struct NativeGateway {
     transport: Arc<Transport>,
 }
 
-impl Discord {
-    /// A Gateway connector over this client's transport.
-    pub fn gateway_connector(&self) -> NativeGateway {
-        NativeGateway {
-            transport: Arc::clone(&self.transport),
-        }
+impl NativeGateway {
+    pub(crate) fn new(transport: Arc<Transport>) -> Self {
+        Self { transport }
     }
 }
 
@@ -113,6 +107,10 @@ impl Clock for SystemClock {
         let unit = (OsRng.next_u64() >> 11) as f64 / (1_u64 << 53) as f64;
         unit
     }
+
+    fn fill_random(&self, bytes: &mut [u8]) {
+        OsRng.fill_bytes(bytes);
+    }
 }
 
 /// One in-process wake slot. The native runtime loop sleeps until the armed
@@ -143,15 +141,6 @@ impl WakeSlot {
             *slot = None;
         }
         due
-    }
-}
-
-impl CredentialSource for Credentials {
-    fn current(&self) -> Result<Option<Credential>> {
-        Ok(Self::current(self).map(|token| Credential {
-            digest: token_digest(&token),
-            token,
-        }))
     }
 }
 

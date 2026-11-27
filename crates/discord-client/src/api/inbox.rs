@@ -1,10 +1,9 @@
 //! The inbox on the native client: [`Discord`] as the read [`Host`], and
 //! the journaled reply, which only the native surface offers.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Result;
-use rsa::rand_core::{OsRng, RngCore};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use wreq::Method;
@@ -17,55 +16,71 @@ use crate::{
             DomainError, ErrorCode, HistoryItem, HistoryQuery, InboxItem, InboxQuery, Page,
             ReplyOutcome, ReplyRequest, ReplyState, SearchHit, SearchQuery,
         },
-        native_db::NativeDb,
-        read::{self, Host, Raw, parse_id},
+        read::{self, Raw, parse_id},
         store::Reserved,
-        tracker::View,
     },
     json::ValueExt,
     snowflake,
 };
 
-const PRELOAD_PAUSE: Duration = Duration::from_millis(300);
 const MAX_CONTENT_CHARS: usize = 2000;
 const MAX_REQUEST_ID_CHARS: usize = 64;
 
-impl Host for Discord {
-    type Backend = NativeDb;
+/// The native client is its own platform: its REST transport, Gateway
+/// connector, system clock, in-process wake slot and saved credential.
+impl crate::platform::Platform for Discord {
+    type Http = Discord;
+    type Gateway = crate::platform::native::NativeGateway;
+    type Clock = crate::platform::native::SystemClock;
+    type Scheduler = crate::platform::native::WakeSlot;
+    type Credentials = Discord;
 
-    fn view(&self) -> View<NativeDb> {
+    fn http(&self) -> &Discord {
+        self
+    }
+    fn gateway(&self) -> &crate::platform::native::NativeGateway {
+        &self.connector
+    }
+    fn clock(&self) -> &crate::platform::native::SystemClock {
+        &crate::platform::native::SystemClock
+    }
+    fn scheduler(&self) -> &crate::platform::native::WakeSlot {
+        &self.wake
+    }
+    fn credentials(&self) -> &Discord {
+        self
+    }
+}
+
+impl crate::engine::Runtime for Discord {
+    type Platform = Discord;
+    type Backend = crate::inbox::native_db::NativeDb;
+
+    fn platform(&self) -> &Discord {
+        self
+    }
+    fn view(&self) -> crate::inbox::tracker::View<Self::Backend> {
         self.inbox.view()
     }
-
-    fn now_ms(&self) -> i64 {
-        now_ms()
-    }
-
-    fn random_id(&self) -> String {
-        let mut bytes = [0u8; 16];
-        OsRng.fill_bytes(&mut bytes);
-        hex(&bytes)
-    }
-
-    async fn fetch(&self, path: &str, query: Vec<(&'static str, String)>) -> Result<Raw> {
-        let query = query
-            .into_iter()
-            .fold(Query::new(), |q, (key, value)| q.set(key, value));
-        self.call_once(Method::GET, path, &query, None).await
-    }
-
-    async fn guild_of(&self, channel_id: u64) -> Result<Option<u64>> {
-        Ok(Discord::guild_of(self, &channel_id.to_string())
-            .await?
-            .and_then(|g| parse_id(&g)))
-    }
-
-    async fn pause(&self) {
-        tokio::time::sleep(PRELOAD_PAUSE).await;
-    }
-
     fn set_preloaded(&self, session: i64) {
         self.inbox.set_preloaded(session);
+    }
+    fn cached_guild(&self, channel_id: u64) -> Option<Option<u64>> {
+        self.gateway
+            .guild_of(&channel_id.to_string())
+            .map(|guild| guild.parse().ok())
+    }
+}
+
+impl crate::platform::CredentialSource for Discord {
+    fn current(&self) -> Result<Option<crate::platform::Credential>> {
+        Ok(self
+            .credentials
+            .current()
+            .map(|token| crate::platform::Credential {
+                digest: crate::platform::token_digest(&token),
+                token,
+            }))
     }
 }
 

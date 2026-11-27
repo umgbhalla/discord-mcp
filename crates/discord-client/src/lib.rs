@@ -7,6 +7,7 @@
 mod api;
 #[cfg(feature = "native")]
 mod credentials;
+pub mod engine;
 #[cfg(feature = "native")]
 mod gateway;
 #[path = "gateway/driver.rs"]
@@ -65,6 +66,9 @@ pub struct Discord {
     credentials: Arc<Credentials>,
     gateway: Arc<Gateway>,
     inbox: Arc<Inbox>,
+    /// Platform ports owned by the native client (see `platform::native`).
+    connector: platform::native::NativeGateway,
+    wake: platform::native::WakeSlot,
 }
 
 #[cfg(feature = "native")]
@@ -86,11 +90,14 @@ impl Discord {
         let inbox = Arc::new(Inbox::new());
         let gateway = Arc::new(Gateway::new(inbox.clone()));
         let observer = gateway.clone();
+        let transport = Arc::new(Transport::new()?);
         Ok(Self {
             credentials: Arc::new(Credentials::load(profile, move || {
                 observer.credentials_changed();
             })?),
-            transport: Arc::new(Transport::new()?),
+            connector: platform::native::NativeGateway::new(Arc::clone(&transport)),
+            wake: platform::native::WakeSlot::default(),
+            transport,
             gateway,
             inbox,
         })

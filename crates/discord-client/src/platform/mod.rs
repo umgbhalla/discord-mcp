@@ -96,6 +96,8 @@ pub trait Clock {
     fn sleep(&self, ms: u64) -> impl Future<Output = ()>;
     /// Uniform in `[0, 1)`, for heartbeat jitter and backoff.
     fn random(&self) -> f64;
+    /// Fill `bytes` from a cryptographically secure source (cursor handles).
+    fn fill_random(&self, bytes: &mut [u8]);
 }
 
 /// Durable wake-ups. A host keeps at most one pending wake: arming an earlier
@@ -259,6 +261,11 @@ mod tests {
         async fn sleep(&self, _ms: u64) {}
         fn random(&self) -> f64 {
             0.5
+        }
+        fn fill_random(&self, bytes: &mut [u8]) {
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b = u8::try_from(i % 256).unwrap_or(0) ^ 0x5a;
+            }
         }
     }
 
