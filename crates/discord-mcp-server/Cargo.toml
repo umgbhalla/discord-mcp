@@ -1,0 +1,25 @@
+[package]
+name = "discord-mcp-server"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "MCP tool definitions and schemas for Discord MCP"
+
+[features]
+default = ["native"]
+# The rmcp stdio router. Without it only the portable inbox tool contract
+# builds, for the Wasm Worker.
+native = ["dep:rmcp", "dep:tokio", "dep:url", "discord-client/native"]
+
+[dependencies]
+anyhow.workspace = true
+discord-client = { path = "../discord-client", default-features = false }
+rmcp = { workspace = true, features = ["server", "macros", "elicitation"], optional = true }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync"], optional = true }
+url = { version = "2.5.9", optional = true }
+
+[lints]
+workspace = true

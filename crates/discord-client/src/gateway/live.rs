@@ -1,0 +1,277 @@
+//! Wraps the gateway [`State`] for the async tools: waits for READY and
+//! routes gateway commands (member searches) from tools to the connection.
+//! The state itself, and the inbox operations it derives, are portable and
+//! live in [`crate::inbox`].
+
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use anyhow::{Result, bail};
+use rsa::rand_core::{OsRng, RngCore};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot, watch};
+
+pub use crate::inbox::{FoundUser, Unread};
+use crate::{
+    inbox::{Op, State},
+    json::ValueExt,
+    snowflake,
+};
+
+/// Gateway opcode for Request Guild Members.
+const REQUEST_GUILD_MEMBERS: u8 = 8;
+
+pub struct Live {
+    state: Mutex<State>,
+    ready: watch::Sender<bool>,
+    commands: mpsc::UnboundedSender<Value>,
+    member_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+}
+
+impl Live {
+    pub fn new() -> (Self, mpsc::UnboundedReceiver<Value>) {
+        let (commands, command_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                state: Mutex::default(),
+                ready: watch::Sender::new(false),
+                commands,
+                member_requests: Mutex::default(),
+            },
+            command_rx,
+        )
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session ended (logout, other account, disconnect): forget it all.
+    pub fn reset(&self) {
+        self.ready.send_replace(false);
+        *self.state() = State::default();
+    }
+
+    pub fn is_ready(&self) -> bool {
+        *self.ready.borrow()
+    }
+
+    /// Waits until the gateway's READY has been processed.
+    pub async fn wait_ready(&self, timeout: Duration) -> Result<()> {
+        let mut ready = self.ready.subscribe();
+        match tokio::time::timeout(timeout, ready.wait_for(|r| *r)).await {
+            Ok(Ok(_)) => Ok(()),
+            _ => bail!("the Discord gateway didn't become ready in time; try again"),
+        }
+    }
+
+    /// Applies a gateway dispatch event and returns the inbox operations it
+    /// implies.
+    pub fn handle(&self, event: &str, data: &Value) -> Vec<Op> {
+        if event == "GUILD_MEMBERS_CHUNK" {
+            let waiter = data["nonce"]
+                .as_str()
+                .and_then(|nonce| self.member_requests().remove(nonce));
+            if let Some(waiter) = waiter {
+                let _ = waiter.send(data.clone());
+            }
+            return Vec::new();
+        }
+        let ops = self.state().apply(event, data, snowflake::now());
+        if event == "READY" {
+            self.ready.send_replace(true);
+        }
+        ops
+    }
+
+    /// See [`State::unread`].
+    pub fn unread(&self, include_muted: bool) -> Vec<Unread> {
+        self.state().unread(include_muted, snowflake::now())
+    }
+
+    /// See [`State::resolve_mentions`].
+    pub fn resolve_mentions(&self, text: &str) -> String {
+        self.state().resolve_mentions(text)
+    }
+
+    pub fn guild_of(&self, channel_id: &str) -> Option<String> {
+        self.state().guild_of(channel_id)
+    }
+
+    pub fn find_known_users(&self, query: &str) -> Vec<FoundUser> {
+        self.state().find_known_users(query)
+    }
+
+    /// Members of a guild whose username or nickname starts with `query`,
+    /// asked over the gateway as the client's member search does (the REST
+    /// equivalent is closed to user accounts).
+    pub async fn query_members(&self, guild_id: &str, query: &str) -> Result<Vec<FoundUser>> {
+        let nonce = format!("{:x}", OsRng.next_u64());
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.member_requests().insert(nonce.clone(), reply_tx);
+        let command = json!({ "op": REQUEST_GUILD_MEMBERS, "d": {
+            "guild_id": [guild_id], "query": query, "limit": 10, "presences": false, "nonce": nonce,
+        }});
+        if self.commands.send(command).is_err() {
+            self.member_requests().remove(&nonce);
+            bail!("Discord didn't answer the member search in time");
+        }
+        let Ok(Ok(chunk)) = tokio::time::timeout(Duration::from_secs(10), reply_rx).await else {
+            self.member_requests().remove(&nonce);
+            bail!("Discord didn't answer the member search in time");
+        };
+        Ok(chunk["members"]
+            .items()
+            .map(|member| FoundUser {
+                id: member["user"]["id"].string(),
+                username: member["user"]["username"].string(),
+                display_name: member["user"]["global_name"].opt_string(),
+                nick: member["nick"].opt_string(),
+            })
+            .collect())
+    }
+
+    fn member_requests(&self) -> MutexGuard<'_, HashMap<String, oneshot::Sender<Value>>> {
+        self.member_requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracks_unread_users_and_names_from_gateway_events() {
+        let (live, _commands) = Live::new();
+        live.handle(
+            "READY",
+            &json!({
+                "user": {"id": "1"},
+                "users": [{"id": "2", "username": "bob"}],
+                "guilds": [{"id": "10", "properties": {"name": "G"}, "channels": [
+                    {"id": "100", "name": "general", "last_message_id": "500"},
+                    {"id": "101", "name": "quiet", "last_message_id": "600"},
+                ]}],
+                "private_channels": [{"id": "200", "type": 1, "recipient_ids": ["2"], "last_message_id": "700"}],
+                "read_state": {"entries": [
+                    {"id": "100", "last_message_id": "400", "mention_count": 0},
+                    {"id": "101", "last_message_id": "500"},
+                    {"id": "200", "last_message_id": "700"},
+                ]},
+                "user_guild_settings": {"entries": [
+                    {"guild_id": "10", "channel_overrides": [{"channel_id": "101", "muted": true}]},
+                ]},
+            }),
+        );
+        let names = |unread: Vec<Unread>| unread.into_iter().map(|u| u.name).collect::<Vec<_>>();
+        assert_eq!(names(live.unread(false)), ["#general"]);
+        assert_eq!(live.unread(true).len(), 2);
+
+        // A DM mention makes the DM unread and sorts it first.
+        live.handle(
+            "MESSAGE_CREATE",
+            &json!({"id": "800", "channel_id": "200", "author": {"id": "2", "username": "bob"}, "mentions": [{"id": "1"}]}),
+        );
+        let unread = live.unread(false);
+        assert_eq!((unread[0].name.as_str(), unread[0].mentions), ("@bob", 1));
+
+        live.handle(
+            "MESSAGE_ACK",
+            &json!({"channel_id": "200", "message_id": "800"}),
+        );
+        assert_eq!(names(live.unread(false)), ["#general"]);
+        assert_eq!(live.find_known_users("BO")[0].id, "2");
+
+        live.handle(
+            "GUILD_ROLE_CREATE",
+            &json!({"guild_id": "10", "role": {"id": "55", "name": "Miners"}}),
+        );
+        assert_eq!(
+            live.resolve_mentions("hey <@&55> see <#100>, not <@&99> or <3"),
+            "hey @Miners see #general, not <@&99> or <3"
+        );
+    }
+
+    #[test]
+    fn follows_mutes_and_mention_rules() {
+        let (live, _commands) = Live::new();
+        live.handle(
+            "READY",
+            &json!({
+                "user": {"id": "1"},
+                "guilds": [{"id": "10", "properties": {"name": "G"}, "channels": [
+                    {"id": "90", "name": "cat", "type": 4},
+                    {"id": "100", "name": "in-cat", "parent_id": "90", "last_message_id": "500"},
+                    {"id": "101", "name": "big", "last_message_id": "400"},
+                ]}],
+                "merged_members": [[{"user_id": "1", "roles": ["77"]}]],
+                "read_state": {"entries": [
+                    {"id": "100", "last_message_id": "400"},
+                    {"id": "101", "last_message_id": "400"},
+                ]},
+                "user_guild_settings": {"entries": [
+                    {"guild_id": "10", "suppress_everyone": true, "channel_overrides": [
+                        {"channel_id": "90", "muted": true, "mute_config": null},
+                    ]},
+                ]},
+            }),
+        );
+        let names = || {
+            live.unread(false)
+                .into_iter()
+                .map(|u| u.name)
+                .collect::<Vec<_>>()
+        };
+        // Muted through its category.
+        assert_eq!(names(), Vec::<String>::new());
+
+        // A large guild reports new messages as passive updates.
+        live.handle(
+            "PASSIVE_UPDATE_V2",
+            &json!({"guild_id": "10", "updated_channels": [{"id": "101", "last_message_id": "600"}]}),
+        );
+        assert_eq!(names(), ["#big"]);
+
+        // A mute that already ended doesn't count.
+        live.handle(
+            "USER_GUILD_SETTINGS_UPDATE",
+            &json!({"guild_id": "10", "suppress_everyone": true, "channel_overrides": [
+                {"channel_id": "90", "muted": true, "mute_config": {"end_time": "2020-01-01T00:00:00+00:00"}},
+            ]}),
+        );
+        assert_eq!(names().len(), 2);
+
+        // Suppressed @everyone doesn't count; a mention of the user's role does.
+        let message = |id: &str, extra: Value| {
+            let mut message =
+                json!({"id": id, "channel_id": "101", "guild_id": "10", "author": {"id": "2"}});
+            message
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            live.handle("MESSAGE_CREATE", &message);
+        };
+        message("700", json!({"mention_everyone": true}));
+        message("701", json!({"mention_roles": ["77"]}));
+        let big = |live: &Live| {
+            live.unread(false)
+                .into_iter()
+                .find(|u| u.name == "#big")
+                .unwrap()
+                .mentions
+        };
+        assert_eq!(big(&live), 1);
+
+        // An ack without mention_count keeps it.
+        live.handle(
+            "MESSAGE_ACK",
+            &json!({"channel_id": "101", "message_id": "650"}),
+        );
+        assert_eq!(big(&live), 1);
+    }
+}

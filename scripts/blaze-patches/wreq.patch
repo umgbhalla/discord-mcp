@@ -1,0 +1,285 @@
+--- a/vendor/wreq/src/client/body.rs
++++ b/vendor/wreq/src/client/body.rs
+@@ -46,7 +46,7 @@
+         B::Error: Into<BoxError>,
+     {
+         Body(Either::Right(
+-            IntoBytesBody { inner }.map_err(Into::into).boxed(),
++            IntoBytesBody { inner }.map_err(|value| value.into()).boxed(),
+         ))
+     }
+ 
+@@ -96,7 +96,7 @@
+             stream
+                 .map_ok(Bytes::from)
+                 .map_ok(Frame::data)
+-                .map_err(Into::into),
++                .map_err(|value| value.into()),
+         ));
+         Body(Either::Right(body.boxed()))
+     }
+@@ -225,7 +225,7 @@
+         cx: &mut Context,
+     ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+         match ready!(self.project().inner.poll_frame(cx)) {
+-            Some(Ok(f)) => Poll::Ready(Some(Ok(f.map_data(Into::into)))),
++            Some(Ok(f)) => Poll::Ready(Some(Ok(f.map_data(|value| value.into())))),
+             Some(Err(e)) => Poll::Ready(Some(Err(e))),
+             None => Poll::Ready(None),
+         }
+--- a/vendor/wreq/src/client/layer/client.rs
++++ b/vendor/wreq/src/client/layer/client.rs
+@@ -196,7 +196,7 @@
+             ConnectionDescriptor::new(uri, group, proxy, version, tls_options, socket_bind_options)
+         };
+ 
+-        Box::pin(this.send_request(req, descriptor).map_err(Into::into))
++        Box::pin(this.send_request(req, descriptor).map_err(|value| value.into()))
+     }
+ 
+     async fn send_request(
+--- a/vendor/wreq/src/client/layer/timeout/body.rs
++++ b/vendor/wreq/src/client/layer/timeout/body.rs
+@@ -156,7 +156,7 @@
+     B::Error: Into<BoxError>,
+ {
+     Poll::Ready(
+-        ready!(body.poll_frame(cx)).map(|opt| opt.map_err(Error::decode).map_err(Into::into)),
++        ready!(body.poll_frame(cx)).map(|opt| opt.map_err(Error::decode).map_err(|value| value.into())),
+     )
+ }
+ 
+--- a/vendor/wreq/src/client/layer/timeout/future.rs
++++ b/vendor/wreq/src/client/layer/timeout/future.rs
+@@ -55,7 +55,7 @@
+ 
+         // Poll the request after both timers so every pending future registers the
+         // current waker before `ready!` returns.
+-        let response = ready!(this.fut.poll(cx)).map_err(Into::into)?;
++        let response = ready!(this.fut.poll(cx)).map_err(|value| value.into())?;
+ 
+         // Moving the running total timer preserves the original deadline.
+         Poll::Ready(Ok(response.map(|body| {
+--- a/vendor/wreq/src/client/request.rs
++++ b/vendor/wreq/src/client/request.rs
+@@ -894,7 +894,7 @@
+ impl<T: Into<Body>> From<http::Request<T>> for Request {
+     #[inline]
+     fn from(req: http::Request<T>) -> Request {
+-        Request(req.map(Into::into).map(Some))
++        Request(req.map(|value| value.into()).map(Some))
+     }
+ }
+ 
+--- a/vendor/wreq/src/client/response.rs
++++ b/vendor/wreq/src/client/response.rs
+@@ -482,7 +482,7 @@
+ /// to use [`http::Response`], not `wreq::Response`.
+ impl<T: Into<Body>> From<http::Response<T>> for Response {
+     fn from(r: http::Response<T>) -> Response {
+-        let mut res = r.map(Into::into);
++        let mut res = r.map(|value| value.into());
+         let uri = res
+             .extensions_mut()
+             .remove::<RequestUri>()
+--- a/vendor/wreq/src/client/ws.rs
++++ b/vendor/wreq/src/client/ws.rs
+@@ -107,7 +107,7 @@
+         P: IntoIterator,
+         P::Item: Into<Cow<'static, str>>,
+     {
+-        let protocols = protocols.into_iter().map(Into::into).collect();
++        let protocols = protocols.into_iter().map(|value| value.into()).collect();
+         self.protocols = Some(protocols);
+         self
+     }
+--- a/vendor/wreq/src/conn/connector.rs
++++ b/vendor/wreq/src/conn/connector.rs
+@@ -438,7 +438,7 @@
+                 self.connect_auto_proxy(descriptor, proxy)
+                     .await
+                     .map_err(ProxyConnect)
+-                    .map_err(Into::into)
++                    .map_err(|value| value.into())
+             }
+             #[cfg(unix)]
+             Intercepted::Unix(unix_socket) => {
+--- a/vendor/wreq/src/conn/proxy/socks.rs
++++ b/vendor/wreq/src/conn/proxy/socks.rs
+@@ -150,7 +150,7 @@
+     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+         self.inner
+             .poll_ready(cx)
+-            .map_err(Into::into)
++            .map_err(|value| value.into())
+             .map_err(SocksError::ConnectFailed)
+     }
+ 
+@@ -171,7 +171,7 @@
+             // This will return a `tokio::net::TcpStream` if successful.
+             let socket = connecting
+                 .await
+-                .map_err(Into::into)
++                .map_err(|value| value.into())
+                 .map_err(SocksError::ConnectFailed)?;
+ 
+             // Resolve the target address using the provided resolver.
+@@ -182,7 +182,7 @@
+                         .map(|mut s| s.next())
+                         .transpose()
+                         .ok_or(SocksError::DnsFailure)?
+-                        .map_err(Into::into)
++                        .map_err(|value| value.into())
+                         .map_err(SocksError::DnsResolveFailure)?;
+                     socket_addr.set_port(port);
+                     TargetAddr::Ip(socket_addr)
+--- a/vendor/wreq/src/conn/proxy/tunnel.rs
++++ b/vendor/wreq/src/conn/proxy/tunnel.rs
+@@ -115,7 +115,7 @@
+     fn poll_ready(&mut self, cx: &mut task::Context<'_>) -> Poll<Result<(), Self::Error>> {
+         self.inner
+             .poll_ready(cx)
+-            .map_err(Into::into)
++            .map_err(|value| value.into())
+             .map_err(TunnelError::ConnectFailed)
+     }
+ 
+@@ -127,7 +127,7 @@
+             fut: Box::pin(async move {
+                 let conn = connecting
+                     .await
+-                    .map_err(Into::into)
++                    .map_err(|value| value.into())
+                     .map_err(TunnelError::ConnectFailed)?;
+                 tunnel(
+                     conn,
+--- a/vendor/wreq/src/conn/timeout.rs
++++ b/vendor/wreq/src/conn/timeout.rs
+@@ -79,7 +79,7 @@
+ 
+     #[inline]
+     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+-        self.inner.poll_ready(cx).map_err(Into::into)
++        self.inner.poll_ready(cx).map_err(|value| value.into())
+     }
+ 
+     fn call(&mut self, request: Request) -> Self::Future {
+@@ -102,7 +102,7 @@
+         let this = self.project();
+ 
+         match this.future.poll(cx) {
+-            Poll::Ready(result) => return Poll::Ready(result.map_err(Into::into)),
++            Poll::Ready(result) => return Poll::Ready(result.map_err(|value| value.into())),
+             Poll::Pending => {}
+         }
+ 
+--- a/vendor/wreq/src/dns/gai/compio.rs
++++ b/vendor/wreq/src/dns/gai/compio.rs
+@@ -55,7 +55,7 @@
+             this.call(name)
+                 .await
+                 .map(|addrs| Box::new(addrs) as Addrs)
+-                .map_err(Into::into)
++                .map_err(|value| value.into())
+         })
+     }
+ }
+--- a/vendor/wreq/src/dns/gai/tokio.rs
++++ b/vendor/wreq/src/dns/gai/tokio.rs
+@@ -55,7 +55,7 @@
+             this.call(name)
+                 .await
+                 .map(|addrs| Box::new(addrs) as Addrs)
+-                .map_err(Into::into)
++                .map_err(|value| value.into())
+         })
+     }
+ }
+--- a/vendor/wreq/src/dns/resolve.rs
++++ b/vendor/wreq/src/dns/resolve.rs
+@@ -112,7 +112,7 @@
+         self.resolver
+             .resolve(name)
+             .map_err(DnsError as _)
+-            .map_err(Into::into)
++            .map_err(|value| value.into())
+     }
+ }
+ 
+--- a/vendor/wreq/src/error.rs
++++ b/vendor/wreq/src/error.rs
+@@ -48,7 +48,7 @@
+         Error {
+             inner: Box::new(Inner {
+                 kind,
+-                source: source.map(Into::into),
++                source: source.map(|value| value.into()),
+                 uri: None,
+             }),
+         }
+--- a/vendor/wreq/src/lib.rs
++++ b/vendor/wreq/src/lib.rs
+@@ -1,4 +1,4 @@
+-#![deny(unused)]
++#![warn(unused)]
+ #![deny(unsafe_code)]
+ #![deny(missing_docs)]
+ #![cfg_attr(test, deny(warnings))]
+--- a/vendor/wreq/src/tls/conn/service.rs
++++ b/vendor/wreq/src/tls/conn/service.rs
+@@ -40,7 +40,7 @@
+ 
+     #[inline]
+     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+-        self.http.poll_ready(cx).map_err(Into::into)
++        self.http.poll_ready(cx).map_err(|value| value.into())
+     }
+ 
+     fn call(&mut self, uri: Uri) -> Self::Future {
+@@ -48,7 +48,7 @@
+         let tls = self.tls.clone();
+ 
+         let f = async move {
+-            let conn = connect.await.map_err(Into::into)?;
++            let conn = connect.await.map_err(|value| value.into())?;
+ 
+             // Early return if it is not a tls scheme
+             if uri.scheme() != Some(&Scheme::HTTPS) {
+@@ -76,7 +76,7 @@
+ 
+     #[inline]
+     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+-        self.http.poll_ready(cx).map_err(Into::into)
++        self.http.poll_ready(cx).map_err(|value| value.into())
+     }
+ 
+     fn call(&mut self, descriptor: ConnectionDescriptor) -> Self::Future {
+@@ -85,7 +85,7 @@
+         let tls = self.tls.clone();
+ 
+         let f = async move {
+-            let conn = connect.await.map_err(Into::into)?;
++            let conn = connect.await.map_err(|value| value.into())?;
+ 
+             // Early return if it is not a tls scheme
+             if uri.is_http() {
+@@ -114,7 +114,7 @@
+ 
+     #[inline]
+     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+-        self.http.poll_ready(cx).map_err(Into::into)
++        self.http.poll_ready(cx).map_err(|value| value.into())
+     }
+ 
+     fn call(&mut self, conn: EstablishedConn<IO>) -> Self::Future {
+--- a/vendor/wreq/src/tls/trust/parse.rs
++++ b/vendor/wreq/src/tls/trust/parse.rs
+@@ -60,7 +60,7 @@
+ {
+     certs
+         .into_iter()
+-        .map(Into::into)
++        .map(|value| value.into())
+         .filter_map(move |data| match data.with_parser(parser) {
+             Ok(cert) => Some(cert),
+             Err(_err) => {

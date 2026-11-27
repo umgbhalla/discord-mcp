@@ -134,6 +134,7 @@ pub async fn fetch_build_number(http: &wreq::Client) -> u64 {
         Ok(Ok(Some(build_number))) => build_number,
         other => {
             tracing::warn!(
+            target: "discord_mcp::browser",
                 ?other,
                 "could not read Discord's build number, using {FALLBACK_BUILD_NUMBER}"
             );
@@ -211,14 +212,14 @@ impl Identity {
     }
 
     /// The `properties` of a gateway IDENTIFY.
-    pub const fn gateway_properties(&self) -> &Value {
-        &self.gateway_properties
+    pub fn gateway_properties(&self) -> Value {
+        self.gateway_properties.clone()
     }
 
     /// The gateway's Update Time Spent Session ID payload: the analytics
     /// heartbeat session this launch reports in `X-Super-Properties`.
-    pub const fn time_spent_session(&self) -> &Value {
-        &self.time_spent_session
+    pub fn time_spent_session(&self) -> Value {
+        self.time_spent_session.clone()
     }
 
     /// Headers of an API request from the web app at `referer`.

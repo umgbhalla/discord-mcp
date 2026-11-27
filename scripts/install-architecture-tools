@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: $0 <bin-directory>" >&2
+    exit 2
+fi
+
+tools_dir=$1
+deslop_version=0.1.6
+analyzer_version=2026-11-23
+
+case "$(uname -s):$(uname -m)" in
+    Darwin:arm64)
+        deslop_target=aarch64-apple-darwin
+        analyzer_target=aarch64-apple-darwin
+        deslop_sha=89edf592c791059a00441b29676dff734e0ff94ba0e7b355b72e6208641096ae
+        analyzer_sha=9d996784c9bc811642edd9d993c8c85e12c7111463a8e426d5e74c27da1bc0a5
+        ;;
+    Linux:x86_64)
+        deslop_target=x86_64-unknown-linux-musl
+        analyzer_target=x86_64-unknown-linux-gnu
+        deslop_sha=64a6b59c249188c2b2d69e0eb9e1298afe8f7321bdf9313640ea54e1f423a236
+        analyzer_sha=99748126069cc1360e2729e45ae7b563a2b885def41c0d600de8e5977a7adf13
+        ;;
+    *)
+        echo "Pinned architecture tools are available here for Apple Silicon and Linux x86-64." >&2
+        exit 2
+        ;;
+esac
+
+download_dir=$(mktemp -d)
+trap 'rm -rf "$download_dir"' 0
+
+download() {
+    curl --fail --silent --show-error --location --retry 3 "$1" -o "$download_dir/$2"
+    (
+        cd "$download_dir"
+        if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$3" "$2" | sha256sum -c -
+        else
+            printf '%s  %s\n' "$3" "$2" | shasum -a 256 -c -
+        fi
+    )
+}
+
+deslop_archive=deslop-please-${deslop_target}-v${deslop_version}.tar.gz
+analyzer_archive=rust-analyzer-${analyzer_target}.gz
+download "https://github.com/deterministic-machines/deslop-please/releases/download/v$deslop_version/$deslop_archive" "$deslop_archive" "$deslop_sha"
+download "https://github.com/rust-lang/rust-analyzer/releases/download/$analyzer_version/$analyzer_archive" "$analyzer_archive" "$analyzer_sha"
+
+tar -xOf "$download_dir/$deslop_archive" deslop-please > "$download_dir/deslop-please"
+gzip -dc "$download_dir/$analyzer_archive" > "$download_dir/rust-analyzer"
+mkdir -p "$tools_dir"
+install -m 755 "$download_dir/deslop-please" "$download_dir/rust-analyzer" "$tools_dir"

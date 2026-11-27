@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wreq::ws::message::Message;
 
-use crate::discord::Discord;
+use crate::{credentials, transport::Transport};
 
 const GATEWAY: &str = "wss://remote-auth-gateway.discord.gg/?v=2";
 
@@ -30,11 +30,11 @@ pub enum Step {
 
 /// Runs one QR login session to completion and returns the token.
 /// The gateway closes the session after ~2.5 minutes without a scan.
-pub async fn login(discord: &Discord, mut on_step: impl FnMut(Step)) -> Result<String> {
+pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Result<String> {
     let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut OsRng, 2048)).await??;
     let public_key = key.to_public_key().to_public_key_der()?;
 
-    let mut ws = discord
+    let mut ws = transport
         .websocket(GATEWAY)
         .await
         .context("could not reach Discord's remote auth gateway")?;
@@ -105,11 +105,11 @@ pub async fn login(discord: &Discord, mut on_step: impl FnMut(Step)) -> Result<S
                     .as_str()
                     .context("remote auth gateway sent no ticket")?;
                 let _ = ws.close(1000u16, "").await;
-                let encrypted = discord
+                let encrypted = transport
                     .exchange_remote_auth_ticket(&fingerprint, ticket)
                     .await?;
                 let token = String::from_utf8(decrypt(&key, &Value::String(encrypted))?)?;
-                return crate::token::clean(&token);
+                return credentials::clean(&token);
             }
             "cancel" => bail!("login was cancelled on the phone"),
             _ => {}

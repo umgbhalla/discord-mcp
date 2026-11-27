@@ -1,0 +1,28 @@
+name = "discord-mcp-reader"
+main = "build/index.js"
+compatibility_date = "2026-11-26"
+
+[build]
+command = "worker-build --release --locked"
+
+[[durable_objects.bindings]]
+name = "ACCOUNT_READS"
+class_name = "AccountReads"
+
+[[durable_objects.bindings]]
+name = "ACCOUNT_INBOX"
+class_name = "AccountInbox"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AccountReads"]
+
+# Additive: the inbox gets its own namespace; AccountReads is untouched.
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["AccountInbox"]
+
+[vars]
+# Lists discord_inbox, discord_inbox_history and discord_inbox_search.
+# Also set DISCORD_ACCOUNT_ID to the account the DISCORD_TOKEN belongs to.
+INBOX_ENABLED = "false"

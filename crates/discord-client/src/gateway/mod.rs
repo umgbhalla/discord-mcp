@@ -2,22 +2,32 @@
 //! transport compression, the web app's capabilities, heartbeats, resume
 //! after drops, and a fresh identify when Discord ends the session. It
 //! connects on the first tool call and stays until `discord_disconnect`, a
-//! token change, or exit. Events feed [`crate::live::Live`].
+//! token change, or exit. Events feed [`live::Live`].
 //! <https://docs.discord.food/gateway/using-gateway>
 
-use std::{sync::Arc, time::Duration};
+mod live;
+
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use flate2::{Decompress, FlushDecompress};
 use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
-use tokio::{sync::watch, time::Instant};
+use tokio::{
+    sync::{mpsc, watch},
+    time::Instant,
+};
 use wreq::ws::{
     WebSocket,
     message::{CloseCode, CloseFrame, Message},
 };
 
-use crate::{discord::Discord, token};
+use self::live::Live;
+pub use self::live::{FoundUser, Unread};
+use crate::{credentials::Credentials, inbox::Inbox, transport::Transport};
 
 const GATEWAY: &str = "wss://gateway.discord.gg";
 const QUERY: &str = "/?encoding=json&v=9&compress=zlib-stream";
@@ -28,6 +38,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// The web client's quality-of-service heartbeat version.
 const QOS_VERSION: u64 = 31;
 const TIME_SPENT_INTERVAL: Duration = Duration::from_mins(30);
+const READY_TIMEOUT: Duration = Duration::from_secs(20);
 
 mod op {
     pub const DISPATCH: u64 = 0;
@@ -58,10 +69,11 @@ struct Session {
     seq: Option<u64>,
 }
 
-/// What the user wants: a token, and whether to be connected.
+/// Inputs watched by the connection task.
 struct Wants {
     token: watch::Receiver<Option<String>>,
     online: watch::Receiver<bool>,
+    commands: mpsc::UnboundedReceiver<Value>,
 }
 
 enum End {
@@ -81,65 +93,153 @@ enum End {
 #[error("gateway closed with code {0}")]
 struct Closed(u16);
 
-pub fn spawn(discord: Arc<Discord>) {
-    tokio::spawn(run(discord));
+pub(crate) struct Gateway {
+    live: Live,
+    inbox: Arc<Inbox>,
+    online: watch::Sender<bool>,
+    commands: Mutex<Option<mpsc::UnboundedReceiver<Value>>>,
 }
 
-async fn run(discord: Arc<Discord>) {
-    let mut wants = Wants {
-        token: discord.subscribe_token(),
-        online: discord.subscribe_online(),
-    };
-    let mut session = Session::default();
-    let mut backoff = Duration::from_secs(1);
-    loop {
-        let token = wants.token.borrow_and_update().clone();
-        let Some(token) = token.filter(|_| *wants.online.borrow_and_update()) else {
-            session = Session::default();
-            let changed = tokio::select! {
-                changed = wants.token.changed() => changed,
-                changed = wants.online.changed() => changed,
-            };
-            if changed.is_err() {
-                return;
-            }
-            continue;
-        };
+impl Gateway {
+    pub fn new(inbox: Arc<Inbox>) -> Self {
+        let (live, commands) = Live::new();
+        Self {
+            live,
+            inbox,
+            online: watch::Sender::new(false),
+            commands: Mutex::new(Some(commands)),
+        }
+    }
 
-        let started = Instant::now();
-        match connect(&discord, token.clone(), &mut session, &mut wants).await {
-            Ok(End::Reconnect) => tracing::debug!("gateway reconnecting"),
-            Ok(End::ReconnectNow) => continue,
-            Ok(End::Throttled) => {
-                tracing::warn!(
-                    "too many Discord sessions open; close some clients. Retrying in a minute"
-                );
-                backoff = MAX_BACKOFF;
-            }
-            Ok(End::Stopped) => {
-                session = Session::default();
-                discord.live.reset();
-                continue;
-            }
-            Ok(End::AuthFailed) => {
-                tracing::warn!("gateway rejected the token; log in again");
-                session = Session::default();
-                discord.live.reset();
-                discord.forget_token(&token);
-                continue;
-            }
-            Err(e) => tracing::warn!("gateway connection failed: {e:#}"),
+    pub fn start(self: &Arc<Self>, transport: Arc<Transport>, credentials: Arc<Credentials>) {
+        let commands = self
+            .commands
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(commands) = commands {
+            let wants = Wants {
+                token: credentials.subscribe(),
+                online: self.online.subscribe(),
+                commands,
+            };
+            tokio::spawn(self.clone().run(transport, credentials, wants));
         }
-        if started.elapsed() > MAX_BACKOFF {
-            backoff = Duration::from_secs(1);
+    }
+
+    pub fn set_online(&self, online: bool) {
+        self.online
+            .send_if_modified(|current| std::mem::replace(current, online) != online);
+    }
+
+    pub fn guild_of(&self, channel_id: &str) -> Option<String> {
+        self.live.guild_of(channel_id)
+    }
+
+    pub async fn unread(&self, include_muted: bool) -> Result<Vec<Unread>> {
+        self.live.wait_ready(READY_TIMEOUT).await?;
+        Ok(self.live.unread(include_muted))
+    }
+
+    pub async fn find_users(&self, query: &str, guild_id: Option<&str>) -> Result<Vec<FoundUser>> {
+        self.live.wait_ready(READY_TIMEOUT).await?;
+        let mut users = self.live.find_known_users(query);
+        if let Some(guild_id) = guild_id {
+            for member in self.live.query_members(guild_id, query).await? {
+                if !users.iter().any(|user| user.id == member.id) {
+                    users.push(member);
+                }
+            }
         }
-        tokio::time::sleep(backoff.mul_f64(0.5 + jitter())).await;
-        backoff = (backoff * 2).min(MAX_BACKOFF);
+        Ok(users)
+    }
+
+    /// Names role and channel mentions, with a short wait after connecting.
+    pub async fn resolve_mentions(&self, texts: Vec<&mut String>) {
+        if !texts.iter().any(|t| t.contains("<@&") || t.contains("<#")) {
+            return;
+        }
+        if !self.live.is_ready() {
+            let _ = self.live.wait_ready(Duration::from_secs(5)).await;
+        }
+        for text in texts {
+            *text = self.live.resolve_mentions(text);
+        }
+    }
+
+    async fn run(
+        self: Arc<Self>,
+        transport: Arc<Transport>,
+        credentials: Arc<Credentials>,
+        mut wants: Wants,
+    ) {
+        let mut session = Session::default();
+        let mut backoff = Duration::from_secs(1);
+        loop {
+            let token = wants.token.borrow_and_update().clone();
+            let Some(token) = token.filter(|_| *wants.online.borrow_and_update()) else {
+                session = Session::default();
+                let changed = tokio::select! {
+                    changed = wants.token.changed() => changed,
+                    changed = wants.online.changed() => changed,
+                };
+                if changed.is_err() {
+                    return;
+                }
+                continue;
+            };
+
+            let started = Instant::now();
+            let ended = connect(
+                &transport,
+                &credentials,
+                (&self.live, &self.inbox),
+                token.clone(),
+                &mut session,
+                &mut wants,
+            )
+            .await;
+            self.inbox.disconnected();
+            match ended {
+                Ok(End::Reconnect) => {
+                    tracing::debug!(target: "discord_mcp::gateway", "gateway reconnecting");
+                }
+                Ok(End::ReconnectNow) => continue,
+                Ok(End::Throttled) => {
+                    tracing::warn!(target: "discord_mcp::gateway",
+                        "too many Discord sessions open; close some clients. Retrying in a minute"
+                    );
+                    backoff = MAX_BACKOFF;
+                }
+                Ok(End::Stopped) => {
+                    session = Session::default();
+                    self.live.reset();
+                    continue;
+                }
+                Ok(End::AuthFailed) => {
+                    tracing::warn!(target: "discord_mcp::gateway", "gateway rejected the token; log in again");
+                    session = Session::default();
+                    self.live.reset();
+                    credentials.reject(&token);
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(target: "discord_mcp::gateway", "gateway connection failed: {e:#}");
+                }
+            }
+            if started.elapsed() > MAX_BACKOFF {
+                backoff = Duration::from_secs(1);
+            }
+            tokio::time::sleep(backoff.mul_f64(0.5 + jitter())).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
     }
 }
 
 async fn connect(
-    discord: &Discord,
+    transport: &Transport,
+    credentials: &Credentials,
+    (live, inbox): (&Live, &Inbox),
     token: String,
     session: &mut Session,
     wants: &mut Wants,
@@ -149,9 +249,12 @@ async fn connect(
         _ => GATEWAY,
     };
     let mut connection = Connection {
-        ws: discord.websocket(&format!("{base}{QUERY}")).await?,
+        ws: transport.websocket(&format!("{base}{QUERY}")).await?,
         inflater: Inflater::new(),
-        discord,
+        transport,
+        credentials,
+        live,
+        inbox,
         token,
     };
     let interval = connection.hello().await?;
@@ -162,7 +265,10 @@ async fn connect(
 struct Connection<'a> {
     ws: WebSocket,
     inflater: Inflater,
-    discord: &'a Discord,
+    transport: &'a Transport,
+    credentials: &'a Credentials,
+    live: &'a Live,
+    inbox: &'a Inbox,
     token: String,
 }
 
@@ -190,7 +296,7 @@ impl Connection<'_> {
         let identify = json!({
             "token": self.token,
             "capabilities": CAPABILITIES,
-            "properties": self.discord.gateway_properties().await,
+            "properties": self.transport.gateway_properties().await,
             // "unknown" lets Discord apply the user's saved status.
             "presence": { "status": "unknown", "since": 0, "activities": [], "afk": false },
             "compress": false,
@@ -205,7 +311,6 @@ impl Connection<'_> {
         wants: &mut Wants,
         interval: Duration,
     ) -> Result<End> {
-        let mut commands = self.discord.live.command_rx.lock().await;
         let mut next_heartbeat = Instant::now() + interval.mul_f64(jitter());
         let mut time_spent =
             tokio::time::interval_at(Instant::now() + TIME_SPENT_INTERVAL, TIME_SPENT_INTERVAL);
@@ -233,7 +338,8 @@ impl Connection<'_> {
                         return Ok(self.stop().await);
                     }
                 }
-                Some(command) = commands.recv(), if self.discord.live.is_ready() => {
+                Some(command) = wants.commands.recv(), if self.live.is_ready() => {
+                    tracing::debug!(target: "discord_mcp::gateway", "send op {}", command["op"]);
                     self.ws.send(Message::text(command.to_string())).await?;
                 }
                 payload = self.read() => {
@@ -263,7 +369,11 @@ impl Connection<'_> {
                     self.on_ready(data, session);
                     self.update_time_spent(session).await?;
                 }
-                self.discord.live.handle(event, data);
+                let ops = self.live.handle(event, data);
+                self.inbox.dispatch(payload["s"].as_u64(), &ops);
+                if event == "RESUMED" {
+                    self.inbox.resumed();
+                }
             }
             Some(op::HEARTBEAT) => self.heartbeat(session).await?,
             Some(op::RECONNECT) => return Ok(Some(End::ReconnectNow)),
@@ -282,14 +392,11 @@ impl Connection<'_> {
     fn on_ready(&mut self, ready: &Value, session: &mut Session) {
         session.id = ready["session_id"].as_str().map(str::to_owned);
         session.resume_url = ready["resume_gateway_url"].as_str().map(str::to_owned);
-        tracing::info!("gateway ready");
+        tracing::info!(target: "discord_mcp::gateway", "gateway ready");
         // Discord may hand out a new token (AUTH_TOKEN_REFRESH capability).
         if let Some(refreshed) = ready["auth_token"].as_str() {
             refreshed.clone_into(&mut self.token);
-            if let Err(e) = token::store(&self.token) {
-                tracing::warn!("{e:#}");
-            }
-            self.discord.set_token(Some(self.token.clone()));
+            self.credentials.refresh(&self.token);
         }
     }
 
@@ -304,7 +411,7 @@ impl Connection<'_> {
     /// Reports the analytics session, on connect and every 30 minutes, each
     /// time followed by a heartbeat as the web client does.
     async fn update_time_spent(&mut self, session: &Session) -> Result<()> {
-        let payload = self.discord.time_spent_session().await.clone();
+        let payload = self.transport.time_spent_session().await;
         self.send(op::UPDATE_TIME_SPENT_SESSION_ID, payload).await?;
         self.heartbeat(session).await
     }
@@ -321,6 +428,7 @@ impl Connection<'_> {
     }
 
     async fn send(&mut self, op: u64, data: Value) -> Result<()> {
+        tracing::debug!(target: "discord_mcp::gateway", "send op {op}");
         let payload = json!({ "op": op, "d": data });
         self.ws.send(Message::text(payload.to_string())).await?;
         Ok(())

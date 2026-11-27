@@ -1,0 +1,50 @@
+--- a/vendor/btls/Cargo.toml
++++ b/vendor/btls/Cargo.toml
+@@ -88,7 +88,6 @@
+ 
+ [dependencies.btls-sys]
+ version = "0.5.6"
+-path = "../btls-sys"
+ 
+ [dependencies.foreign-types]
+ version = "0.5"
+--- a/vendor/btls/src/ssl/callbacks.rs
++++ b/vendor/btls/src/ssl/callbacks.rs
+@@ -289,7 +289,7 @@
+     F: Fn(
+             &SslRef,
+             &mut [u8; 16],
+-            &mut [u8; ffi::EVP_MAX_IV_LENGTH as usize],
++            &mut [u8; super::TICKET_IV_LENGTH],
+             &mut CipherCtxRef,
+             &mut HmacCtxRef,
+             bool,
+@@ -313,7 +313,7 @@
+     // SAFETY: the callback provides 16 bytes iv
+     //
+     // https://github.com/google/boringssl/blob/main/ssl/ssl_session.cc#L331
+-    let iv = unsafe { to_uninit(iv.cast::<[u8; ffi::EVP_MAX_IV_LENGTH as usize]>()) };
++    let iv = unsafe { to_uninit(iv.cast::<[u8; super::TICKET_IV_LENGTH]>()) };
+ 
+     // When encrypting a new ticket, encrypt will be one.
+     let encrypt = encrypt == 1;
+--- a/vendor/btls/src/ssl/mod.rs
++++ b/vendor/btls/src/ssl/mod.rs
+@@ -117,6 +117,8 @@
+ 
+ mod async_callbacks;
+ mod bio;
++const TICKET_IV_LENGTH: usize = ffi::EVP_MAX_IV_LENGTH as usize;
++
+ mod callbacks;
+ mod connector;
+ #[cfg(feature = "credential")]
+@@ -1263,7 +1265,7 @@
+         F: Fn(
+                 &SslRef,
+                 &mut [u8; 16],
+-                &mut [u8; ffi::EVP_MAX_IV_LENGTH as usize],
++                &mut [u8; TICKET_IV_LENGTH],
+                 &mut CipherCtxRef,
+                 &mut HmacCtxRef,
+                 bool,

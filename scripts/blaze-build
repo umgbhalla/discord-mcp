@@ -1,0 +1,348 @@
+#!/bin/sh
+set -eu
+
+# Local build with the pinned Blaze release. This does not install a
+# Cargo wrapper and keeps Blaze state, vendored sources, and build output in a
+# stable cache tree outside the source checkout.
+
+SCRIPT_DIR=$(CDPATH= cd "$(dirname "$0")" && pwd -P)
+REPO_ROOT=$(CDPATH= cd "$SCRIPT_DIR/.." && pwd -P)
+
+BLAZE_VERSION=0.20261105.4
+BLAZE_TAG=v0.20261105.4
+BLAZE_TARGET=aarch64-apple-darwin
+BLAZE_ASSET="blaze-v${BLAZE_VERSION}-${BLAZE_TARGET}.tar.gz"
+BLAZE_SHA256=27da522a507cba1716ecbfbf91fc99546956b6a6f9da21c608539bb70c0da45b
+LIBRARY_ASSET=library-7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691.tar.xz
+LIBRARY_SHA256=40a13e0d66c8afdb86aeab3ae6c9d47477c9fa9a6179f33924a90cb2fd36c80f
+LIBRARY_DIGEST=7583968753f8b40892d4906a9627af6870a73eb90525c9f0712cd843cc621691
+CMAKE_VERSION=4.5.1
+CMAKE_ASSET="cmake-${CMAKE_VERSION}-macos-universal.tar.gz"
+CMAKE_SHA256=e1fb288543e4eb2a410e385ecebc64323bda51f0205782f2b094ccd5d572ca2d
+
+PROFILE_ARGS=
+PROFILE_DIR=debug
+case "$#" in
+    0) ;;
+    2)
+        if [ "$1" = "--profile" ] && [ "$2" = "dev-fast" ]; then
+            PROFILE_ARGS='--profile dev-fast'
+            PROFILE_DIR=dev-fast
+        else
+            printf 'usage: %s [--profile dev-fast]\n' "$0" >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf 'usage: %s [--profile dev-fast]\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+CACHE_BASE=${XDG_CACHE_HOME:-${HOME:?HOME must be set}/.cache}
+CACHE_BASE=${DISCORD_MCP_BLAZE_ROOT:-${CACHE_BASE}/discord-mcp/blaze-v${BLAZE_VERSION}}
+REPO_KEY=$(printf '%s' "$REPO_ROOT" | shasum -a 256 | awk '{print substr($1, 1, 16)}')
+CACHE_ROOT="$CACHE_BASE/$REPO_KEY"
+mkdir -p "$CACHE_ROOT"
+CACHE_ROOT=$(CDPATH= cd "$CACHE_ROOT" && pwd -P)
+
+ASSET_DIR="$CACHE_ROOT/assets"
+TOOLS_DIR="$CACHE_ROOT/tools"
+WORKSPACE="$CACHE_ROOT/workspace"
+PATCHED_ROOT="$WORKSPACE/.native-tools/patched"
+CARGO_HOME="$CACHE_ROOT/cargo-home"
+BLAZE_HOME="$CACHE_ROOT/blaze-home"
+BLAZE_DIR="$TOOLS_DIR/blaze-v${BLAZE_VERSION}-${BLAZE_TARGET}"
+BLAZE_BIN="$BLAZE_DIR/blaze"
+BLAZE_ARCHIVE="$ASSET_DIR/$BLAZE_ASSET"
+LIBRARY_ARCHIVE="$ASSET_DIR/$LIBRARY_ASSET"
+LIBRARY_ROOT="$TOOLS_DIR/library-$LIBRARY_DIGEST"
+LIBRARY_DIR="$LIBRARY_ROOT/library"
+CMAKE_ARCHIVE="$ASSET_DIR/$CMAKE_ASSET"
+CMAKE_APP="$WORKSPACE/.native-tools/CMake.app"
+CMAKE_BIN="$CMAKE_APP/Contents/bin/cmake"
+STAMP_FILE="$WORKSPACE/.native-tools/vendor.stamp"
+PATCHED_LOCK="$WORKSPACE/.native-tools/Cargo.lock.patched"
+BASE_METADATA="$WORKSPACE/.native-tools/metadata.before-path-patches.json"
+PATCHED_METADATA="$WORKSPACE/.native-tools/metadata.after-path-patches.json"
+LOCK_FILE="$CACHE_ROOT/build.lock"
+PARTIAL_FILE=
+CMAKE_TMP=
+trap 'rm -f "${PARTIAL_FILE-}"; if [ -n "${CMAKE_TMP-}" ]; then rm -rf "$CMAKE_TMP"; fi' EXIT HUP INT TERM
+
+fail() {
+    printf 'blaze-build: %s\n' "$*" >&2
+    exit 1
+}
+
+fetch_pinned() {
+    url=$1
+    expected=$2
+    output=$3
+    mkdir -p "$(dirname "$output")"
+
+    verified="${output}.verified-sha256"
+    if [ -f "$output" ] && [ -f "$verified" ] && [ "$(cat "$verified")" = "$expected" ]; then
+        return
+    fi
+    if [ -f "$output" ]; then
+        actual=$(shasum -a 256 "$output" | awk '{print $1}')
+        if [ "$actual" = "$expected" ]; then
+            printf '%s\n' "$expected" > "$verified"
+            return
+        fi
+        rm -f "$output" "$verified"
+    fi
+
+    PARTIAL_FILE="${output}.partial.$$"
+    curl --fail --location --silent --show-error "$url" -o "$PARTIAL_FILE"
+    actual=$(shasum -a 256 "$PARTIAL_FILE" | awk '{print $1}')
+    if [ "$actual" != "$expected" ]; then
+        rm -f "$PARTIAL_FILE"
+        PARTIAL_FILE=
+        fail "checksum mismatch for $(basename "$output")"
+    fi
+    mv "$PARTIAL_FILE" "$output"
+    printf '%s\n' "$expected" > "$verified"
+    PARTIAL_FILE=
+}
+
+check_host() {
+    [ "$(uname -s)" = Darwin ] || fail "this pinned binary is for macOS"
+    [ "$(uname -m)" = arm64 ] || fail "this pinned binary is for Apple Silicon"
+    command -v curl >/dev/null 2>&1 || fail "curl is required"
+    command -v rsync >/dev/null 2>&1 || fail "rsync is required"
+    command -v shasum >/dev/null 2>&1 || fail "shasum is required"
+    command -v python3 >/dev/null 2>&1 || fail "python3 is required"
+    command -v cargo >/dev/null 2>&1 || fail "Cargo is required for locked vendoring"
+}
+
+check_host
+
+# Python owns the advisory lock while the shell build runs. subprocess closes
+# the lock descriptor, so the detached Blaze daemon cannot keep the lock open.
+if [ "${DISCORD_MCP_BLAZE_LOCK_HELD-}" != 1 ]; then
+    exec python3 - "$LOCK_FILE" "$SCRIPT_DIR/blaze-build" "$@" <<'PY'
+import fcntl
+import os
+import subprocess
+import sys
+
+lock_path, script, *args = sys.argv[1:]
+os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+with open(lock_path, "a+b") as lock:
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+    env = dict(os.environ, DISCORD_MCP_BLAZE_LOCK_HELD="1")
+    result = subprocess.run(["/bin/sh", script, *args], env=env)
+    raise SystemExit(result.returncode)
+PY
+fi
+
+mkdir -p "$ASSET_DIR" "$TOOLS_DIR" "$WORKSPACE" "$WORKSPACE/.native-tools" "$CARGO_HOME"
+
+# A private CARGO_HOME prevents this build from reading or changing the user's
+# Cargo config. The build also clears wrapper variables before invoking Blaze.
+if [ -f "$CARGO_HOME/config.toml" ] || [ -f "$CARGO_HOME/config" ]; then
+    fail "unexpected Cargo config in the isolated cache: $CARGO_HOME"
+fi
+unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
+
+fetch_pinned \
+    "https://github.com/indexable-inc/blaze/releases/download/${BLAZE_TAG}/${BLAZE_ASSET}" \
+    "$BLAZE_SHA256" "$BLAZE_ARCHIVE"
+fetch_pinned \
+    "https://github.com/indexable-inc/blaze/releases/download/${BLAZE_TAG}/${LIBRARY_ASSET}" \
+    "$LIBRARY_SHA256" "$LIBRARY_ARCHIVE"
+fetch_pinned \
+    "https://github.com/Kitware/CMake/releases/download/v${CMAKE_VERSION}/${CMAKE_ASSET}" \
+    "$CMAKE_SHA256" "$CMAKE_ARCHIVE"
+
+if [ ! -f "$LIBRARY_DIR/Cargo.toml" ] || [ ! -f "$LIBRARY_DIR/DIGEST" ] || [ "$(tr -d '[:space:]' < "$LIBRARY_DIR/DIGEST" 2>/dev/null || true)" != "$LIBRARY_DIGEST" ]; then
+    rm -rf "$LIBRARY_ROOT"
+    mkdir -p "$LIBRARY_ROOT"
+    tar -xJf "$LIBRARY_ARCHIVE" -C "$LIBRARY_ROOT"
+fi
+[ -f "$LIBRARY_DIR/Cargo.toml" ] || fail "Blaze library archive did not contain library/Cargo.toml"
+[ "$(tr -d '[:space:]' < "$LIBRARY_DIR/DIGEST")" = "$LIBRARY_DIGEST" ] || fail "Blaze library digest does not match the pinned release"
+
+if [ ! -x "$BLAZE_BIN" ]; then
+    rm -rf "$BLAZE_DIR"
+    tar -xzf "$BLAZE_ARCHIVE" -C "$TOOLS_DIR"
+fi
+[ -x "$BLAZE_BIN" ] || fail "Blaze archive did not contain $BLAZE_BIN"
+
+if [ ! -x "$CMAKE_BIN" ] || ! "$CMAKE_BIN" --version | sed -n '1p' | grep -F "cmake version $CMAKE_VERSION" >/dev/null; then
+    rm -rf "$CMAKE_APP"
+    CMAKE_TMP=$(mktemp -d "$WORKSPACE/.native-tools/cmake.XXXXXX")
+    tar -xzf "$CMAKE_ARCHIVE" -C "$CMAKE_TMP"
+    CMAKE_SOURCE=$(find "$CMAKE_TMP" -type d -name CMake.app -prune -print | sed -n '1p')
+    [ -n "$CMAKE_SOURCE" ] || fail "CMake archive did not contain CMake.app"
+    cp -R "$CMAKE_SOURCE" "$CMAKE_APP"
+    rm -rf "$CMAKE_TMP"
+fi
+[ -x "$CMAKE_BIN" ] || fail "CMake executable is missing from $CMAKE_APP"
+
+mkdir -p "$WORKSPACE/src" "$WORKSPACE/crates"
+rsync -ac --delete "$REPO_ROOT/src/" "$WORKSPACE/src/"
+rsync -ac --delete "$REPO_ROOT/crates/" "$WORKSPACE/crates/"
+if [ -f "$REPO_ROOT/README.md" ]; then
+    rsync -a "$REPO_ROOT/README.md" "$WORKSPACE/README.md"
+fi
+
+awk '
+    /^\[workspace\.metadata\.blaze\]$/ { in_blaze = 1; next }
+    /^\[/ { in_blaze = 0 }
+    in_blaze && $0 == "version = \"0.20261105.4\"" { found = 1 }
+    END { exit !found }
+' "$REPO_ROOT/Cargo.toml" || fail "Cargo.toml must pin Blaze ${BLAZE_VERSION}"
+
+(
+    cd "$REPO_ROOT"
+    version_output=$("$BLAZE_BIN" --version 2>&1)
+    case "$version_output" in
+        "blaze ${BLAZE_VERSION} "*) ;;
+        *) fail "unexpected Blaze version: $version_output" ;;
+    esac
+)
+
+vendor_fingerprint() {
+    python3 - "$REPO_ROOT" "$BLAZE_VERSION" "$CMAKE_VERSION" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+inputs = [root / "Cargo.toml", root / "Cargo.lock"]
+inputs.extend(sorted((root / "crates").glob("**/Cargo.toml")))
+inputs.extend([
+    root / "scripts/blaze-patches/btls.patch",
+    root / "scripts/blaze-patches/wreq.patch",
+])
+digest = hashlib.sha256()
+digest.update((sys.argv[2] + "\0" + sys.argv[3] + "\0").encode())
+for path in inputs:
+    if not path.is_file():
+        raise SystemExit(f"missing dependency input: {path}")
+    digest.update(path.relative_to(root).as_posix().encode())
+    digest.update(b"\0")
+    digest.update(path.read_bytes())
+    digest.update(b"\0")
+print(digest.hexdigest())
+PY
+}
+
+apply_manifest_overrides() {
+    python3 - "$WORKSPACE/Cargo.toml" <<'PY'
+from pathlib import Path
+import sys
+
+manifest = Path(sys.argv[1])
+text = manifest.read_text()
+replacements = {
+    'wreq = { git = "https://github.com/0x676e67/wreq", rev = "cd76bcdf1307153de289d34e072528bdf0510a3b" }':
+        'wreq = { path = ".native-tools/patched/wreq" }',
+    'btls = { git = "https://github.com/0x676e67/btls", rev = "129887582a538b8f4dcf371d15c953335312ca37" }':
+        'btls = { path = ".native-tools/patched/btls" }',
+}
+for old, new in replacements.items():
+    if text.count(old) != 1:
+        raise SystemExit(f"expected one pinned dependency entry: {old}")
+    text = text.replace(old, new)
+manifest.write_text(text)
+PY
+}
+
+compare_versions() {
+    python3 - "$BASE_METADATA" "$PATCHED_METADATA" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+def package_versions(path):
+    metadata = json.loads(Path(path).read_text())
+    return sorted((package["name"], package["version"]) for package in metadata["packages"])
+
+before = package_versions(sys.argv[1])
+after = package_versions(sys.argv[2])
+if before != after:
+    print("Blaze path patches changed resolved package versions:", file=sys.stderr)
+    print("before:", before, file=sys.stderr)
+    print("after: ", after, file=sys.stderr)
+    raise SystemExit(1)
+print(f"verified {len(before)} locked package versions")
+PY
+}
+
+EXPECTED_FINGERPRINT=$(vendor_fingerprint)
+CURRENT_FINGERPRINT=
+if [ -f "$STAMP_FILE" ]; then
+    CURRENT_FINGERPRINT=$(cat "$STAMP_FILE")
+fi
+
+if [ "$EXPECTED_FINGERPRINT" != "$CURRENT_FINGERPRINT" ] || [ ! -d "$WORKSPACE/vendor" ] || [ ! -f "$PATCHED_LOCK" ]; then
+    cp -p "$REPO_ROOT/Cargo.toml" "$WORKSPACE/Cargo.toml"
+    cp -p "$REPO_ROOT/Cargo.lock" "$WORKSPACE/Cargo.lock"
+    rm -rf "$WORKSPACE/vendor" "$PATCHED_ROOT"
+    rm -f "$WORKSPACE/.cargo/config" "$WORKSPACE/.cargo/config.toml" \
+        "$STAMP_FILE" "$PATCHED_LOCK" "$BASE_METADATA" "$PATCHED_METADATA"
+    mkdir -p "$WORKSPACE/vendor" "$WORKSPACE/.cargo" "$PATCHED_ROOT"
+
+    (
+        cd "$WORKSPACE"
+        CARGO_HOME="$CARGO_HOME" cargo vendor --locked vendor > "$WORKSPACE/.cargo/config.toml"
+        CMAKE_CONFIG='.native-tools/CMake.app/Contents/bin/cmake'
+        cat >> "$WORKSPACE/.cargo/config.toml" <<EOF
+
+[env]
+CMAKE = { value = "$CMAKE_CONFIG", relative = true }
+EOF
+        CARGO_HOME="$CARGO_HOME" cargo metadata --locked --offline --format-version 1 > "$BASE_METADATA"
+    )
+
+    cp -R "$WORKSPACE/vendor/btls" "$PATCHED_ROOT/btls"
+    cp -R "$WORKSPACE/vendor/wreq" "$PATCHED_ROOT/wreq"
+    patch --silent --batch -p2 -d "$PATCHED_ROOT" -i "$SCRIPT_DIR/blaze-patches/btls.patch"
+    patch --silent --batch -p2 -d "$PATCHED_ROOT" -i "$SCRIPT_DIR/blaze-patches/wreq.patch"
+    apply_manifest_overrides
+
+    (
+        cd "$WORKSPACE"
+        CARGO_HOME="$CARGO_HOME" cargo metadata --offline --format-version 1 > "$PATCHED_METADATA"
+        compare_versions
+        CARGO_HOME="$CARGO_HOME" cargo metadata --locked --offline --format-version 1 > /dev/null
+    )
+    cp "$WORKSPACE/Cargo.lock" "$PATCHED_LOCK"
+    printf '%s\n' "$EXPECTED_FINGERPRINT" > "$STAMP_FILE"
+else
+    if ! cmp -s "$PATCHED_LOCK" "$WORKSPACE/Cargo.lock"; then
+        cp "$PATCHED_LOCK" "$WORKSPACE/Cargo.lock"
+    fi
+fi
+
+export CARGO_HOME
+export BLAZE_HOME
+unset BLAZE_LIBRARY_FROM
+export BLAZE_LIBRARY="$LIBRARY_DIR"
+export CMAKE="$CMAKE_BIN"
+
+cd "$WORKSPACE"
+if [ -n "$PROFILE_ARGS" ]; then
+    # Profile selection is restricted above to the repository's known profile.
+    # shellcheck disable=SC2086
+    "$BLAZE_BIN" build --locked --offline -p discord-mcp --bin discord-mcp $PROFILE_ARGS
+else
+    "$BLAZE_BIN" build --locked --offline -p discord-mcp --bin discord-mcp
+fi
+
+BUILT_BINARY=$(find "$BLAZE_HOME/build" -type f -path "*/$PROFILE_DIR/discord-mcp" -print | sed -n '1p')
+[ -n "$BUILT_BINARY" ] && [ -x "$BUILT_BINARY" ] || fail "Blaze did not produce the $PROFILE_DIR discord-mcp executable"
+
+CHECKOUT_BINARY="$REPO_ROOT/target/blaze/discord-mcp"
+mkdir -p "$(dirname "$CHECKOUT_BINARY")"
+if [ -e "$CHECKOUT_BINARY" ] && [ ! -L "$CHECKOUT_BINARY" ]; then
+    fail "refusing to replace non-symlink output at $CHECKOUT_BINARY"
+fi
+TEMP_LINK="$REPO_ROOT/target/blaze/.discord-mcp.$$"
+ln -s "$BUILT_BINARY" "$TEMP_LINK"
+mv -f "$TEMP_LINK" "$CHECKOUT_BINARY"
+printf '%s\n' "$CHECKOUT_BINARY"

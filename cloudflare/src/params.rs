@@ -1,14 +1,7 @@
-//! Tool inputs and the object wrappers around list outputs (structured tool
-//! output must be a JSON object). Doc comments become the schema
-//! descriptions the model reads.
+//! MCP tool input and output contracts mirrored from discord-mcp-server.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    discord,
-    live::{FoundUser, Unread},
-};
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ChannelsParams {
@@ -63,43 +56,6 @@ pub struct SearchParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct SendParams {
-    /// Channel, thread, or DM ID.
-    pub channel_id: String,
-    /// Message text, Discord markdown, max 2000 characters. May be empty when sending files.
-    pub content: String,
-    /// Message ID to reply to.
-    pub reply_to: Option<String>,
-    /// Local file paths to attach (max 10).
-    pub files: Option<Vec<String>>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct EditParams {
-    /// Channel, thread, or DM ID.
-    pub channel_id: String,
-    pub message_id: String,
-    /// New message text, max 2000 characters.
-    pub content: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct MessageParams {
-    /// Channel, thread, or DM ID.
-    pub channel_id: String,
-    pub message_id: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct ReactParams {
-    /// Channel, thread, or DM ID.
-    pub channel_id: String,
-    pub message_id: String,
-    /// Unicode emoji, or custom emoji as name:id.
-    pub emoji: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
 pub struct ChannelParams {
     /// Channel, thread, or DM ID.
     pub channel_id: String,
@@ -143,38 +99,75 @@ pub struct FindUserParams {
     pub guild_id: Option<String>,
 }
 
+// Result models mirror discord-client's public API models. Keeping these local
+// lets the Worker publish the same JSON schema without depending on that crate.
+pub use crate::discord::model::SearchResult;
+use crate::discord::model::{Channel, Dm, Guild, Message, Thread};
+
+#[derive(Serialize, JsonSchema)]
+pub struct FoundUser {
+    pub id: String,
+    pub username: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Server nickname, for members found in a server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nick: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Unread {
+    pub channel_id: String,
+    pub name: String,
+    /// Server name; absent for DMs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guild_id: Option<String>,
+    /// Unread mentions of the user.
+    pub mentions: u64,
+    /// The last message the user has seen; read after it to catch up.
+    pub last_read_message_id: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct Guilds {
-    pub guilds: Vec<discord::Guild>,
+    pub guilds: Vec<Guild>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct Channels {
-    pub channels: Vec<discord::Channel>,
+    pub channels: Vec<Channel>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct Dms {
-    pub dms: Vec<discord::Dm>,
+    pub dms: Vec<Dm>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct Messages {
-    pub messages: Vec<discord::Message>,
+    pub messages: Vec<Message>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct Threads {
-    pub threads: Vec<discord::Thread>,
+    pub threads: Vec<Thread>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct UnreadChannels {
     /// Channels and DMs with unread messages, ones with mentions first.
     pub unread: Vec<Unread>,
 }
-
 #[derive(Serialize, JsonSchema)]
 pub struct Users {
     pub users: Vec<FoundUser>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GuildPage {
+    /// Start after this guild ID. Omit for the first page.
+    pub after: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GetMessage {
+    pub channel_id: String,
+    pub message_id: String,
 }

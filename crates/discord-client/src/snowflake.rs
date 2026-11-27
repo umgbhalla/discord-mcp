@@ -1,12 +1,14 @@
 //! Discord snowflakes: 64-bit IDs whose top 42 bits are milliseconds since the
 //! Discord epoch, so IDs sort by time and a time can stand in for an ID.
 
+#[cfg(feature = "native")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 2015-01-01T00:00:00Z in Unix milliseconds.
 const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
 
 /// The snowflake for the current instant.
+#[cfg(feature = "native")]
 pub fn now() -> u64 {
     let unix_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -38,8 +40,40 @@ pub fn parse(input: &str) -> Result<String, String> {
     Ok(from_unix_ms(seconds * 1_000).to_string())
 }
 
-fn from_unix_ms(unix_ms: i64) -> u64 {
+pub fn from_unix_ms(unix_ms: i64) -> u64 {
     u64::try_from(unix_ms - DISCORD_EPOCH_MS).unwrap_or(0) << 22
+}
+
+/// Unix milliseconds as an RFC 3339 UTC timestamp with second precision.
+pub fn rfc3339(unix_ms: i64) -> String {
+    let seconds = unix_ms.div_euclid(1_000);
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// The inverse of [`days_from_civil`].
+const fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 /// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
@@ -66,5 +100,7 @@ mod tests {
         assert_eq!(parse("2015-01-01").unwrap(), "0");
         assert_eq!(parse("1568252501185003622").unwrap(), "1568252501185003622");
         assert!(parse("yesterday").is_err());
+        assert_eq!(rfc3339(1_793_970_933_005), "2026-11-06T13:15:33Z");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
     }
 }

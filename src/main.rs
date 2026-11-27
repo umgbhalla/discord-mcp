@@ -1,26 +1,16 @@
 //! MCP server for a personal Discord account. See the README.
 
-mod browser;
-mod discord;
-mod gateway;
-mod json;
-mod live;
-mod login;
-mod remote_auth;
-mod server;
-mod snowflake;
-mod token;
-
 use std::{
     io::{BufRead, IsTerminal},
+    path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::{Result, bail};
+use discord_client::{Discord, clear_saved_login};
+use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
-
-use crate::{discord::Discord, server::DiscordServer};
 
 const USAGE: &str = "discord-mcp - MCP server for your Discord account
 
@@ -32,7 +22,12 @@ Usage:
   discord-mcp status          Show who is logged in
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
-Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.";
+Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
+
+Opt-in inbox (local store of unread state, history and mentions):
+  DISCORD_MCP_INBOX=1         Add discord_inbox, discord_inbox_history and discord_inbox_search
+  DISCORD_MCP_INBOX_REPLY=1   Also add discord_inbox_reply
+  DISCORD_MCP_DATA_DIR=<dir>  Where the inbox databases live";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -45,30 +40,38 @@ async fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let discord = Arc::new(Discord::new(token::load()?)?);
+    let discord = Arc::new(Discord::from_saved_login()?);
 
     match args.as_slice() {
         [] => {
-            gateway::spawn(discord.clone());
-            DiscordServer::new(discord)
+            let inbox = InboxTools {
+                reads: env_flag("DISCORD_MCP_INBOX"),
+                reply: env_flag("DISCORD_MCP_INBOX_REPLY"),
+            };
+            if inbox.reads {
+                discord.enable_inbox(data_dir()?);
+            }
+            discord.start_gateway();
+            let name = env!("CARGO_PKG_NAME");
+            DiscordServer::new(discord, name, env!("CARGO_PKG_VERSION"), inbox)
                 .serve(stdio())
                 .await?
                 .waiting()
                 .await?;
         }
         ["login"] => {
-            let username = login::terminal(&discord).await?;
+            let username = discord.login_terminal().await?;
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
             eprintln!("Paste the token and press Enter:");
             let mut line = String::new();
             std::io::stdin().lock().read_line(&mut line)?;
-            let username = login::finish(&discord, token::clean(&line)?).await?;
+            let username = discord.login_with_token(&line).await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {
-            token::delete()?;
+            clear_saved_login()?;
             println!("Token removed.");
         }
         ["status"] => match discord.whoami().await {
@@ -79,4 +82,29 @@ async fn main() -> Result<()> {
         _ => bail!("unknown arguments\n\n{USAGE}"),
     }
     Ok(())
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+}
+
+/// `DISCORD_MCP_DATA_DIR`, or the platform's per-user data directory.
+fn data_dir() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("DISCORD_MCP_DATA_DIR") {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home.map(|h| h.join("Library/Application Support"))
+    } else if cfg!(windows) {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".local/share")))
+    };
+    match base {
+        Some(base) => Ok(base.join("discord-mcp")),
+        None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
+    }
 }

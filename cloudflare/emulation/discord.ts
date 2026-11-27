@@ -1,0 +1,89 @@
+// A fake Discord for local Worker emulation: a gateway that sends READY and
+// scripted dispatches, and REST pages for history, search and mentions.
+// Every request is logged so the transcript can prove what was (not) called.
+const requests: string[] = [];
+let searchCalls = 0;
+let connections = 0;
+const sockets = new Set<any>();
+let script: "normal" | "oversized" = "normal";
+
+const ready = () => ({
+  user: { id: "1", username: "me" },
+  users: [{ id: "2", username: "bob" }],
+  guilds: [{
+    id: "10", properties: { name: "G", owner_id: "9" },
+    roles: [{ id: "10", permissions: String((1 << 10) | (1 << 16) | (1 << 11)) }],
+    channels: [
+      { id: "100", name: "general", type: 0, last_message_id: "500" },
+      { id: "101", name: "read", type: 0, last_message_id: "300" },
+    ],
+  }],
+  private_channels: [{ id: "200", type: 1, recipient_ids: ["2"], last_message_id: "700" }],
+  read_state: { entries: [
+    { id: "100", last_message_id: "400", mention_count: 1 },
+    { id: "101", last_message_id: "300" },
+    { id: "200", last_message_id: "650" },
+  ] },
+});
+
+const message = (id: number, channel = "100") => ({
+  id: String(id), channel_id: channel, guild_id: channel === "100" ? "10" : undefined,
+  content: `m${id}`, author: { id: "2", username: "bob" }, timestamp: "2026-11-27T00:00:00Z",
+});
+
+Bun.serve({
+  port: 8790,
+  fetch(req, server) {
+    const url = new URL(req.url);
+    requests.push(`${req.method} ${url.pathname}${url.search}`);
+    if (url.pathname === "/gateway" && server.upgrade(req)) return;
+    if (url.pathname === "/control/requests") return Response.json(requests);
+    if (url.pathname === "/control/oversized") { script = "oversized"; return new Response("ok"); }
+    if (url.pathname === "/control/normal") { script = "normal"; return new Response("ok"); }
+    if (url.pathname === "/control/drop") { for (const ws of sockets) ws.close(4000, "fixture drop"); sockets.clear(); return new Response("ok"); }
+    const auth = req.headers.get("authorization");
+    if (auth !== "fixture-token") return new Response("{}", { status: 401 });
+    if (url.pathname === "/api/v9/users/@me/mentions") return Response.json([]);
+    const history = url.pathname.match(/^\/api\/v9\/channels\/(\d+)\/messages$/);
+    if (history) {
+      const limit = Number(url.searchParams.get("limit") ?? 25);
+      const before = Number(url.searchParams.get("before") ?? 501);
+      const out = [];
+      for (let id = before - 1; id > 490 && out.length < limit; id--) out.push(message(id, history[1]));
+      return Response.json(out);
+    }
+    if (url.pathname === "/api/v9/guilds/10/messages/search") {
+      searchCalls += 1;
+      if (searchCalls === 1) return Response.json({ code: 110000, retry_after: 2 }, { status: 202 });
+      return Response.json({ total_results: 1, messages: [[
+        { ...message(499), hit: false },
+        { ...message(500), content: "deploy plan", hit: true },
+      ]] });
+    }
+    return new Response("{}", { status: 404 });
+  },
+  websocket: {
+    open(ws) {
+      connections += 1;
+      sockets.add(ws);
+      ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 45000 } }));
+    },
+    message(ws, raw) {
+      const packet = JSON.parse(String(raw));
+      requests.push(`WS op ${packet.op}`);
+      if (packet.op !== 2) return;
+      ws.send(JSON.stringify({ op: 0, s: 1, t: "READY", d: ready() }));
+      ws.send(JSON.stringify({ op: 0, s: 2, t: "MESSAGE_CREATE", d: { ...message(501), content: "deploy now" } }));
+      if (script === "oversized") {
+        // Larger than a Durable Object row may hold: the whole dispatch
+        // must roll back, including the scope's last_message_id.
+        const huge = { ...message(950), content: "rejected by the injected fault" };
+        setTimeout(() => {
+          ws.send(JSON.stringify({ op: 0, s: 3, t: "MESSAGE_CREATE", d: huge }));
+          setTimeout(() => ws.close(4000, "fixture reconnect"), 300);
+        }, 100);
+      }
+    },
+  },
+});
+console.log(`fixture listening on 8790 (connections tracked: ${connections})`);

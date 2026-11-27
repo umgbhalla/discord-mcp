@@ -1,4 +1,4 @@
-//! What tools return: Discord objects cut down to the fields a model needs,
+//! What tools return on every surface: Discord objects cut down to the fields a model needs,
 //! with mentions, replies and forwards made readable.
 
 use std::fmt::Write;
@@ -128,7 +128,7 @@ pub fn sidebar_order(channels: &[Value], query: Option<&str>) -> Vec<Channel> {
         .collect()
 }
 
-const fn channel_kind(channel_type: u64) -> &'static str {
+pub(crate) const fn channel_kind(channel_type: u64) -> &'static str {
     match channel_type {
         0 => "text",
         2 => "voice",
@@ -168,7 +168,7 @@ impl From<&Value> for Dm {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Message {
     pub id: String,
     pub channel_id: String,

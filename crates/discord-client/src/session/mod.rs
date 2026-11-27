@@ -13,23 +13,34 @@ use tokio::{
     sync::watch,
 };
 
-use crate::{discord::Discord, remote_auth, token};
+mod remote_auth;
+
+use crate::{
+    credentials::{self, Credentials},
+    transport::Transport,
+};
 
 /// Validates the token, persists it, and makes it live. Returns the username.
-pub async fn finish(discord: &Discord, token: String) -> Result<String> {
-    let user = discord
-        .whoami_with(&token)
-        .await
-        .context("Discord rejected the new token")?;
-    if let Err(e) = token::store(&token) {
-        tracing::warn!("{e:#}; the login will only last until the server exits");
-    }
-    discord.set_token(Some(token));
-    Ok(user.username)
+pub(crate) async fn with_token(
+    transport: &Transport,
+    credentials: &Credentials,
+    token: &str,
+) -> Result<String> {
+    let token = credentials::clean(token)?;
+    finish(transport, credentials, token).await
 }
 
-pub async fn terminal(discord: &Discord) -> Result<String> {
-    let token = remote_auth::login(discord, |step| match step {
+async fn finish(transport: &Transport, credentials: &Credentials, token: String) -> Result<String> {
+    let username = transport
+        .validate_token(&token)
+        .await
+        .context("Discord rejected the new token")?;
+    credentials.save_login(token);
+    Ok(username)
+}
+
+pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
+    let token = remote_auth::login(transport, |step| match step {
         remote_auth::Step::Code(link) => {
             let qr = QrCode::new(&link).expect("short URL fits in a QR code");
             let img = qr
@@ -46,11 +57,11 @@ pub async fn terminal(discord: &Discord) -> Result<String> {
         }
     })
     .await?;
-    finish(discord, token).await
+    finish(transport, credentials, token).await
 }
 
 #[derive(Clone, Debug)]
-pub enum Status {
+pub enum LoginStatus {
     Starting,
     Code(String),
     Scanned(String),
@@ -58,37 +69,40 @@ pub enum Status {
     Failed(String),
 }
 
-impl Status {
+impl LoginStatus {
     pub const fn is_final(&self) -> bool {
         matches!(self, Self::Done(_) | Self::Failed(_))
     }
 }
 
-pub struct Session {
-    pub url: String,
-    status: watch::Receiver<Status>,
+pub struct LoginSession {
+    url: String,
+    status: watch::Receiver<LoginStatus>,
 }
 
-impl Session {
-    pub async fn start(discord: Arc<Discord>) -> Result<Self> {
+impl LoginSession {
+    pub(crate) async fn start(
+        transport: Arc<Transport>,
+        credentials: Arc<Credentials>,
+    ) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
-        let (tx, rx) = watch::channel(Status::Starting);
+        let (tx, rx) = watch::channel(LoginStatus::Starting);
 
         tokio::spawn(async move {
-            let result = remote_auth::login(&discord, |step| {
+            let result = remote_auth::login(&transport, |step| {
                 tx.send_replace(match step {
-                    remote_auth::Step::Code(link) => Status::Code(link),
-                    remote_auth::Step::Scanned(name) => Status::Scanned(name),
+                    remote_auth::Step::Code(link) => LoginStatus::Code(link),
+                    remote_auth::Step::Scanned(name) => LoginStatus::Scanned(name),
                 });
             })
             .await;
             let status = match result {
-                Ok(token) => match finish(&discord, token).await {
-                    Ok(name) => Status::Done(name),
-                    Err(e) => Status::Failed(format!("{e:#}")),
+                Ok(token) => match finish(&transport, &credentials, token).await {
+                    Ok(name) => LoginStatus::Done(name),
+                    Err(e) => LoginStatus::Failed(format!("{e:#}")),
                 },
-                Err(e) => Status::Failed(format!("{e:#}")),
+                Err(e) => LoginStatus::Failed(format!("{e:#}")),
             };
             tx.send_replace(status);
         });
@@ -96,24 +110,28 @@ impl Session {
         Ok(Self { url, status: rx })
     }
 
-    pub fn status(&self) -> Status {
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn status(&self) -> LoginStatus {
         self.status.borrow().clone()
     }
 
     /// Waits until the login succeeds or fails, or `timeout` passes.
-    pub async fn wait(&self, timeout: Duration) -> Status {
+    pub async fn wait(&self, timeout: Duration) -> LoginStatus {
         let mut rx = self.status.clone();
-        let _ = tokio::time::timeout(timeout, rx.wait_for(Status::is_final)).await;
+        let _ = tokio::time::timeout(timeout, rx.wait_for(LoginStatus::is_final)).await;
         self.status()
     }
 }
 
 /// Serves the status page until the session ends, plus a minute so the
 /// browser can show the outcome.
-async fn serve_page(listener: TcpListener, status: watch::Receiver<Status>) {
+async fn serve_page(listener: TcpListener, status: watch::Receiver<LoginStatus>) {
     let mut done = status.clone();
     let shutdown = async {
-        let _ = done.wait_for(Status::is_final).await;
+        let _ = done.wait_for(LoginStatus::is_final).await;
         tokio::time::sleep(Duration::from_secs(60)).await;
     };
     tokio::pin!(shutdown);
@@ -137,10 +155,10 @@ async fn serve_page(listener: TcpListener, status: watch::Receiver<Status>) {
     }
 }
 
-fn page(status: &Status) -> String {
+fn page(status: &LoginStatus) -> String {
     let (body, refresh) = match status {
-        Status::Starting => ("<p>Connecting to Discord...</p>".to_owned(), true),
-        Status::Code(link) => {
+        LoginStatus::Starting => ("<p>Connecting to Discord...</p>".to_owned(), true),
+        LoginStatus::Code(link) => {
             let svg = QrCode::new(link)
                 .expect("short URL fits in a QR code")
                 .render::<svg::Color>()
@@ -153,21 +171,21 @@ fn page(status: &Status) -> String {
                 true,
             )
         }
-        Status::Scanned(name) => (
+        LoginStatus::Scanned(name) => (
             format!(
                 "<p>Scanned by <b>{}</b>. Confirm the login on your phone.</p>",
                 html_escape(name)
             ),
             true,
         ),
-        Status::Done(name) => (
+        LoginStatus::Done(name) => (
             format!(
                 "<p>Logged in as <b>{}</b>. You can close this tab.</p>",
                 html_escape(name)
             ),
             false,
         ),
-        Status::Failed(err) => (
+        LoginStatus::Failed(err) => (
             format!(
                 "<p>Login failed: {}</p><p class=dim>Run discord_login again for a new code.</p>",
                 html_escape(err)
