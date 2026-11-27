@@ -116,6 +116,7 @@ version, scope, grants or intents, outcome, and whether it persisted.
 | G82–G84, G95, G97–G102, G115, presence/voice/call/stream actions | S documented explicit user operations. U simulated presence. ? deprecated/private routes | U for writes or imitation. ? private read-only call events | S documented voice and presence. ? user call/stream/lobby ops | Gateway | [Gateway operations][opcodes], [Discord send events][official-events], [trace 127][trace-ops] | F ensure reads never join, move, ring or change activity + L explicitly authorized actions only |
 | G85–G94 member query | S for bounded account query | S upstream. ? active Worker implementation | S with intent and query restrictions | Gateway | [Request Guild Members][request-members], [gateway/live.rs:155][request-code], [trace 128][trace-ops] | F validate limits, correlate nonce/chunks, expire requests + L eligible guild/user |
 | G96, G103, G105–G106, G109–G114, G116 read and subscription requests | S where documented. ? deprecated variants | S upstream. ? active Worker paths and coverage | S op 31 and 43. ? private subscription, forum unread and resync ops | Gateway | [Gateway operations][opcodes], [Discord send events][official-events], [trace 129–130, 133][trace-ops] | F payloads, correlation and bounded sessions + L event visibility including large guilds |
+| G116, G201 channel info | S documented user request and response | S upstream. Confirm Worker request and receipt | S documented bot request and response | Gateway | [User Channel Info][channel-info], [Discord Channel Info][official-channel-info], [trace 133][trace-ops] | F correlate guild and requested fields. Exercise ISO8601 and integer seconds from the two references. L establish the actual wire shape for each credential and version |
 | G104, G107–G108 remote command and deprecated RTC speed test | S documented user commands. U when implied by a read | U on passive MCP. ? legacy support | ? | Gateway | [Gateway operations][opcodes] | F zero unrelated writes on passive reads. L only if separately scoped |
 | §4.3 G117–G136 receive opcodes and closes | S applicable close codes. U bot-only shard/intent validation | S same user codes | S documented bot codes. U user-only session ceiling | Gateway / WebSocket | [Close codes][opcodes], [Discord Gateway][official-gateway], [gateway/protocol.rs:202][close-code], [trace 122–134][trace-ops] | F unknown event, terminal auth and retry/resume decisions + L correct recovery for each host |
 | §4.4 G137–G181 handled dispatches | S on allowed account scopes, subscriptions and delivery variants | S eligible. ? on-demand completeness | S official guild/message events by intent. U user-only read state/settings/relationship and Supplemental. ? passive variants | Gateway | [Gateway events][gateway-events], [Discord Gateway events][official-events], [inbox/reduce/mod.rs:165][reducer], [trace 122][trace-ops] | F event effects, lost access, reconnect, dedupe and field omission + L visibility and ordering |
@@ -380,6 +381,7 @@ They cannot establish delivery of any individual READY field or Gateway event.
 [opcodes]: https://docs.discord.food/gateway/opcodes-and-close-codes#gateway
 [gateway-events]: https://docs.discord.food/gateway/gateway-events
 [gateway-messages]: https://docs.discord.food/gateway/gateway-events#messages
+[channel-info]: https://docs.discord.food/gateway/gateway-events#channel-info
 [gateway-ack]: https://docs.discord.food/gateway/gateway-events#message-ack
 [gateway-votes]: https://docs.discord.food/gateway/gateway-events#message-poll-vote-add
 [gateway-reactions]: https://docs.discord.food/gateway/gateway-events#message-reaction-add
@@ -396,6 +398,7 @@ They cannot establish delivery of any individual READY field or Gateway event.
 [remote-auth]: https://docs.discord.food/remote-authentication/desktop
 [official-gateway]: https://docs.discord.com/developers/events/gateway
 [official-events]: https://docs.discord.com/developers/events/gateway-events
+[official-channel-info]: https://docs.discord.com/developers/events/gateway-events#channel-info
 [official-search]: https://docs.discord.com/developers/resources/message#search-guild-messages
 [official-threads]: https://docs.discord.com/developers/topics/threads
 [model]: ../../crates/discord-client/src/model/message.rs#L43

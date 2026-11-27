@@ -118,6 +118,7 @@ inputs exercise when a consumer asserts the result.
 | [`channel-create-group-dm.json`](gateway/channel-create-group-dm.json) | G159, N106–N108 |
 | [`channel-create.json`](gateway/channel-create.json) | G158, G160, N81, N87–N92 |
 | [`channel-delete.json`](gateway/channel-delete.json) | G161, N20, M322 |
+| [`channel-info-bot.json`](gateway/channel-info-bot.json) | G116, G201. [Discord's bot reference](https://docs.discord.com/developers/events/gateway-events#channel-info) specifies integer seconds. |
 | [`channel-info.json`](gateway/channel-info.json) | G116, G201 |
 | [`channel-member-count-update.json`](gateway/channel-member-count-update.json) | G114, G203 |
 | [`channel-pins-ack.json`](gateway/channel-pins-ack.json) | G206, N10, N28 |
