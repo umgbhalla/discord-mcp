@@ -170,19 +170,21 @@ impl Gateway {
 
     pub fn guild_of(&self, channel_id: &str) -> Option<String> {
         self.live
-            .is_ready()
-            .then(|| self.live.guild_of(channel_id))
+            .when_ready(|_| self.live.guild_of(channel_id))
+            .ok()
             .flatten()
     }
 
     pub async fn unread(&self, include_muted: bool) -> Result<Vec<Unread>> {
         self.live.wait_ready(ready_timeout()?).await?;
-        Ok(self.live.unread(include_muted))
+        self.live.when_ready(|_| self.live.unread(include_muted))
     }
 
     pub async fn find_users(&self, query: &str, guild_id: Option<&str>) -> Result<Vec<FoundUser>> {
         self.live.wait_ready(ready_timeout()?).await?;
-        let mut users = self.live.find_known_users(query);
+        let (epoch, mut users) = self
+            .live
+            .when_ready(|epoch| (epoch, self.live.find_known_users(query)))?;
         if let Some(guild_id) = guild_id {
             for member in self.live.query_members(guild_id, query).await? {
                 if !users.iter().any(|user| user.id == member.id) {
@@ -190,7 +192,9 @@ impl Gateway {
                 }
             }
         }
-        Ok(users)
+        self.live
+            .when_ready(|now| (now == epoch).then_some(users))?
+            .context("Discord session changed during the member search")
     }
 
     /// Names role and channel mentions, with a short wait after connecting.
@@ -210,9 +214,11 @@ impl Gateway {
         {
             return;
         }
-        for text in texts {
-            *text = self.live.resolve_mentions(text);
-        }
+        let _ = self.live.when_ready(|_| {
+            for text in texts {
+                *text = self.live.resolve_mentions(text);
+            }
+        });
     }
 
     async fn run(
@@ -587,6 +593,8 @@ impl<S: GatewaySocket> Connection<'_, S> {
                                 if *wanted == (true, key.1) { self.dispatch(&payload, session, writer)? } else { Some(End::Stopped) }
                             };
                             if let Some(end) = end {
+                                self.live.disconnected();
+                                self.inbox.disconnected();
                                 let code = if matches!(end, End::Stopped | End::Halt(_)) { 1000 } else { 4000 };
                                 self.close(code).await;
                                 return Ok(end);

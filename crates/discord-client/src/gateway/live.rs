@@ -41,7 +41,7 @@ enum Availability {
 
 pub struct Live {
     state: Mutex<State>,
-    ready: watch::Sender<Availability>,
+    ready: watch::Sender<(Availability, u64)>,
     commands: mpsc::Sender<Value>,
     member_requests: Mutex<HashMap<String, PendingMemberSearch>>,
 }
@@ -52,7 +52,7 @@ impl Live {
         (
             Self {
                 state: Mutex::default(),
-                ready: watch::Sender::new(Availability::Waiting),
+                ready: watch::Sender::new((Availability::Waiting, 0)),
                 commands,
                 member_requests: Mutex::default(),
             },
@@ -71,20 +71,26 @@ impl Live {
     }
 
     pub fn disconnected(&self) {
-        self.ready.send_replace(Availability::Waiting);
+        self.ready.send_modify(|(state, epoch)| {
+            *state = Availability::Waiting;
+            *epoch += 1;
+        });
         self.member_requests().clear();
     }
 
     pub fn reject(&self) {
-        self.ready.send_replace(Availability::Rejected);
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Rejected);
     }
 
     pub fn fail(&self, reason: String) {
-        self.ready.send_replace(Availability::Failed(reason));
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Failed(reason));
     }
 
     pub fn mark_ready(&self) {
-        self.ready.send_replace(Availability::Ready);
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Ready);
     }
 
     pub fn pending(&self, command: &Value) -> bool {
@@ -96,7 +102,16 @@ impl Live {
     }
 
     pub fn is_ready(&self) -> bool {
-        matches!(*self.ready.borrow(), Availability::Ready)
+        matches!(self.ready.borrow().0, Availability::Ready)
+    }
+
+    /// Keep the READY observation valid for the entire synchronous read.
+    pub fn when_ready<T>(&self, read: impl FnOnce(u64) -> T) -> Result<T> {
+        let state = self.ready.borrow();
+        if !matches!(state.0, Availability::Ready) {
+            bail!("Discord gateway is reconnecting");
+        }
+        Ok(read(state.1))
     }
 
     /// Waits until the gateway's READY has been processed.
@@ -104,11 +119,11 @@ impl Live {
         let mut ready = self.ready.subscribe();
         let result = tokio::time::timeout(
             timeout,
-            ready.wait_for(|state| !matches!(state, Availability::Waiting)),
+            ready.wait_for(|(state, _)| !matches!(state, Availability::Waiting)),
         )
         .await;
         match result {
-            Ok(Ok(state)) => match &*state {
+            Ok(Ok(state)) => match &state.0 {
                 Availability::Ready => Ok(()),
                 Availability::Rejected => Err(crate::AuthError::Rejected.into()),
                 Availability::Failed(reason) => bail!("{reason}"),
