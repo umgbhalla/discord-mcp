@@ -79,7 +79,7 @@ fn legacy_version(params: &Value) -> &'static str {
 /// Every tool this deployment lists, for either protocol era.
 pub fn tool_definitions(inbox: bool) -> Vec<Value> {
     contract::hosted_tools(inbox)
-        .map(|tool| tool.definition(true))
+        .map(contract::ToolContract::definition)
         .collect()
 }
 

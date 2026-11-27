@@ -2,6 +2,8 @@
 //! output must be a JSON object). Doc comments become the schema
 //! descriptions the model reads.
 
+use std::{cmp::Reverse, collections::HashMap};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,23 +22,92 @@ pub struct ChannelsParams {
     pub channel_id: Option<String>,
     /// Channel kind, such as text, voice, forum, or category.
     pub kind: Option<String>,
+    /// Exact Discord channel type.
+    #[serde(rename = "type")]
+    pub channel_type: Option<u64>,
+    /// Channel order, default sidebar.
+    pub order: Option<ChannelOrder>,
 }
 
 impl ChannelsParams {
-    pub fn filter(&self, channels: &mut Vec<discord::Channel>) {
-        channels.retain(|channel| {
+    pub fn listing(&self, channels: Vec<Value>) -> Channels {
+        let display = discord::sidebar_order(&channels, self.query.as_deref());
+        let mut by_id: HashMap<_, _> = channels
+            .into_iter()
+            .filter_map(|raw| Some((raw["id"].as_str()?.to_owned(), raw)))
+            .collect();
+        let mut channels: Vec<_> = display
+            .into_iter()
+            .filter_map(|channel| by_id.remove(&channel.id).map(ChannelDetails::from))
+            .collect();
+        channels.retain(|row| {
             self.channel_id
                 .as_ref()
-                .is_none_or(|id| same_id(id, &channel.id))
-                && self.kind.as_ref().is_none_or(|kind| kind == channel.kind)
+                .is_none_or(|id| same_id(id, &row.channel.id))
+                && self
+                    .kind
+                    .as_ref()
+                    .is_none_or(|kind| kind == row.channel.kind)
+                && self.channel_type.is_none_or(|kind| row.raw["type"] == kind)
         });
+        match self.order {
+            None | Some(ChannelOrder::Sidebar) => {}
+            Some(ChannelOrder::Position) => channels.sort_by_key(|row| {
+                (
+                    row.raw["position"].as_i64(),
+                    row.channel.id.parse::<u64>().ok(),
+                )
+            }),
+            Some(ChannelOrder::Name) => channels.sort_by_cached_key(|row| {
+                (
+                    row.channel.name.to_lowercase(),
+                    row.channel.id.parse::<u64>().ok(),
+                )
+            }),
+        }
+        Channels { channels }
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelOrder {
+    Sidebar,
+    Position,
+    Name,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct DmsParams {
     /// Max conversations to return, most recently active first. Default 50.
     pub limit: Option<usize>,
+}
+
+impl DmsParams {
+    pub fn listing(&self, mut channels: Vec<Value>) -> Dms {
+        channels.sort_by_cached_key(|raw| {
+            Reverse(
+                raw["last_message_id"]
+                    .as_str()
+                    .and_then(|id| id.parse::<u64>().ok()),
+            )
+        });
+        Dms {
+            dms: channels
+                .into_iter()
+                .take(self.limit.unwrap_or(50))
+                .map(|raw| DmDetails {
+                    channel: discord::Dm::from(&raw),
+                    recipient_details: raw["recipients"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(discord::User::from)
+                        .collect(),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -51,6 +122,8 @@ pub struct ReadParams {
     pub after: Option<String>,
     /// Messages around this message ID (for context of a search hit).
     pub around: Option<String>,
+    /// Results in ascending (default) or descending chronological order.
+    pub order: Option<SortOrder>,
 }
 
 impl ReadParams {
@@ -61,6 +134,10 @@ impl ReadParams {
             ("after", json!(self.after)),
             ("around", json!(self.around)),
         ])
+    }
+
+    pub fn newest_first(&self) -> bool {
+        matches!(self.order, Some(SortOrder::Desc))
     }
 }
 
@@ -256,11 +333,17 @@ impl SearchParams {
         let after = self.after.as_deref().map(search_bound).transpose()?;
         let mut pairs = query_pairs([
             ("limit", json!(self.limit.map(|n| n.clamp(1, 25)))),
-            ("offset", json!(self.offset.map(|n| n.min(9975)))),
+            ("offset", json!(self.offset.unwrap_or_default().min(9975))),
             ("max_id", json!(before)),
             ("min_id", json!(after)),
-            ("sort_by", json!(self.sort_by)),
-            ("sort_order", json!(self.sort_order)),
+            (
+                "sort_by",
+                json!(self.sort_by.as_ref().unwrap_or(&SearchSort::Timestamp)),
+            ),
+            (
+                "sort_order",
+                json!(self.sort_order.as_ref().unwrap_or(&SortOrder::Desc)),
+            ),
             ("content", json!(self.content)),
             ("slop", json!(self.slop)),
             ("mention_everyone", json!(self.mention_everyone)),
@@ -393,6 +476,19 @@ pub struct PinsParams {
     pub limit: Option<u64>,
 }
 
+impl PinsParams {
+    pub fn limit(&self) -> u8 {
+        u8::try_from(self.limit.unwrap_or(50).clamp(1, 50)).unwrap_or(50)
+    }
+
+    pub fn query(&self) -> QueryPairs {
+        query_pairs([
+            ("limit", json!(self.limit())),
+            ("before", json!(self.before)),
+        ])
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct MentionsParams {
     /// Only mentions in this server.
@@ -478,10 +574,27 @@ impl ThreadsParams {
                 discord_id(value, name)?;
             }
         }
+        let seek = self.max_id.is_some() || self.min_id.is_some();
+        if seek
+            && (self.offset.is_some()
+                || self
+                    .sort_by
+                    .as_ref()
+                    .is_some_and(|sort| !matches!(sort, ThreadSort::CreationTime)))
+        {
+            return Err(
+                "max_id and min_id require creation_time order and cannot be combined with offset"
+                    .into(),
+            );
+        }
+        let sort_by = self
+            .sort_by
+            .as_ref()
+            .or(seek.then_some(&ThreadSort::CreationTime));
         let mut pairs = query_pairs([
             ("limit", json!(self.limit.unwrap_or(25).clamp(1, 25))),
             ("offset", json!(self.offset.map(|n| n.min(9975)))),
-            ("sort_by", json!(self.sort_by)),
+            ("sort_by", json!(sort_by)),
             ("sort_order", json!(self.sort_order)),
             ("name", json!(self.query)),
             ("archived", json!(self.archived)),
@@ -537,12 +650,29 @@ pub struct FindUserParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Guilds {
-    pub guilds: Vec<discord::Guild>,
+    pub guilds: Vec<GuildDetails>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct GuildDetails {
+    #[serde(flatten)]
+    guild: discord::Guild,
+    /// Discord's user guild object, including icon, features, permission bits and requested counts.
+    raw: Value,
+}
+
+impl From<Value> for GuildDetails {
+    fn from(raw: Value) -> Self {
+        Self {
+            guild: discord::Guild::from(&raw),
+            raw,
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct Channels {
-    pub channels: Vec<discord::Channel>,
+    pub channels: Vec<ChannelDetails>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -566,7 +696,15 @@ impl From<Value> for ChannelDetails {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Dms {
-    pub dms: Vec<discord::Dm>,
+    pub dms: Vec<DmDetails>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DmDetails {
+    #[serde(flatten)]
+    channel: discord::Dm,
+    /// Recipient IDs, usernames and display names when Discord supplies them.
+    recipient_details: Box<[discord::User]>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -584,6 +722,41 @@ pub struct PinPage {
     pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
+}
+
+impl PinPage {
+    /// # Errors
+    /// Returns an error if Discord claims another page but omits or repeats the cursor.
+    pub fn from_items(
+        pins: Vec<(discord::Message, String)>,
+        has_more: bool,
+        before: Option<&str>,
+    ) -> Result<Self, String> {
+        let next_cursor = if has_more {
+            let (_, next) = pins.last().ok_or("Discord omitted the next pins cursor")?;
+            if Some(next.as_str()) == before {
+                return Err("Discord repeated a pins cursor".into());
+            }
+            Some(next.clone())
+        } else {
+            None
+        };
+        let mut pinned_at = std::collections::BTreeMap::new();
+        let messages = pins
+            .into_iter()
+            .map(|(mut message, timestamp)| {
+                message.pinned_at = Some(timestamp.clone());
+                pinned_at.insert(message.id.clone(), timestamp);
+                message
+            })
+            .collect();
+        Ok(Self {
+            messages,
+            pinned_at,
+            next_cursor,
+            has_more: Some(has_more),
+        })
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -623,11 +796,22 @@ pub struct GuildPage {
     pub before: Option<String>,
     /// Maximum guilds to return (1–200, default 200).
     pub limit: Option<u64>,
+    /// Request approximate member and presence counts. Default false.
+    pub with_counts: Option<bool>,
 }
 
 impl GuildPage {
-    pub fn limit(&self) -> u64 {
-        self.limit.unwrap_or(200).clamp(1, 200)
+    pub fn limit(&self) -> u8 {
+        u8::try_from(self.limit.unwrap_or(200).clamp(1, 200)).unwrap_or(200)
+    }
+
+    pub fn query(&self) -> QueryPairs {
+        query_pairs([
+            ("limit", json!(self.limit())),
+            ("before", json!(self.before)),
+            ("after", json!(self.after)),
+            ("with_counts", json!(self.with_counts)),
+        ])
     }
 }
 
@@ -677,4 +861,169 @@ pub fn discord_id(value: &str, field: &str) -> Result<u64, String> {
         .ok()
         .filter(|&id| id != 0 && value.bytes().all(|byte| byte.is_ascii_digit()))
         .ok_or_else(|| format!("{field} must be a Discord ID"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> T {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn catalog_retains_full_channel_metadata_and_filters_by_type_and_id() {
+        let topic = "界".repeat(180);
+        let channel = json!({
+            "id": "1", "type": 15, "name": "forum", "topic": topic, "position": 3,
+            "permission_overwrites": [{"id": "3", "type": 0, "allow": "0", "deny": "4"}],
+            "nsfw": true, "rate_limit_per_user": 5, "available_tags": [{"id":"8","name":"tag"}]
+        });
+        let default: ChannelsParams = decode(json!({"guild_id":"3"}));
+        let page = serde_json::to_value(default.listing(vec![channel.clone()])).unwrap();
+        assert_eq!(page["channels"][0]["topic"], topic);
+        assert_eq!(page["channels"][0]["raw"], channel);
+        let filter: ChannelsParams = decode(json!({"guild_id":"3","type":15, "channel_id":"1"}));
+        let other = json!({"id":"2","type":0,"name":"general"});
+        let rows = serde_json::to_value(filter.listing(vec![channel, other])).unwrap();
+        assert_eq!(rows["channels"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["channels"][0]["id"], "1");
+    }
+
+    #[test]
+    fn catalog_preserves_upstream_guilds_and_dm_recipient_identity() {
+        let raw = json!({
+            "id":"10", "name":"Example", "icon":"hash", "features":["NEWS"], "permissions":"4",
+            "approximate_member_count":60, "approximate_presence_count":12
+        });
+        let guild = serde_json::to_value(GuildDetails::from(raw.clone())).unwrap();
+        assert_eq!(guild["id"], "10");
+        assert_eq!(guild["raw"], raw);
+        let args: GuildPage = decode(json!({"before":"50","limit":2,"with_counts":true}));
+        assert_eq!(
+            args.query(),
+            [
+                ("limit", "2".into()),
+                ("before", "50".into()),
+                ("with_counts", "true".into())
+            ],
+        );
+        let args: DmsParams = decode(json!({"limit":1}));
+        let dms = args.listing(vec![
+            json!({"id":"20","type":1,"last_message_id":"99"}),
+            json!({"id":"21","type":3,"last_message_id":"100",
+                   "recipients":[{"id":"11","username":"friend","global_name":"Friend"}]}),
+        ]);
+        let page = serde_json::to_value(dms).unwrap();
+        assert_eq!(page["dms"].as_array().unwrap().len(), 1);
+        assert_eq!(page["dms"][0]["recipients"], json!(["friend"]));
+        assert_eq!(page["dms"][0]["recipient_details"][0]["id"], "11");
+        assert_eq!(
+            page["dms"][0]["recipient_details"][0]["display_name"],
+            "Friend"
+        );
+    }
+
+    #[test]
+    fn history_read_accepts_sample_page_sizes_and_newest_first() {
+        for limit in [12, 30, 300] {
+            let args: ReadParams = decode(json!({
+                "channel_id":"42", "around":"43", "limit":limit, "order":"desc"
+            }));
+            assert_eq!(args.query()[0], ("limit", limit.min(100).to_string()));
+            assert!(args.newest_first());
+        }
+    }
+
+    #[test]
+    fn pin_page_preserves_times_and_checks_progress() {
+        let first = "2026-01-01T10:00:00Z";
+        let last = "2026-01-01T09:00:00Z";
+        let pins = || {
+            [("8", first), ("7", last)]
+                .into_iter()
+                .map(|(id, time)| {
+                    (
+                        discord::Message::from(&json!({"channel_id":"42","id":id})),
+                        time.to_owned(),
+                    )
+                })
+                .collect()
+        };
+        let page = PinPage::from_items(pins(), true, None).unwrap();
+        assert_eq!(page.next_cursor.as_deref(), Some(last));
+        assert_eq!(page.pinned_at["8"], first);
+        assert_eq!(page.messages[1].pinned_at.as_deref(), Some(last));
+        assert!(PinPage::from_items(pins(), true, Some(last)).is_err());
+        assert!(PinPage::from_items(Vec::new(), true, None).is_err());
+        assert!(
+            PinPage::from_items(pins(), false, Some(first))
+                .unwrap()
+                .next_cursor
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn search_defaults_repeated_filters_and_limits_match_the_wire() {
+        let default: SearchParams = decode(json!({"guild_id":"42","content":"needle"}));
+        let pairs = default.query().unwrap();
+        assert_eq!(
+            pairs,
+            [
+                ("offset", "0".into()),
+                ("sort_by", "timestamp".into()),
+                ("sort_order", "desc".into()),
+                ("content", "needle".into())
+            ]
+        );
+        let args: SearchParams = decode(json!({
+            "guild_id":"42", "channel_id":"41", "channel_ids":["44","45"],
+            "author_id":["51","52"], "mentions":["53","54"], "has":["poll","snapshot"],
+            "limit":4, "offset":10000, "sort_by":"relevance", "sort_order":"asc",
+            "include_nsfw":false
+        }));
+        let pairs = args.query().unwrap();
+        let values = |key| {
+            pairs
+                .iter()
+                .filter(move |(name, _)| *name == key)
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values("limit"), ["4"]);
+        assert_eq!(values("offset"), ["9975"]);
+        assert_eq!(values("sort_by"), ["relevance"]);
+        assert_eq!(values("sort_order"), ["asc"]);
+        assert_eq!(values("include_nsfw"), ["false"]);
+        assert_eq!(values("has"), ["poll", "snapshot"]);
+        assert_eq!(values("author_id"), ["51", "52"]);
+        assert_eq!(values("mentions"), ["53", "54"]);
+        assert_eq!(values("channel_id"), ["44", "45"]);
+        let oversized: SearchParams = decode(json!({"guild_id":"42", "content":"x".repeat(1025)}));
+        assert!(oversized.query().is_err());
+    }
+
+    #[test]
+    fn thread_filters_support_snowflake_paging_and_mentions_can_exclude_broadcasts() {
+        let threads: ThreadsParams = decode(json!({
+            "channel_id":"42","min_id":"45","tag":["46","47"],"tag_setting":"match_all","sort_order":"asc"
+        }));
+        let query = threads.query().unwrap();
+        for pair in [
+            ("sort_by", "creation_time"),
+            ("sort_order", "asc"),
+            ("min_id", "45"),
+            ("tag_setting", "match_all"),
+            ("tag", "46"),
+            ("tag", "47"),
+        ] {
+            assert!(query.contains(&(pair.0, pair.1.into())));
+        }
+        let invalid: ThreadsParams = decode(json!({"channel_id":"42","max_id":"45","offset":1}));
+        assert!(invalid.query().is_err());
+        let mentions: MentionsParams = decode(json!({"roles":false,"everyone":false}));
+        assert!(mentions.query().contains(&("roles", "false".into())));
+        assert!(mentions.query().contains(&("everyone", "false".into())));
+    }
 }

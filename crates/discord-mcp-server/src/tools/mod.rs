@@ -46,8 +46,8 @@ impl DiscordServer {
                 .map
                 .get_mut(tool.name)
                 .expect("registered native tool");
-            route.attr = serde_json::from_value::<Tool>(tool.definition(false))
-                .expect("valid tool contract");
+            route.attr =
+                serde_json::from_value::<Tool>(tool.definition()).expect("valid tool contract");
             let call = route.call.clone();
             route.call = Arc::new(move |context| {
                 let args = serde_json::Value::Object(context.arguments.clone().unwrap_or_default());

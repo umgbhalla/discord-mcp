@@ -105,17 +105,12 @@ impl ToolContract {
         self.surface == Surface::InboxRead
     }
 
-    pub fn definition(&self, hosted: bool) -> Value {
-        let input = if hosted && self.name == "discord_list_pins" {
-            schema::<PinsParams>()
-        } else {
-            (self.input_schema)()
-        };
+    pub fn definition(&self) -> Value {
         let mut definition = json!({
             "name": self.name,
             "title": self.title,
             "description": self.description,
-            "inputSchema": input,
+            "inputSchema": (self.input_schema)(),
             "annotations": {
                 "title": self.title,
                 "readOnlyHint": self.read_only,
@@ -237,6 +232,14 @@ fn inbox_schema<T: JsonSchema>() -> Value {
     value
 }
 
+fn inbox_search_schema() -> Value {
+    let mut value = inbox_schema::<SearchQuery>();
+    value["properties"]["has"]["description"] = json!(
+        "Only messages with link, embed, file, image, video, sound, sticker, poll or snapshot."
+    );
+    value
+}
+
 fn check<T: DeserializeOwned>(value: &Value) -> Result<(), String> {
     T::deserialize(value).map(|_| ()).map_err(|e| e.to_string())
 }
@@ -355,10 +358,10 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_list_pins",
         "List Discord pins",
-        "List pinned messages of a channel, thread, or DM.",
+        "List one page of pinned messages of a channel, thread, or DM. Pass next_cursor as before to get more pins.",
         Read,
         READ_HINTS,
-        ChannelParams,
+        PinsParams,
         Some(schema::<PinPage>)
     ),
     route!(
@@ -415,15 +418,18 @@ pub const TOOLS: &[ToolContract] = &[
         HistoryQuery,
         Some(schema::<Page<HistoryItem>>)
     ),
-    route!(
-        SEARCH,
-        "Search Discord conversations",
-        SEARCH_DESCRIPTION,
-        InboxRead,
-        READ_HINTS,
-        SearchQuery,
-        Some(schema::<Page<SearchHit>>)
-    ),
+    ToolContract {
+        input_schema: inbox_search_schema,
+        ..route!(
+            SEARCH,
+            "Search Discord conversations",
+            SEARCH_DESCRIPTION,
+            InboxRead,
+            READ_HINTS,
+            SearchQuery,
+            Some(schema::<Page<SearchHit>>)
+        )
+    },
     route!(
         REPLY,
         "Reply to a Discord message",
@@ -518,7 +524,7 @@ mod tests {
         assert!(!tool(REPLY).unwrap().native(false, true));
         assert!(tool(REPLY).unwrap().native(true, true));
         for tool in TOOLS {
-            let definition = tool.definition(false);
+            let definition = tool.definition();
             assert_eq!(definition["title"], tool.title);
             assert_eq!(definition["annotations"]["title"], tool.title);
             assert_eq!((tool.input_schema)()["type"], "object", "{}", tool.name);
