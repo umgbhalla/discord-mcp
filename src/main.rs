@@ -2,12 +2,11 @@
 
 use std::{
     io::{BufRead, IsTerminal},
-    path::PathBuf,
     sync::Arc,
 };
 
 use anyhow::{Context, Result, bail};
-use discord_client::{Discord, clear_saved_login, is_auth_error};
+use discord_client::{Discord, clear_profile_login, data_dir, is_auth_error};
 use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -18,6 +17,10 @@ Usage:
   discord-mcp                 Run the MCP server on stdio
   discord-mcp login           Log in by scanning a QR code with the Discord mobile app
   discord-mcp login --token   Log in with a token read from stdin
+  discord-mcp login --password  Log in with email or phone, password, and MFA if requested
+  discord-mcp handoff         Write a single-use login handoff to a pipe
+  discord-mcp login --handoff   Read a same-IP login handoff from stdin
+  discord-mcp login --one-time  Log in with a one-time ticket from Discord
   discord-mcp logout          Remove the stored token from the OS keychain
   discord-mcp logout --revoke Revoke the active Discord session and remove its saved token
   discord-mcp sessions        List active Discord authentication sessions
@@ -27,14 +30,20 @@ Usage:
   discord-mcp help            Show this help
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
-DISCORD_MCP_PROFILE selects a named keychain login (default: default).
+Set DISCORD_MCP_LOGIN_PORT to use a fixed loopback port for SSH forwarding of the QR page.
+Use --profile NAME before the command to select a keychain login.
+DISCORD_MCP_PROFILE sets its default (otherwise default).
 DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
+DISCORD_MCP_GATEWAY_TIMEOUT_SECS sets the handshake and READY wait (default 20).
+DISCORD_MCP_MENTION_WAIT_SECS sets the mention resolution wait (default 5).
+DISCORD_MCP_GATEWAY_LARGE_THRESHOLD sets the large guild cutoff (25 to 250 members).
+DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS caps reconnect backoff (default 60).
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 
 Opt-in inbox (local store of unread state, history and mentions):
   DISCORD_MCP_INBOX=1         Add discord_inbox, discord_inbox_history and discord_inbox_search
   DISCORD_MCP_INBOX_REPLY=1   Also add discord_inbox_reply
-  DISCORD_MCP_DATA_DIR=<dir>  Where the inbox databases live";
+  DISCORD_MCP_DATA_DIR=<dir>  Where inbox databases and Gateway writer leases live";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -48,9 +57,15 @@ async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    match args.as_slice() {
+    let (profile, args) = match args.as_slice() {
+        ["--profile", name, args @ ..] if !name.is_empty() => (Some(*name), args),
+        ["--profile", ..] => bail!("--profile requires a name"),
+        args => (None, args),
+    };
+    let client = || Discord::from_profile(profile);
+    match args {
         [] => {
-            let discord = Arc::new(Discord::from_saved_login()?);
+            let discord = Arc::new(client()?);
             let inbox = InboxTools {
                 reads: env_flag("DISCORD_MCP_INBOX"),
                 reply: env_flag("DISCORD_MCP_INBOX_REPLY"),
@@ -67,31 +82,57 @@ async fn main() -> Result<()> {
                 .await?;
         }
         ["login"] => {
-            let username = Discord::from_saved_login()?.login_terminal().await?;
+            let username = client()?.login_terminal().await?;
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
-            eprintln!("Paste the token and press Enter:");
-            let mut line = String::new();
-            std::io::stdin().lock().read_line(&mut line)?;
-            let username = Discord::from_saved_login()?.login_with_token(&line).await?;
+            let discord = Discord::for_keychain_login(profile)?;
+            let token = prompt("Discord token", true)?;
+            let username = discord.login_with_token(&token).await?;
+            println!("Logged in as {username}.");
+        }
+        ["login", "--password"] => {
+            let discord = Discord::for_keychain_login(profile)?;
+            let login = prompt("Email or phone number", false)?;
+            let password = prompt("Discord password", true)?;
+            let username = discord
+                .login_with_password(&login, &password, prompt)
+                .await?;
+            println!("Logged in as {username}.");
+        }
+        ["handoff"] => {
+            if std::io::stdout().is_terminal() {
+                bail!("pipe the single-use handoff to the receiving client");
+            }
+            println!("{}", client()?.create_login_handoff().await?);
+        }
+        ["login", "--handoff"] => {
+            let discord = Discord::for_keychain_login(profile)?;
+            let handoff = prompt("Login handoff", true)?;
+            let username = discord.login_with_handoff(&handoff).await?;
+            println!("Logged in as {username}.");
+        }
+        ["login", "--one-time"] => {
+            let discord = Discord::for_keychain_login(profile)?;
+            let ticket = prompt("One-time login ticket", true)?;
+            let username = discord.login_with_ticket(&ticket).await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {
-            clear_saved_login()?;
+            clear_profile_login(profile)?;
             println!("Stored token removed. A DISCORD_TOKEN override stays active until unset.");
         }
         ["logout", "--revoke"] => {
-            Discord::from_saved_login()?.revoke_login().await?;
+            client()?.revoke_login().await?;
             println!("Session revoked. Unset DISCORD_TOKEN if it supplied the credential.");
         }
-        ["sessions"] => println!("{}", Discord::from_saved_login()?.auth_sessions().await?),
+        ["sessions"] => println!("{}", client()?.auth_sessions().await?),
         ["sessions", "logout", hashes @ ..] => {
-            Discord::from_saved_login()?.revoke_sessions(hashes).await?;
+            client()?.revoke_sessions_with_mfa(hashes, prompt).await?;
             println!("Revoked {} sessions.", hashes.len());
         }
         ["-V" | "--version"] => println!("discord-mcp {}", env!("CARGO_PKG_VERSION")),
-        ["status"] => match Discord::from_saved_login()?.whoami().await {
+        ["status"] => match client()?.whoami().await {
             Ok(user) => println!("Logged in as {} (id {}).", user.username, user.id),
             Err(e) if is_auth_error(&e) => {
                 println!("Not logged in: {e}. Use discord-mcp login or replace DISCORD_TOKEN.");
@@ -104,27 +145,45 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
+/// Keep secrets out of argv, history and terminal echo. Redirected stdin uses
+/// the same line format on all platforms and preserves spaces in passwords.
+fn prompt(label: &str, secret: bool) -> Result<String> {
+    eprintln!("{label}:");
+    let mut value = String::new();
+    if secret && std::io::stdin().is_terminal() {
+        use std::process::{Command, Stdio};
+
+        #[cfg(unix)]
+        let mut cmd = {
+            let mut cmd = Command::new("/bin/bash");
+            cmd.args([
+                "--noprofile",
+                "--norc",
+                "-c",
+                r#"IFS= read -rs value && printf '%s' "$value""#,
+            ]);
+            cmd
+        };
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write([Net.NetworkCredential]::new('', (Read-Host -AsSecureString)).Password)"]);
+            cmd
+        };
+        let output = cmd.stdin(Stdio::inherit()).stderr(Stdio::inherit()).output()
+            .context("could not open hidden input; a credential provider can also pipe the input on stdin")?;
+        eprintln!();
+        if !output.status.success() {
+            bail!("input cancelled");
+        }
+        return Ok(String::from_utf8(output.stdout)?);
+    }
+    if std::io::stdin().lock().read_line(&mut value)? == 0 {
+        bail!("input ended while reading {label}");
+    }
+    Ok(value.trim_end_matches(['\r', '\n']).to_owned())
 }
 
-/// `DISCORD_MCP_DATA_DIR`, or the platform's per-user data directory.
-fn data_dir() -> Result<PathBuf> {
-    if let Some(dir) = std::env::var_os("DISCORD_MCP_DATA_DIR") {
-        return Ok(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let base = if cfg!(target_os = "macos") {
-        home.map(|h| h.join("Library/Application Support"))
-    } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.map(|h| h.join(".local/share")))
-    };
-    match base {
-        Some(base) => Ok(base.join("discord-mcp")),
-        None => bail!("no data directory; set DISCORD_MCP_DATA_DIR"),
-    }
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "yes"))
 }

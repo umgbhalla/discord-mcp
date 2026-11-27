@@ -11,7 +11,9 @@ use std::{
 
 use anyhow::{Result, bail};
 use rsa::rand_core::{OsRng, RngCore};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use crate::inbox::{FoundUser, Unread};
@@ -21,12 +23,12 @@ use crate::{
     snowflake,
 };
 
-/// Gateway opcode for Request Guild Members.
-const REQUEST_GUILD_MEMBERS: u8 = 8;
+use super::members::{self, MemberChunks, MemberFilter};
 
 struct PendingMemberSearch {
     until: Instant,
-    reply: oneshot::Sender<Value>,
+    chunks: MemberChunks,
+    reply: oneshot::Sender<Result<Vec<Value>>>,
 }
 
 #[derive(Clone)]
@@ -39,7 +41,7 @@ enum Availability {
 
 pub struct Live {
     state: Mutex<State>,
-    ready: watch::Sender<Availability>,
+    ready: watch::Sender<(Availability, u64)>,
     commands: mpsc::Sender<Value>,
     member_requests: Mutex<HashMap<String, PendingMemberSearch>>,
 }
@@ -50,7 +52,7 @@ impl Live {
         (
             Self {
                 state: Mutex::default(),
-                ready: watch::Sender::new(Availability::Waiting),
+                ready: watch::Sender::new((Availability::Waiting, 0)),
                 commands,
                 member_requests: Mutex::default(),
             },
@@ -69,20 +71,26 @@ impl Live {
     }
 
     pub fn disconnected(&self) {
-        self.ready.send_replace(Availability::Waiting);
+        self.ready.send_modify(|(state, epoch)| {
+            *state = Availability::Waiting;
+            *epoch += 1;
+        });
         self.member_requests().clear();
     }
 
     pub fn reject(&self) {
-        self.ready.send_replace(Availability::Rejected);
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Rejected);
     }
 
     pub fn fail(&self, reason: String) {
-        self.ready.send_replace(Availability::Failed(reason));
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Failed(reason));
     }
 
     pub fn mark_ready(&self) {
-        self.ready.send_replace(Availability::Ready);
+        self.ready
+            .send_modify(|(state, _)| *state = Availability::Ready);
     }
 
     pub fn pending(&self, command: &Value) -> bool {
@@ -94,7 +102,16 @@ impl Live {
     }
 
     pub fn is_ready(&self) -> bool {
-        matches!(*self.ready.borrow(), Availability::Ready)
+        matches!(self.ready.borrow().0, Availability::Ready)
+    }
+
+    /// Keep the READY observation valid for the entire synchronous read.
+    pub fn when_ready<T>(&self, read: impl FnOnce(u64) -> T) -> Result<T> {
+        let state = self.ready.borrow();
+        if !matches!(state.0, Availability::Ready) {
+            bail!("Discord gateway is reconnecting");
+        }
+        Ok(read(state.1))
     }
 
     /// Waits until the gateway's READY has been processed.
@@ -102,11 +119,11 @@ impl Live {
         let mut ready = self.ready.subscribe();
         let result = tokio::time::timeout(
             timeout,
-            ready.wait_for(|state| !matches!(state, Availability::Waiting)),
+            ready.wait_for(|(state, _)| !matches!(state, Availability::Waiting)),
         )
         .await;
         match result {
-            Ok(Ok(state)) => match &*state {
+            Ok(Ok(state)) => match &state.0 {
                 Availability::Ready => Ok(()),
                 Availability::Rejected => Err(crate::AuthError::Rejected.into()),
                 Availability::Failed(reason) => bail!("{reason}"),
@@ -119,12 +136,34 @@ impl Live {
     /// Applies a gateway dispatch event and returns the inbox operations it
     /// implies.
     pub fn handle(&self, event: &str, data: &Value) -> Vec<Op> {
-        if event == "GUILD_MEMBERS_CHUNK" {
-            let waiter = data["nonce"]
+        if event == "RATE_LIMITED"
+            && data["opcode"] == 8
+            && let Some(request) = data["meta"]["nonce"]
                 .as_str()
-                .and_then(|nonce| self.member_requests().remove(nonce));
-            if let Some(waiter) = waiter {
-                let _ = waiter.reply.send(data.clone());
+                .and_then(|n| self.member_requests().remove(n))
+        {
+            let wait = data["retry_after"]
+                .as_f64()
+                .map_or_else(|| "unknown".to_owned(), |s| format!("{s}s"));
+            let _ = request.reply.send(Err(anyhow::anyhow!(
+                "Discord rate limited the member request (retry_after {wait})"
+            )));
+        }
+        if event == "GUILD_MEMBERS_CHUNK" {
+            if let Some(nonce) = data["nonce"].as_str() {
+                let mut requests = self.member_requests();
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    requests.entry(nonce.to_owned())
+                {
+                    let accepted = entry.get_mut().chunks.accept(data);
+                    if !matches!(accepted, Ok(false)) {
+                        let request = entry.remove();
+                        drop(requests);
+                        let _ = request
+                            .reply
+                            .send(accepted.map(|_| request.chunks.finish()));
+                    }
+                }
             }
             return Vec::new();
         }
@@ -153,11 +192,34 @@ impl Live {
     /// asked over the gateway as the client's member search does (the REST
     /// equivalent is closed to user accounts).
     pub async fn query_members(&self, guild_id: &str, query: &str) -> Result<Vec<FoundUser>> {
-        if query.trim().is_empty() {
-            bail!("member search needs a non-empty prefix");
-        }
+        let chunks = self
+            .member_chunks(
+                &[guild_id],
+                MemberFilter::Prefix { query, limit: 10 },
+                false,
+            )
+            .await?;
+        Ok(chunks
+            .iter()
+            .flat_map(|c| c["members"].items())
+            .map(|member| FoundUser {
+                id: member["user"]["id"].string(),
+                username: member["user"]["username"].string(),
+                display_name: member["user"]["global_name"].opt_string(),
+                nick: member["nick"].opt_string(),
+            })
+            .collect())
+    }
+
+    pub async fn member_chunks(
+        &self,
+        guilds: &[&str],
+        filter: MemberFilter<'_>,
+        presences: bool,
+    ) -> Result<Vec<Value>> {
         let timeout = Duration::from_secs(10);
         let nonce = format!("{:x}", OsRng.next_u64());
+        let command = members::request(guilds, filter, presences, &nonce)?;
         let (reply_tx, reply_rx) = oneshot::channel();
         {
             let mut pending = self.member_requests();
@@ -171,29 +233,23 @@ impl Live {
                 PendingMemberSearch {
                     until: Instant::now() + timeout,
                     reply: reply_tx,
+                    chunks: MemberChunks::new(guilds),
                 },
             );
+            drop(pending);
         }
-        let command = json!({ "op": REQUEST_GUILD_MEMBERS, "d": {
-            "guild_id": [guild_id], "query": query, "limit": 10, "presences": false, "nonce": nonce,
-        }});
         if self.commands.try_send(command).is_err() {
             self.member_requests().remove(&nonce);
             bail!("Discord gateway command queue is unavailable");
         }
-        let Ok(Ok(chunk)) = tokio::time::timeout(timeout, reply_rx).await else {
-            self.member_requests().remove(&nonce);
-            bail!("Discord didn't answer the member search in time");
-        };
-        Ok(chunk["members"]
-            .items()
-            .map(|member| FoundUser {
-                id: member["user"]["id"].string(),
-                username: member["user"]["username"].string(),
-                display_name: member["user"]["global_name"].opt_string(),
-                nick: member["nick"].opt_string(),
-            })
-            .collect())
+        match tokio::time::timeout(timeout, reply_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => bail!("Discord gateway disconnected during the member request"),
+            Err(_) => {
+                self.member_requests().remove(&nonce);
+                bail!("Discord didn't answer the member search in time");
+            }
+        }
     }
 
     fn member_requests(&self) -> MutexGuard<'_, HashMap<String, PendingMemberSearch>> {
@@ -206,6 +262,23 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rate_limited_member_request_returns_the_delay_without_resending() {
+        let (live, mut commands) = Live::new();
+        live.mark_ready();
+        let request = live.query_members("42", "fi");
+        let answer = async {
+            let cmd = commands.recv().await.unwrap();
+            live.handle("RATE_LIMITED", &json!({"opcode":8,"retry_after":1.25,"meta":{"guild_id":"42","nonce":cmd["d"]["nonce"]}}));
+        };
+        let (result, ()) = tokio::join!(request, answer);
+        let Err(error) = result else {
+            panic!("a rate-limited request succeeded")
+        };
+        assert!(error.to_string().contains("retry_after 1.25s"));
+        assert!(commands.try_recv().is_err());
+    }
 
     #[test]
     fn tracks_unread_users_and_names_from_gateway_events() {
