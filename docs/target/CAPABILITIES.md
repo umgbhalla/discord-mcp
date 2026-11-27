@@ -188,9 +188,10 @@ covers the actual credential, route and host.
 | 52 | S | S upstream | U personal MFA inventory | [List WebAuthn Authenticators][webauthn-list] | F metadata projection and access denial + L account scope |
 | 58 | S observed desktop | ? | ? | [Trace 58](requirements/06-app-surface.md#L58) | L direct route, privileges and response schema |
 
-The plumbing entries inherit the trace's scope of no MCP requirement from
-that bootstrap action. Only identity-related entries carry an F-code.
-Some plumbing endpoints also have separate register requirements.
+The scope in [trace §2][trace-plumbing] excludes desktop bootstrap traffic
+with no caller-visible effect. Apply [F12][identity-scope] to that traffic,
+and F7 to telemetry or quests. An independent register requirement can still
+call for a supported read of the same resource.
 
 | Trace line | Method and route | Row or disposition |
 |---|---|---|
@@ -239,62 +240,62 @@ Some plumbing endpoints also have separate register requirements.
 | [57](requirements/06-app-surface.md#L57) | GET `/users/@me/settings-proto/2` | R138 |
 | [58](requirements/06-app-surface.md#L58) | GET `/users/{id}/application-identities` | Gap. Application identity list. G332–G333 cover changes only. |
 | [59](requirements/06-app-surface.md#L59) | GET `/users/{id}/profile` | R128 |
-| [64](requirements/06-app-surface.md#L64) | GET `/application-directory-static/categories` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [65](requirements/06-app-surface.md#L65) | GET `/application-directory-static/collections` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [66](requirements/06-app-surface.md#L66) | GET `/collectibles-categories/v2` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [67](requirements/06-app-surface.md#L67) | GET `/collectibles-collection-sequenced-offers` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [68](requirements/06-app-surface.md#L68) | GET `/collectibles-shop` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [69](requirements/06-app-surface.md#L69) | GET `/content-inventory/users/{id}/outbox` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [70](requirements/06-app-surface.md#L70) | GET `/discoverable-guilds` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [71](requirements/06-app-surface.md#L71) | GET `/discovery/categories` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [72](requirements/06-app-surface.md#L72) | GET `/games` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [73](requirements/06-app-surface.md#L73) | GET `/games/detectable/exclusions` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [74](requirements/06-app-surface.md#L74) | GET `/guilds/{id}/discovery-metadata` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [75](requirements/06-app-surface.md#L75) | GET `/guilds/{id}/entitlements` | Trace-only guild entitlements bootstrap. G217–G219 cover changes. |
-| [76](requirements/06-app-surface.md#L76) | POST `/guilds/{id}/migrate-command-scope` | Trace-only command migration write. Excluded by passive scope. |
-| [77](requirements/06-app-surface.md#L77) | GET `/guilds/{id}/powerups` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [78](requirements/06-app-surface.md#L78) | GET `/guilds/{id}/premium/subscriptions` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [79](requirements/06-app-surface.md#L79) | GET `/guilds/{id}/top-games` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
+| [64](requirements/06-app-surface.md#L64) | GET `/application-directory-static/categories` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [65](requirements/06-app-surface.md#L65) | GET `/application-directory-static/collections` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [66](requirements/06-app-surface.md#L66) | GET `/collectibles-categories/v2` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [67](requirements/06-app-surface.md#L67) | GET `/collectibles-collection-sequenced-offers` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [68](requirements/06-app-surface.md#L68) | GET `/collectibles-shop` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [69](requirements/06-app-surface.md#L69) | GET `/content-inventory/users/{id}/outbox` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [70](requirements/06-app-surface.md#L70) | GET `/discoverable-guilds` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [71](requirements/06-app-surface.md#L71) | GET `/discovery/categories` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [72](requirements/06-app-surface.md#L72) | GET `/games` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [73](requirements/06-app-surface.md#L73) | GET `/games/detectable/exclusions` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [74](requirements/06-app-surface.md#L74) | GET `/guilds/{id}/discovery-metadata` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [75](requirements/06-app-surface.md#L75) | GET `/guilds/{id}/entitlements` | F12 for desktop bootstrap. G217–G219 cover independently scoped change events. |
+| [76](requirements/06-app-surface.md#L76) | POST `/guilds/{id}/migrate-command-scope` | F12 desktop command migration. Exclude the write from passive reads. |
+| [77](requirements/06-app-surface.md#L77) | GET `/guilds/{id}/powerups` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [78](requirements/06-app-surface.md#L78) | GET `/guilds/{id}/premium/subscriptions` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [79](requirements/06-app-surface.md#L79) | GET `/guilds/{id}/top-games` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
 | [80](requirements/06-app-surface.md#L80) | POST `/metrics/v2` | F7 telemetry excluded. |
-| [81](requirements/06-app-surface.md#L81) | GET `/partner-sdk/storefront-config` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [82](requirements/06-app-surface.md#L82) | GET `/promotions` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [83](requirements/06-app-surface.md#L83) | GET `/quests/@me` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
+| [81](requirements/06-app-surface.md#L81) | GET `/partner-sdk/storefront-config` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [82](requirements/06-app-surface.md#L82) | GET `/promotions` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [83](requirements/06-app-surface.md#L83) | GET `/quests/@me` | F7. Desktop quest traffic. |
 | [84](requirements/06-app-surface.md#L84) | GET `/quests/decision` | F7 quest and telemetry-related traffic excluded. |
 | [85](requirements/06-app-surface.md#L85) | GET `/quests/get-decisions` | F7 quest and telemetry-related traffic excluded. |
-| [86](requirements/06-app-surface.md#L86) | GET `/scheduled-maintenances/upcoming.json` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
+| [86](requirements/06-app-surface.md#L86) | GET `/scheduled-maintenances/upcoming.json` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
 | [87](requirements/06-app-surface.md#L87) | POST `/science` | F7 telemetry excluded. |
-| [88](requirements/06-app-surface.md#L88) | GET `/soundboard-sounds/catalog` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [89](requirements/06-app-surface.md#L89) | GET `/sticker-packs` | R118 also covers the endpoint. The desktop bootstrap call remains optional. |
-| [90](requirements/06-app-surface.md#L90) | GET `/store/published-listings/skus` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [91](requirements/06-app-surface.md#L91) | GET `/storefront/pricing` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [92](requirements/06-app-surface.md#L92) | GET `/storefront/products/skus` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [93](requirements/06-app-surface.md#L93) | GET `/storefront/promotions` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [94](requirements/06-app-surface.md#L94) | GET `/storefront/recommended-items` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [95](requirements/06-app-surface.md#L95) | GET `/users/%40me/badges` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [96](requirements/06-app-surface.md#L96) | GET `/users/@me/achievements/unread-state` | Trace-only achievements bootstrap. Account read states N1–N8 do not include achievements. |
-| [97](requirements/06-app-surface.md#L97) | GET `/users/@me/activities/statistics/applications` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [98](requirements/06-app-surface.md#L98) | GET `/users/@me/applications/{id}/entitlements` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [99](requirements/06-app-surface.md#L99) | GET `/users/@me/billing/checkout-recovery` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [100](requirements/06-app-surface.md#L100) | GET `/users/@me/billing/country-code` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [101](requirements/06-app-surface.md#L101) | GET `/users/@me/billing/location-info` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [102](requirements/06-app-surface.md#L102) | GET `/users/@me/billing/payment-sources` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [103](requirements/06-app-surface.md#L103) | GET `/users/@me/billing/subscriptions` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [104](requirements/06-app-surface.md#L104) | POST `/users/@me/billing/user-offer` | Trace-only billing write. Excluded by passive scope. |
-| [105](requirements/06-app-surface.md#L105) | GET `/users/@me/collectibles-marketing` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [106](requirements/06-app-surface.md#L106) | GET `/users/@me/collectibles-purchases` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [107](requirements/06-app-surface.md#L107) | GET `/users/@me/consent` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [108](requirements/06-app-surface.md#L108) | GET `/users/@me/custom-themes` | Trace-only custom-theme bootstrap. Trace §2 assigns no MCP requirement. |
-| [109](requirements/06-app-surface.md#L109) | GET `/users/@me/entitlements` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [110](requirements/06-app-surface.md#L110) | GET `/users/@me/harvest` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [111](requirements/06-app-surface.md#L111) | GET `/users/@me/library` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [112](requirements/06-app-surface.md#L112) | GET `/users/@me/referrals/eligibility` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [113](requirements/06-app-surface.md#L113) | GET `/users/@me/unclaimed-games` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [114](requirements/06-app-surface.md#L114) | GET `/users/@me/video-filters/assets` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [115](requirements/06-app-surface.md#L115) | GET `/users/@me/virtual-currency/balance` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [116](requirements/06-app-surface.md#L116) | GET `/users/@me/widgets/suggested-games` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [117](requirements/06-app-surface.md#L117) | GET `/users/{id}/badges` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [118](requirements/06-app-surface.md#L118) | GET `/widget-configs/developer` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
-| [119](requirements/06-app-surface.md#L119) | GET `/widget-configs/featured` | Out of scope for desktop parity. No MCP effect is listed in trace §2. |
+| [88](requirements/06-app-surface.md#L88) | GET `/soundboard-sounds/catalog` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [89](requirements/06-app-surface.md#L89) | GET `/sticker-packs` | R118 covers explicit reads. F12 excludes copying the bootstrap call. |
+| [90](requirements/06-app-surface.md#L90) | GET `/store/published-listings/skus` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [91](requirements/06-app-surface.md#L91) | GET `/storefront/pricing` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [92](requirements/06-app-surface.md#L92) | GET `/storefront/products/skus` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [93](requirements/06-app-surface.md#L93) | GET `/storefront/promotions` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [94](requirements/06-app-surface.md#L94) | GET `/storefront/recommended-items` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [95](requirements/06-app-surface.md#L95) | GET `/users/%40me/badges` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [96](requirements/06-app-surface.md#L96) | GET `/users/@me/achievements/unread-state` | F12. Desktop achievements bootstrap. N1–N8 cover the registered account read-state kinds. |
+| [97](requirements/06-app-surface.md#L97) | GET `/users/@me/activities/statistics/applications` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [98](requirements/06-app-surface.md#L98) | GET `/users/@me/applications/{id}/entitlements` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [99](requirements/06-app-surface.md#L99) | GET `/users/@me/billing/checkout-recovery` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [100](requirements/06-app-surface.md#L100) | GET `/users/@me/billing/country-code` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [101](requirements/06-app-surface.md#L101) | GET `/users/@me/billing/location-info` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [102](requirements/06-app-surface.md#L102) | GET `/users/@me/billing/payment-sources` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [103](requirements/06-app-surface.md#L103) | GET `/users/@me/billing/subscriptions` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [104](requirements/06-app-surface.md#L104) | POST `/users/@me/billing/user-offer` | F12 desktop billing action. Exclude the write from passive reads. |
+| [105](requirements/06-app-surface.md#L105) | GET `/users/@me/collectibles-marketing` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [106](requirements/06-app-surface.md#L106) | GET `/users/@me/collectibles-purchases` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [107](requirements/06-app-surface.md#L107) | GET `/users/@me/consent` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [108](requirements/06-app-surface.md#L108) | GET `/users/@me/custom-themes` | F12. Desktop custom-theme bootstrap. |
+| [109](requirements/06-app-surface.md#L109) | GET `/users/@me/entitlements` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [110](requirements/06-app-surface.md#L110) | GET `/users/@me/harvest` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [111](requirements/06-app-surface.md#L111) | GET `/users/@me/library` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [112](requirements/06-app-surface.md#L112) | GET `/users/@me/referrals/eligibility` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [113](requirements/06-app-surface.md#L113) | GET `/users/@me/unclaimed-games` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [114](requirements/06-app-surface.md#L114) | GET `/users/@me/video-filters/assets` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [115](requirements/06-app-surface.md#L115) | GET `/users/@me/virtual-currency/balance` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [116](requirements/06-app-surface.md#L116) | GET `/users/@me/widgets/suggested-games` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [117](requirements/06-app-surface.md#L117) | GET `/users/{id}/badges` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [118](requirements/06-app-surface.md#L118) | GET `/widget-configs/developer` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
+| [119](requirements/06-app-surface.md#L119) | GET `/widget-configs/featured` | F12. Desktop bootstrap with no required MCP effect in trace §2. |
 
 | Trace line | Gateway operation or side effect | Row or disposition |
 |---|---|---|
@@ -306,7 +307,7 @@ Some plumbing endpoints also have separate register requirements.
 | [131](requirements/06-app-surface.md#L131) | 40 QOS_HEARTBEAT | G25. QoS identity/activity signaling excluded under F6/F11. Use functional heartbeat coverage. |
 | [132](requirements/06-app-surface.md#L132) | 41 UPDATE_TIME_SPENT_SESSION_ID | G26. F11 activity telemetry excluded. |
 | [133](requirements/06-app-surface.md#L133) | 43 REQUEST_CHANNEL_INFO | G116 and G201. |
-| [134](requirements/06-app-surface.md#L134) | (21 frames whose ETF shape the recorder could not decode) | Unknown opcode. G117–G119 cover unknown inputs generically. The trace has no opcode evidence for these outgoing frames. |
+| [134](requirements/06-app-surface.md#L134) | (21 frames whose ETF shape the recorder could not decode) | Undecodable outgoing traffic. G117–G119 cover unknown incoming inputs. Defer any outgoing requirement pending an identified opcode and effect. |
 | [139](requirements/06-app-surface.md#L139) | Marked channels read | W79 and N39. Exclude v1 and v2 outbound ACK. G156–G157 cover the incoming event. |
 | [140](requirements/06-app-surface.md#L140) | Rewrote user settings | W77. Exclude implicit preference writes. G341–G342 cover received updates. |
 | [141](requirements/06-app-surface.md#L141) | Telemetry | F7 telemetry excluded. |
@@ -316,9 +317,11 @@ They cannot establish delivery of any individual READY field or Gateway event.
 
 [fixtures]: ../../crates/discord-client/tests/fixtures/discord/README.md
 [runtime]: RUNTIME.md
+[identity-scope]: README.md#identity-layer-outside-the-target
 [identity]: 00-identity-layer.md
 [trace]: requirements/06-app-surface.md
 [trace-reads]: requirements/06-app-surface.md#L18
+[trace-plumbing]: requirements/06-app-surface.md#L60
 [trace-guild]: requirements/06-app-surface.md#L25
 [trace-user]: requirements/06-app-surface.md#L48
 [trace-ops]: requirements/06-app-surface.md#L122
