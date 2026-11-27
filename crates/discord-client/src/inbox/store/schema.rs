@@ -89,3 +89,8 @@ pub(super) const V4: &[&str] =
     &["ALTER TABLE scope ADD COLUMN acl_revision INTEGER NOT NULL DEFAULT 0"];
 
 pub(super) const V5: &[&str] = &["ALTER TABLE scope ADD COLUMN mute_until TEXT"];
+
+pub(super) const V6: &[&str] = &[
+    "CREATE TABLE reducer_projection (field TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(field,id)) WITHOUT ROWID",
+    "CREATE TABLE writer_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), credential_digest TEXT NOT NULL)",
+];

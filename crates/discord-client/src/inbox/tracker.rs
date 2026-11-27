@@ -97,6 +97,35 @@ impl<B: Backend> Tracker<B> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Attach the claimed store while its persisted access is unverified.
+    /// A successful RESUMED dispatch re-enables reads after replay finishes.
+    pub fn attach(
+        &self,
+        store: Store<B>,
+        account: u64,
+        credential: u64,
+        writer: u64,
+    ) -> Result<Option<(crate::gateway_protocol::GatewaySession, crate::inbox::State)>> {
+        let saved = store.resume_state()?;
+        let mut current = self.current();
+        current.account_id = Some(account);
+        current.store = Some(Arc::new(store));
+        current.session = 0;
+        current.healthy = false;
+        current.preloaded = false;
+        current.last_seq = None;
+        if let Some((session, checkpoint, reducer)) = saved
+            && let Some(gateway) = crate::gateway_protocol::GatewaySession::restore(
+                checkpoint, account, credential, writer,
+            )
+        {
+            current.session = session;
+            current.last_seq = gateway.sequence();
+            return Ok(Some((gateway, reducer)));
+        }
+        Ok(None)
+    }
+
     pub fn view(&self) -> View<B> {
         let current = self.current();
         View {

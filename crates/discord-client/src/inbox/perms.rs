@@ -21,7 +21,7 @@ const ALL: u64 = u64::MAX;
 /// Overwrite type of a role; 1 is a member.
 const ROLE: u64 = 0;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Overwrite {
     id: String,
     member: bool,

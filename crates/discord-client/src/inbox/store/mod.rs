@@ -35,6 +35,7 @@ pub use replies::{ReplyRow, Reserved};
 
 pub struct Store<B> {
     backend: B,
+    writer: Option<i64>,
     #[cfg(test)]
     fail_after_ops: std::sync::atomic::AtomicUsize,
 }
@@ -45,6 +46,7 @@ impl<B: Backend> Store<B> {
     pub fn new(backend: B, account_id: u64) -> Result<Self> {
         let store = Self {
             backend,
+            writer: None,
             #[cfg(test)]
             fail_after_ops: std::sync::atomic::AtomicUsize::new(usize::MAX),
         };
@@ -92,6 +94,9 @@ impl<B: Backend> Store<B> {
         gateway: Option<&SessionCheckpoint>,
     ) -> Result<i64> {
         self.tx(|db| {
+            if let Some(writer)=self.writer {
+                anyhow::ensure!(writer==checkpoint::meta(db,"writer")?,"inbox writer was replaced");
+            }
             let baseline = matches!(ops.first(), Some(Op::Baseline { .. }));
             if !baseline && session != checkpoint::meta(db, "session")? {
                 bail!("inbox session was replaced");

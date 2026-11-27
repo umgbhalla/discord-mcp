@@ -29,6 +29,18 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
     }
     let rev = Arg::Int(revision);
     match op {
+        Op::Recovery { full, entries } => {
+            if *full {
+                db.query("DELETE FROM reducer_projection", &[])?;
+            }
+            for chunk in entries.chunks(128) {
+                db.query(
+                    "INSERT OR REPLACE INTO reducer_projection(field,id,body)
+                    SELECT value->>0,value->>1,value->>2 FROM json_each(?1)",
+                    &[serde_json::to_string(chunk)?.into()],
+                )?;
+            }
+        }
         Op::Baseline { .. } => {
             db.query("DELETE FROM read_state", &[])?;
             return increment(db, "session");

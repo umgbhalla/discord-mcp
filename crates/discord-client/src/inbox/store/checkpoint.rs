@@ -13,6 +13,50 @@ pub struct Fence {
 }
 
 impl<B: Backend> Store<B> {
+    /// Claim a durable writer before reconnecting. A new credential invalidates
+    /// the resume cursor and jobs even if it belongs to the same account.
+    pub fn claim_writer(&mut self, digest: &str) -> Result<(u64, u64)> {
+        let (credential, writer) = self.tx(|db| {
+            let old = db.query(
+                "SELECT credential_digest FROM writer_identity WHERE singleton=1",
+                &[],
+            )?;
+            if old.first().and_then(|r| r[0].text()) != Some(digest) {
+                db.query(
+                    "INSERT OR REPLACE INTO writer_identity VALUES(1,?1)",
+                    &[digest.into()],
+                )?;
+                for table in ["sync_checkpoint", "reducer_projection", "preload_job"] {
+                    db.query(&format!("DELETE FROM {table}"), &[])?;
+                }
+                increment(db, "credential")?;
+                increment(db, "session")?;
+            }
+            Ok((meta(db, "credential")?, increment(db, "writer")?))
+        })?;
+        self.writer = Some(writer);
+        Ok((u64::try_from(credential)?, u64::try_from(writer)?))
+    }
+
+    pub(crate) fn resume_state(
+        &self,
+    ) -> Result<
+        Option<(
+            i64,
+            crate::gateway_protocol::SessionCheckpoint,
+            crate::inbox::State,
+        )>,
+    > {
+        self.tx(|db|{
+            let row=db.query("SELECT session,gateway FROM sync_checkpoint WHERE singleton=1 AND gateway IS NOT NULL",&[])?;
+            let Some(row)=row.first() else { return Ok(None); };
+            let checkpoint:crate::gateway_protocol::SessionCheckpoint=serde_json::from_str(row[1].text().unwrap_or(""))?;
+            let state=crate::inbox::State::restore(db.query("SELECT field,id,body FROM reducer_projection",&[])?)?;
+            if state.my_id().parse::<u64>().ok()!=Some(checkpoint.account_id()) { return Ok(None); }
+            Ok(Some((row[0].int(),checkpoint,state)))
+        })
+    }
+
     pub fn gateway_checkpoint(&self) -> Result<Option<crate::gateway_protocol::SessionCheckpoint>> {
         self.tx(|db| {
             let rows = db.query("SELECT gateway FROM sync_checkpoint WHERE singleton=1", &[])?;

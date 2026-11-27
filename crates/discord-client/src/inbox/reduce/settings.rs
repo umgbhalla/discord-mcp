@@ -3,7 +3,7 @@ use crate::json::ValueExt;
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Settings {
     muted: Option<Mute>, // N56-N78
     muted_channels: HashMap<String, Mute>,
@@ -12,7 +12,7 @@ pub(super) struct Settings {
 }
 
 /// A mute, ending at the instant of this snowflake or never.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Mute(u64); // N71-N78: mute state.
 
 impl Settings {

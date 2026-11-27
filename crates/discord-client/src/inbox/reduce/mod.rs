@@ -12,6 +12,7 @@ mod message;
 mod reaction;
 mod read_state;
 mod ready;
+mod recovery;
 mod relationship;
 mod settings;
 mod thread;
@@ -33,6 +34,10 @@ pub use read_state::Unread;
 pub enum Op {
     /// READY started a new session for this account. Access evidence from
     /// earlier sessions no longer counts until a scope is restated.
+    Recovery {
+        full: bool,
+        entries: Vec<(String, String, String)>,
+    },
     Baseline {
         account_id: String,
     },
@@ -121,7 +126,7 @@ impl Grants {
     };
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
     my_id: String, // N1-N122: in-memory read state, mutes, mention counts and visibility.
     guild_names: HashMap<String, String>,
@@ -142,13 +147,14 @@ pub struct State {
 }
 
 /// What a guild's permissions depend on besides channel overwrites.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct GuildAccess {
     owner_id: String, // N80-N97
     /// Role ID -> permission bits; the guild ID is @everyone.
     roles: HashMap<String, u64>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ChannelInfo {
     /// `#name` for guild channels, `@user` for DMs.
     name: String, // N88-N90
@@ -166,12 +172,13 @@ struct ChannelInfo {
     member: Value,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct ReadState {
     last_acked_id: Option<u64>, // N1-N20
     mention_count: Option<u64>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct KnownUser {
     username: String,
     display_name: Option<String>,

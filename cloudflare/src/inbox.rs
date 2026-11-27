@@ -162,6 +162,7 @@ struct Account {
     preloading: Cell<bool>,
     last_request: Cell<i64>,
     gateway_session: RefCell<GatewaySession>,
+    generations: Cell<(u64, u64)>,
     terminal: Cell<bool>,
 }
 
@@ -270,8 +271,22 @@ impl AccountInbox {
             preloading: Cell::new(false),
             last_request: Cell::new(0),
             gateway_session: RefCell::default(),
+            generations: Cell::new((0, 0)),
             terminal: Cell::new(false),
         });
+        let mut store = account.open(expected).map_err(|e| e.to_string())?;
+        use sha2::{Digest, Sha256};
+        let digest = format!("{:x}", Sha256::digest(account.token.as_bytes()));
+        let generations = store.claim_writer(&digest).map_err(|e| e.to_string())?;
+        account.generations.set(generations);
+        if let Some((gateway, reducer)) = account
+            .tracker
+            .attach(store, expected, generations.0, generations.1)
+            .map_err(|e| e.to_string())?
+        {
+            account.gateway_session.replace(gateway);
+            account.reducer.replace(reducer);
+        }
         *self.account.borrow_mut() = Some(account.clone());
         Ok(account)
     }
@@ -279,6 +294,20 @@ impl AccountInbox {
 
 impl Account {
     async fn read(&self, name: &str, args: Value) -> anyhow::Result<Value> {
+        let view = self.tracker.view();
+        if !view.healthy && matches!(name, contract::HISTORY | contract::SEARCH) {
+            use discord_client::inbox::model::{Coverage, Freshness, Page};
+            let freshness = if view.session == 0 {
+                Freshness::Syncing
+            } else {
+                Freshness::Stale
+            };
+            return Ok(serde_json::to_value(Page::<Value>::empty(
+                freshness,
+                Coverage::unknown(name),
+                discord_client::rfc3339(self.now_ms()),
+            ))?);
+        }
         let page = match name {
             contract::INBOX => serde_json::to_value(read::inbox(
                 self,
@@ -412,11 +441,16 @@ impl Account {
             return Err("Discord account does not match DISCORD_ACCOUNT_ID".into());
         }
         let mut session = self.gateway_session.borrow_mut();
-        let outcome = session.dispatch(event, data, seq, 1, 1, |candidate| {
-            let ops = self
-                .reducer
-                .borrow_mut()
-                .apply(event, data, snowflake_at(self.now_ms()));
+        let (credential, writer) = self.generations.get();
+        let outcome = session.dispatch(event, data, seq, credential, writer, |candidate| {
+            let mut reducer = self.reducer.borrow_mut();
+            let mut ops = reducer.apply(event, data, snowflake_at(self.now_ms()));
+            if let Some(delta) = reducer
+                .recovery_op(event, data, &ops)
+                .map_err(|e| e.to_string())?
+            {
+                ops.push(delta);
+            }
             let out = self
                 .tracker
                 .dispatch_checkpoint(Some(seq), &ops, candidate, |id| self.open(id));
@@ -428,6 +462,7 @@ impl Account {
             }
             if event == "RESUMED" {
                 self.tracker.resumed();
+                self.preload_if_due();
             }
             Ok(())
         });

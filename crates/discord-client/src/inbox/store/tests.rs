@@ -346,3 +346,44 @@ fn expired_job_and_duplicate_completion_apply_once() {
     assert_eq!(rev, store.revision().unwrap());
     assert!(store.next_job_due(session).unwrap().is_none());
 }
+
+#[test]
+fn persisted_reducer_resumes_with_only_committed_state() {
+    use crate::{
+        gateway_protocol::GatewaySession,
+        inbox::{State, tracker::Tracker},
+    };
+    let mut store = memory();
+    let (cred, writer) = store.claim_writer("fixture").unwrap();
+    let mut gateway = GatewaySession::default();
+    let mut state = State::default();
+    let ready = json!({"user":{"id":"1"},"session_id":"s","resume_gateway_url":"wss://gateway.discord.gg",
+        "private_channels":[{"id":"100","type":1}],"read_state":{"entries":[{"id":"100","last_message_id":"42","mention_count":0}]}});
+    let mut session = 0;
+    for (seq, event, data) in [
+        (1, "READY", ready),
+        (
+            2,
+            "MESSAGE_CREATE",
+            json!({"id":"600","channel_id":"100","author":{"id":"2","username":"bob"}}),
+        ),
+    ] {
+        gateway
+            .dispatch(event, &data, seq, cred, writer, |checkpoint| {
+                let mut ops = state.apply(event, &data, 0);
+                ops.extend(state.recovery_op(event, &data, &ops)?);
+                session = store.commit(session, &ops, Some(seq), checkpoint)?;
+                Ok::<_, anyhow::Error>(())
+            })
+            .unwrap();
+    }
+    let (cred, next_writer) = store.claim_writer("fixture").unwrap();
+    let tracker = Tracker::new();
+    let (restored, reducer) = tracker
+        .attach(store, 1, cred, next_writer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.sequence(), Some(2));
+    assert!(!tracker.view().healthy);
+    assert_eq!(reducer.unread(false, 0)[0].mentions, Some(1));
+}
