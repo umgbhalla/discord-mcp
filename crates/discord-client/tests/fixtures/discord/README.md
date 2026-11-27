@@ -16,21 +16,36 @@ combining independent fixtures. A normal startup test can send `hello`,
 The alternate CREATEs, READY variants, delete paths, reaction paths, and
 relationship transitions are separate scenarios. Preserve sequences when
 testing deliberate duplicates or gaps. Use the READY guild and channel
-scopes when exercising access or replay. READY contains one blocked author. Use the blocked CREATE variant to check
-that a direct mention from that author does not increment the count.
+scopes when exercising access or replay. READY contains one blocked author.
+Use the blocked CREATE variant to check that a direct mention from that author
+does not increment the count.
 
 For throttling, set HTTP status externally. Use 202 with either indexing body,
-and 429 with either rate-limit body. Run 429 body-only alongside a run with
-`Retry-After` and the appropriate `X-RateLimit-Scope`. Assert one upstream
-attempt and the returned delay. Only the names ending in `-request` represent
-outgoing bodies. No fixture requires an outgoing ACK.
+and 429 with the shared, user, or global rate-limit body. Run each 429
+body-only and with `Retry-After` and the matching `X-RateLimit-Scope`
+(`shared`, `user`, or `global`). Assert one upstream attempt and the returned
+delay. Only the names ending in `-request` represent outgoing bodies.
+
+For single-message reads with a user credential, request ID
+`1985523115622400405` in channel `1985523115622400006` with the `around`
+parameter on List Messages. Use the three `message-lookup-*` bodies to prove
+that only an exact match succeeds, even when a response includes neighboring
+messages. Use `message-single` for the bot direct fetch.
+
+For passive read-state handling, send `message-ack` and then
+`message-ack-stale-version`. The later dispatch sequence contains an older
+read-state version. Verify that it cannot roll back the stored cursor or count.
+Apply `message-ack-non-channel` to the matching read-state kind without changing
+a channel cursor. Check that the mock transport recorded zero read-state
+writes.
 
 Files named `*-compatible` and `search-legacy-context` exercise decoder
 behavior for shapes that are not promised on current Discord endpoints.
 The forward compatibility file has more than the current one-snapshot
 limit and an interactive component already disabled. The local message types
-are client-rendering cases and may never occur on the wire. The poll variant
-exercises an enumerated layout and nullable expiry outside current issuance.
+are client-rendering cases. The retired message types cover old history.
+The poll variant exercises an enumerated layout and nullable expiry outside
+current issuance.
 The partial message variant exercises merge order when fields are absent.
 `message-unknown-type-flag` intentionally uses future enum/bit values.
 
@@ -63,19 +78,28 @@ inputs exercise when a consumer asserts the result.
 | [`message-formatting.json`](rest/message-formatting.json) | M219–M220, M279–M308, M309–M315, T37–T39 |
 | [`message-forward-compatible.json`](rest/message-forward-compatible.json) | M33–M43, M201, M221 |
 | [`message-list.json`](rest/message-list.json) | R1–R9, T32–T39 |
+| [`message-lookup-empty.json`](rest/message-lookup-empty.json) | M74–M75, R12–R13, T6–T7 |
+| [`message-lookup-hit.json`](rest/message-lookup-hit.json) | M74–M75, R12–R13, T6–T7 |
+| [`message-lookup-miss.json`](rest/message-lookup-miss.json) | M74–M75, R12–R13, T6–T7 |
 | [`message-poll-layout-compatible.json`](rest/message-poll-layout-compatible.json) | M245, M247 |
-| [`message-polls.json`](rest/message-polls.json) | M68, M119, M241–M250 |
+| [`message-polls.json`](rest/message-polls.json) | M68, M241–M250 |
 | [`message-reactions.json`](rest/message-reactions.json) | M252–M258 |
 | [`message-references.json`](rest/message-references.json) | M15, M23–M42, M95, M145–M149, M159, M198–M199, M286 |
 | [`message-single.json`](rest/message-single.json) | M61, M73–M75, R12–R13, T6–T7 |
 | [`message-stickers.json`](rest/message-stickers.json) | M66–M67, M266–M268, T37 |
 | [`message-types-local-compatible.json`](rest/message-types-local-compatible.json) | M126–M127, M142 |
-| [`message-types.json`](rest/message-types.json) | M1, M18–M19, M45–M54, M57–M58, M60, M62–M64, M69, M76–M125, M128–M141, M143–M144, M163 |
+| [`message-types-retired-compatible.json`](rest/message-types-retired-compatible.json) | M109–M110, M119, M121, M132–M133, M139 |
+| [`message-types.json`](rest/message-types.json) | M1, M18–M19, M45–M54, M57–M58, M60, M62–M64, M69, M76–M108, M111–M118, M120, M122–M125, M128–M131, M134–M138, M140–M141, M143–M144, M163 |
 | [`message-unknown-type-flag.json`](rest/message-unknown-type-flag.json) | M1–M2 |
 | [`pins-last-page.json`](rest/pins-last-page.json) | M276, R52–R54, T58–T60 |
 | [`pins-page.json`](rest/pins-page.json) | M276–M277, R50–R54, T58–T60 |
+| [`poll-answer-voters.json`](rest/poll-answer-voters.json) | R87 |
+| [`preload-messages-request.json`](rest/preload-messages-request.json) | R10 |
+| [`preload-messages.json`](rest/preload-messages.json) | M265, R9–R10 |
 | [`rate-limit-429.json`](rest/rate-limit-429.json) | T11, T13–T15, T87, T106, T110, T120 |
 | [`rate-limit-global-429.json`](rest/rate-limit-global-429.json) | T13–T15, T106, T110 |
+| [`rate-limit-user-429.json`](rest/rate-limit-user-429.json) | T13–T15, T106, T110 |
+| [`reaction-users.json`](rest/reaction-users.json) | R86 |
 | [`recent-mentions.json`](rest/recent-mentions.json) | R56–R61, N44–N45, N118, T61 |
 | [`search-empty.json`](rest/search-empty.json) | R46–R47, T54, T57 |
 | [`search-indexed-private.json`](rest/search-indexed-private.json) | R14, R46, T53 |
@@ -143,6 +167,8 @@ inputs exercise when a consumer asserts the result.
 | [`invalid-session-resumable.json`](gateway/invalid-session-resumable.json) | G44, G46, A56, A63 |
 | [`last-messages.json`](gateway/last-messages.json) | G109, G281 |
 | [`message-ack-incomplete.json`](gateway/message-ack-incomplete.json) | G156–G157, N21–N27 |
+| [`message-ack-non-channel.json`](gateway/message-ack-non-channel.json) | G157, N22 |
+| [`message-ack-stale-version.json`](gateway/message-ack-stale-version.json) | G156–G157, N21, N24, N27 |
 | [`message-ack.json`](gateway/message-ack.json) | G156–G157, N21–N27 |
 | [`message-create-blocked.json`](gateway/message-create-blocked.json) | G141, N40 |
 | [`message-create-dm.json`](gateway/message-create-dm.json) | G140–G141, N40–N42, N107 |
@@ -167,6 +193,7 @@ inputs exercise when a consumer asserts the result.
 | [`passive-update-v1.json`](gateway/passive-update-v1.json) | G313, N33 |
 | [`passive-update-v2.json`](gateway/passive-update-v2.json) | G175, G437, N34–N38, M321 |
 | [`rate-limited.json`](gateway/rate-limited.json) | G58, G182 |
+| [`reaction-notification-sent.json`](gateway/reaction-notification-sent.json) | G279 |
 | [`ready-bot.json`](gateway/ready-bot.json) | G80–G81, G356, G361, G371–G377, G389, G402 |
 | [`ready-legacy.json`](gateway/ready-legacy.json) | G356, G358–G375, G386, N1–N19, N94, N107–N108 |
 | [`ready-partial.json`](gateway/ready-partial.json) | G359–G362, G366, G370, G426–G427, G434, N16–N19 |
