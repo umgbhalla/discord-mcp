@@ -114,8 +114,8 @@ installed. The harness uses local Wrangler 4.168.0, isolated ports and storage,
 and fixture credentials. It checks direct loopback and service-bound REST,
 request counts, failure mapping, and Gateway upgrade, close, and Resume
 transport. The fixture route requires both loopback endpoint variables shown
-in `wrangler.toml`. Tests use the production MCP REST handler and a separate
-emulation-only Gateway probe.
+in `wrangler.toml`. The public route rejects these overrides. Tests use the
+production MCP REST handler and a separate emulation-only Gateway probe.
 
 Local emulation on 2026-11-27 measured 20 uncached `discord_get_message`
 calls per route after one warm-up call. Each sample includes local MCP, the

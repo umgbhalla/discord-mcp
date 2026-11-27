@@ -31,7 +31,8 @@ INBOX_ENABLED = "false"
 # streams Gateway upgrades. The shared transport fails if the binding is absent.
 DISCORD_NETWORK_ROUTE = "public"
 
-# Local fixture mode requires DISCORD_NETWORK_ROUTE = "fixture" and both URLs:
+# Select DISCORD_NETWORK_ROUTE = "fixture" before setting both loopback URLs.
+# The public route rejects these overrides.
 # DISCORD_API_ORIGIN = "http://127.0.0.1:8790/api/v9"
 # DISCORD_GATEWAY_URL = "ws://127.0.0.1:8790/gateway"
 

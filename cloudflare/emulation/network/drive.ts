@@ -154,9 +154,13 @@ if (mode === "fixture") {
     const elapsed = await restError(101, /REST request timed out/);
     ok(elapsed >= 4800 && elapsed < 7800, String(elapsed));
   });
-} else if (mode === "invalid" || mode === "missing") {
+} else if (mode === "invalid" || mode === "missing" || mode === "fixture-unselected") {
   await scenario("route misconfiguration fails closed", async () => {
-    const expected = mode === "invalid" ? /must be public, binding, or fixture/ : /requires a DISCORD_EGRESS/;
+    const expected = {
+      invalid: /must be public, binding, or fixture/,
+      missing: /requires a DISCORD_EGRESS/,
+      "fixture-unselected": /endpoint overrides require DISCORD_NETWORK_ROUTE=fixture/,
+    }[mode];
     await restError(105, expected, path(105), 0);
     match((await probe("429", undefined, 0)).error, expected);
   });

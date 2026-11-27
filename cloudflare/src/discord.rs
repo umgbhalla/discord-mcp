@@ -53,7 +53,14 @@ impl DiscordNetwork {
                 .ok_or("DISCORD_NETWORK_ROUTE must be a string")?
         };
         let (api, gateway, binding, fixture) = match mode.as_str() {
-            "public" => (API.to_owned(), GATEWAY.to_owned(), None, false),
+            "public" => {
+                if env.var("DISCORD_API_ORIGIN").is_ok() || env.var("DISCORD_GATEWAY_URL").is_ok() {
+                    return Err(
+                        "Discord endpoint overrides require DISCORD_NETWORK_ROUTE=fixture".into(),
+                    );
+                }
+                (API.to_owned(), GATEWAY.to_owned(), None, false)
+            }
             "binding" => {
                 let binding = env.service("DISCORD_EGRESS").map_err(
                     |_| "Discord network route 'binding' requires a DISCORD_EGRESS service binding",
