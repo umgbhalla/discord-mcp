@@ -11,12 +11,13 @@ import migration from "./migration";
 import rejected from "./rejected";
 import alarm from "./alarm";
 import rateLimit from "./rate-limit";
+import parity from "./parity";
 
 const journeys = [
   ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
   ["eviction", eviction], ["protocol", protocol], ["revoked-access", revokedAccess],
   ["warm-read", warmRead], ["migration", migration], ["rejected", rejected],
-  ["alarm", alarm], ["rate-limit", rateLimit],
+  ["alarm", alarm], ["rate-limit", rateLimit], ["parity", parity],
 ] as const;
 const names = process.argv.slice(2);
 if (names.some((name) => !journeys.some(([id]) => id === name))) {

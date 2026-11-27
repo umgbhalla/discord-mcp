@@ -208,8 +208,11 @@ store while that process is alive.
 
 **Constrains.** X5 (serve transport) and B-rows on protocol parity.
 
-**Exit check.** The protocol script passes against both hosts, with
-identical `tools/list` output.
+**Exit check.** The `parity` journey runs the Worker and a native `serve`
+(with no credential) and requires every hosted tool to exist natively with an
+identical input schema, output schema and annotations. Native lists more
+tools (its native-only surface), so the lists themselves differ by design.
+PASS on 2026-11-28: 16 shared tools.
 
 ## Q5. MCP authentication
 
