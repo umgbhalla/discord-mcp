@@ -100,8 +100,8 @@ if (mode === "fixture") {
   await scenario("Gateway upgrade 429", async () => {
     match((await probe("429")).error, /HTTP 429.*1\.25 seconds/);
   });
-  for (const [code, action] of [[4000, "Resume"], [4004, "Reauthenticate"], [4007, "Identify"],
-    [4008, "BackOff"], [4014, "Stop"]] as const) {
+  for (const [code, action] of [[4000, "Resume"], [4004, "RejectCredential"], [4007, "Identify"],
+    [4008, "Throttle"], [4014, "Stop"], [4016, "Stop"]] as const) {
     await scenario(`Gateway close ${code}`, async () => {
       deepStrictEqual(await probe(String(code)), { code, action, resumed: false });
     });
@@ -115,6 +115,10 @@ if (mode === "fixture") {
       ok(elapsed >= 4800 && elapsed < 7800, String(elapsed));
     });
   }
+  await scenario("REST 429 survives a body deadline", async () => {
+    const elapsed = await restError(113, /HTTP 429\)$/);
+    ok(elapsed >= 4800 && elapsed < 7800, String(elapsed));
+  });
   await scenario("Gateway upgrade deadline", async () => {
     const start = performance.now();
     match((await probe("slow")).error, /upgrade timed out/);
@@ -130,10 +134,21 @@ if (mode === "fixture") {
   await scenario("bound proxy outage fails closed", async () => {
     await restError(110, /Could not reach Discord via DISCORD_EGRESS|Discord upstream unavailable/, path(110), 0);
   });
+  await scenario("bound Gateway upgrade 429 one attempt", async () => {
+    match((await probe("429")).error, /HTTP 429.*1\.25 seconds/);
+  });
+  await scenario("bound Gateway upgrade 503 one attempt", async () => {
+    match((await probe("unavailable")).error, /Discord upstream unavailable.*503/);
+  });
   await scenario("Gateway streams and resumes through binding", async () => {
-    deepStrictEqual(await probe("resume", "wss://gateway.discord.gg/"), {
+    const resumeHost = "gateway-europe.discord.gg";
+    const before = await logs();
+    deepStrictEqual(await probe("resume", `wss://${resumeHost}/?v=666`), {
       code: 1000, action: "Identify", resumed: true,
     });
+    const after = await logs();
+    equal(count(after, `PROXY ${resumeHost}`) - count(before, `PROXY ${resumeHost}`), 1);
+    equal(count(after, "GET /gateway?encoding=json&v=9") - count(before, "GET /gateway?encoding=json&v=9"), 1);
   });
   await scenario("bound REST timeout one attempt", async () => {
     const elapsed = await restError(101, /REST request timed out/);

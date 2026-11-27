@@ -115,6 +115,7 @@ wait_ready "$fixture/control/requests" "$fixture_pid" || { echo "FAIL fixture st
 
 read -r -a wrangler <<< "${WRANGLER:-npx --yes wrangler@4.168.0}"
 export WRANGLER_SEND_METRICS=false
+export CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
 cd "$scratch"
 
 fail=0

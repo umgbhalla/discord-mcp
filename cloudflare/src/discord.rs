@@ -24,6 +24,7 @@ const API: &str = "https://discord.com/api/v9";
 const GATEWAY: &str = "wss://gateway.discord.gg/";
 const REST_BUDGET: Duration = Duration::from_secs(5);
 const UPGRADE_BUDGET: Duration = Duration::from_secs(5);
+const STATUS_BODY_BUDGET: Duration = Duration::from_millis(500);
 const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 const MAX_STATUS_BYTES: usize = 64 * 1024;
 
@@ -102,12 +103,23 @@ impl DiscordNetwork {
             .map_err(|_| "Could not set Discord request headers")?;
         let controller = AbortController::default();
         let signal = controller.signal();
+        let mut deadline = Delay::from(REST_BUDGET);
+        let timeout = "Discord REST request timed out";
         let operation = async {
-            let mut response = self.request(&url, headers, &signal).await?;
+            let mut response =
+                within_budget(self.request(&url, headers, &signal), &mut deadline, timeout).await?;
             let status = response.status_code();
             let (retry_after, body) = match status {
-                200 => (None, read_json(&mut response, MAX_JSON_BYTES).await?),
-                202 | 429 => status_body(&mut response).await,
+                200 => (
+                    None,
+                    within_budget(
+                        read_json(&mut response, MAX_JSON_BYTES),
+                        &mut deadline,
+                        timeout,
+                    )
+                    .await?,
+                ),
+                202 | 429 => status_body(&mut response, &mut deadline).await,
                 _ => (None, Value::Null),
             };
             Ok(Raw {
@@ -119,7 +131,7 @@ impl DiscordNetwork {
         };
         // The fetch and consumption of its body share one wall-time budget.
         // Abort also closes unused error bodies after the response status is known.
-        let result = within_budget(operation, REST_BUDGET, "Discord REST request timed out").await;
+        let result = operation.await;
         controller.abort();
         result
     }
@@ -179,8 +191,14 @@ impl DiscordNetwork {
             .map_err(|_| "Could not set Gateway upgrade header")?;
         let controller = AbortController::default();
         let signal = controller.signal();
+        let mut deadline = Delay::from(UPGRADE_BUDGET);
         let operation = async {
-            let mut response = self.request(&url, headers, &signal).await?;
+            let mut response = within_budget(
+                self.request(&url, headers, &signal),
+                &mut deadline,
+                "Discord Gateway upgrade timed out",
+            )
+            .await?;
             let status = response.status_code();
             if status == 101 {
                 return response
@@ -188,17 +206,12 @@ impl DiscordNetwork {
                     .ok_or_else(|| "Discord Gateway upgrade returned no WebSocket".into());
             }
             if status == 429 {
-                let (retry_after, _) = status_body(&mut response).await;
+                let (retry_after, _) = status_body(&mut response, &mut deadline).await;
                 return Err(rate_limit(retry_after));
             }
             Err(status_message(status))
         };
-        let result = within_budget(
-            operation,
-            UPGRADE_BUDGET,
-            "Discord Gateway upgrade timed out",
-        )
-        .await;
+        let result = operation.await;
         if result.is_err() {
             controller.abort();
         }
@@ -221,33 +234,6 @@ impl DiscordNetwork {
                         .and_then(|host| host.strip_suffix(".discord.gg"))
                         .is_some_and(|region| !region.is_empty() && !region.contains('.'))
             })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(
-    dead_code,
-    reason = "AccountInbox close policy exercised by the network emulation target"
-)]
-pub(crate) enum GatewayClose {
-    Reauthenticate,
-    Identify,
-    Resume,
-    BackOff,
-    Stop,
-}
-
-#[allow(
-    dead_code,
-    reason = "AccountInbox close policy exercised by the network emulation target"
-)]
-pub(crate) fn gateway_close(code: u16) -> GatewayClose {
-    match code {
-        4004 => GatewayClose::Reauthenticate,
-        1000 | 1001 | 4003 | 4007 | 4009 => GatewayClose::Identify,
-        4008 | 4015 => GatewayClose::BackOff,
-        4010..=4014 => GatewayClose::Stop,
-        _ => GatewayClose::Resume,
     }
 }
 
@@ -275,14 +261,13 @@ fn loopback_url(url: &Url, scheme: &str) -> bool {
 
 async fn within_budget<T>(
     operation: impl Future<Output = Result<T>>,
-    budget: Duration,
+    deadline: &mut Delay,
     timeout: &'static str,
 ) -> Result<T> {
-    let timer = Delay::from(budget);
-    pin_mut!(operation, timer);
-    match select(operation, timer).await {
-        Either::Left((result, _)) => result,
-        Either::Right(_) => Err(timeout.into()),
+    pin_mut!(operation);
+    match select(deadline, operation).await {
+        Either::Left(_) => Err(timeout.into()),
+        Either::Right((result, _)) => result,
     }
 }
 
@@ -301,7 +286,7 @@ async fn read_json(response: &mut Response, limit: usize) -> Result<Value> {
     serde_json::from_slice(&bytes).map_err(|_| "Discord returned invalid JSON".into())
 }
 
-async fn status_body(response: &mut Response) -> (Option<f64>, Value) {
+async fn status_body(response: &mut Response, deadline: &mut Delay) -> (Option<f64>, Value) {
     let header = response
         .headers()
         .get("Retry-After")
@@ -311,13 +296,18 @@ async fn status_body(response: &mut Response) -> (Option<f64>, Value) {
     if header.is_some() {
         return (header, Value::Null);
     }
-    let body = within_budget(
-        read_json(response, MAX_STATUS_BYTES),
-        Duration::from_millis(500),
-        "Discord status body timed out",
-    )
-    .await
-    .unwrap_or(Value::Null);
+    // A body that misses either deadline must not hide the HTTP status.
+    let read = async {
+        within_budget(
+            read_json(response, MAX_STATUS_BYTES),
+            &mut Delay::from(STATUS_BODY_BUDGET),
+            "Discord status body timed out",
+        )
+        .await
+    };
+    let body = within_budget(read, deadline, "Discord status body timed out")
+        .await
+        .unwrap_or(Value::Null);
     (retry_seconds(body["retry_after"].as_f64()), body)
 }
 
