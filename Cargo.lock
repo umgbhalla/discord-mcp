@@ -704,6 +704,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "discord-e2e"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml_edit",
+ "url",
+ "wreq",
+]
+
+[[package]]
 name = "discord-mcp"
 version = "0.1.0"
 dependencies = [
