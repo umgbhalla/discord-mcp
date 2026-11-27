@@ -1,0 +1,121 @@
+use super::{
+    checkpoint::increment,
+    messages::{id_of, patch_message, react, upsert_fetched},
+    read_state::{purge, upsert_scope},
+};
+
+use crate::inbox::reduce::Op;
+use crate::inbox::sql::{Arg, Db, key};
+use anyhow::Result;
+
+pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) -> Result<i64> {
+    let rev = Arg::Int(revision);
+    match op {
+        Op::Baseline { .. } => return increment(db, "session"),
+        Op::Scope(scope) => upsert_scope(db, session, revision, scope)?,
+        Op::ScopeGone { channel_id } => {
+            purge(db, *channel_id)?;
+            db.query(
+                "UPDATE scope SET visible = 0, history = 0, can_send = 0, session = ?2,
+                   acl_generation = acl_generation + 1, revision = ?3 WHERE channel_id = ?1",
+                &[key(*channel_id), Arg::Int(session), rev],
+            )?;
+        }
+        Op::ScopeUncertain { guild_id } => {
+            db.query(
+                "UPDATE scope SET session = 0, revision = ?2 WHERE guild_id = ?1",
+                &[key(*guild_id), rev],
+            )?;
+        }
+        Op::ReadState {
+            channel_id,
+            last_acked_id,
+            mention_count,
+        } => {
+            let mentions = mention_count.and_then(|n| i64::try_from(n).ok());
+            db.query(
+                "INSERT INTO read_state (channel_id, last_acked_id, mention_count, revision)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (channel_id) DO UPDATE SET last_acked_id = excluded.last_acked_id,
+                   mention_count = excluded.mention_count, revision = excluded.revision",
+                &[key(*channel_id), key(*last_acked_id), mentions.into(), rev],
+            )?;
+        }
+        Op::Activity {
+            channel_id,
+            message_id,
+        } => {
+            db.query(
+                "UPDATE scope SET last_message_id = max(last_message_id, ?2), revision = ?3
+                 WHERE channel_id = ?1",
+                &[key(*channel_id), key(*message_id), rev],
+            )?;
+        }
+        Op::Message {
+            channel_id,
+            message_id,
+            body,
+            mentions_me,
+            own_nonce,
+        } => {
+            let (channel, message) = (key(*channel_id), key(*message_id));
+            // A create right after the known head keeps the newest
+            // observed range contiguous.
+            db.query(
+                "UPDATE coverage SET hi = ?2 WHERE channel_id = ?1 AND hi < ?2
+                   AND hi = (SELECT last_message_id FROM scope WHERE channel_id = ?1)",
+                &[channel.clone(), message.clone()],
+            )?;
+            db.query(
+                "UPDATE scope SET last_message_id = max(last_message_id, ?2), revision = ?3
+                 WHERE channel_id = ?1",
+                &[channel.clone(), message.clone(), rev.clone()],
+            )?;
+            upsert_fetched(db, *channel_id, *message_id, body, revision, revision)?;
+            if *mentions_me {
+                db.query(
+                    "INSERT OR IGNORE INTO mention (channel_id, message_id, revision) VALUES (?1, ?2, ?3)",
+                    &[channel.clone(), message.clone(), rev],
+                )?;
+            }
+            if let Some(nonce) = own_nonce {
+                let parent = id_of(&body["message_reference"]["message_id"]);
+                db.query(
+                    "UPDATE reply SET state = 'confirmed', message_id = ?2, reason = NULL
+                     WHERE nonce = ?1 AND channel_id = ?3 AND parent_id = ?4
+                       AND state IN ('pending', 'ambiguous')",
+                    &[nonce.as_str().into(), message, channel, key(parent)],
+                )?;
+            }
+        }
+        Op::MessagePatch {
+            channel_id,
+            message_id,
+            fields,
+        } => patch_message(db, *channel_id, *message_id, fields, revision)?,
+        Op::Reaction {
+            channel_id,
+            message_id,
+            change,
+        } => react(db, *channel_id, *message_id, change, revision)?,
+        Op::MessageDelete {
+            channel_id,
+            message_ids,
+        } => {
+            for message_id in message_ids {
+                db.query(
+                    "INSERT INTO message (channel_id, message_id, body, deleted, revision)
+                     VALUES (?1, ?2, '{}', 1, ?3)
+                     ON CONFLICT (channel_id, message_id) DO UPDATE SET body = '{}', deleted = 1,
+                       revision = excluded.revision",
+                    &[key(*channel_id), key(*message_id), rev.clone()],
+                )?;
+                db.query(
+                    "DELETE FROM mention WHERE channel_id = ?1 AND message_id = ?2",
+                    &[key(*channel_id), key(*message_id)],
+                )?;
+            }
+        }
+    }
+    Ok(session)
+}
