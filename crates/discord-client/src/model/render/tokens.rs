@@ -1,4 +1,5 @@
-use super::{MessageData, display_name};
+use super::identity::display_name;
+use crate::model::wire::MessageData;
 use crate::snowflake::rfc3339;
 
 pub(super) fn render(text: &str, message: &MessageData) -> String {

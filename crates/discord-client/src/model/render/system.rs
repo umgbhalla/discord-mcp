@@ -1,4 +1,5 @@
-use super::{MessageData, MessageType, author, display_name};
+use super::identity::{author, display_name};
+use crate::model::wire::{MessageData, MessageType};
 
 pub(super) fn notice(message: &MessageData) -> Option<String> {
     use MessageType::{

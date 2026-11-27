@@ -1,6 +1,6 @@
 use super::{
-    Field,
     media::{Emoji, Media},
+    schema::Field,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

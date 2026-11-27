@@ -1,4 +1,7 @@
-use super::{Field, MessageApplication, MessageUser};
+use super::{
+    identity::{MessageApplication, MessageUser},
+    schema::Field,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

@@ -1,4 +1,8 @@
-use super::{Field, MessageData, MessageMember, PartialChannel};
+use super::{
+    identity::{MessageMember, PartialChannel},
+    message::MessageData,
+    schema::Field,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

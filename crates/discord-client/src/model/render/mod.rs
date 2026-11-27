@@ -1,27 +1,13 @@
 use super::wire::{
-    Component, ComponentType, Embed, MessageData, MessageFlags, MessageType, MessageUser,
-    ReferenceType,
+    Component, ComponentType, Embed, MessageData, MessageFlags, MessageType, ReferenceType,
 };
 use std::fmt::Write;
 
+mod identity;
 mod system;
 mod tokens;
 
-pub(super) fn author(message: &MessageData) -> String {
-    let member_nick = message
-        .member
-        .value()
-        .and_then(|member| member.nick.value());
-    let username = message
-        .author
-        .value()
-        .and_then(|user| user.username.value());
-    let name = member_nick.or_else(|| message.author.value()?.global_name.value());
-    match (name, username) {
-        (Some(name), Some(username)) => format!("{name} (@{username})"),
-        (name, username) => name.or(username).cloned().unwrap_or_default(),
-    }
-}
+pub(super) use identity::author;
 
 pub(super) fn forward_snapshot(message: &MessageData) -> Option<&MessageData> {
     message
@@ -180,15 +166,6 @@ pub(super) fn preview(message: &MessageData, max_chars: usize) -> String {
 
 pub(super) fn system_notice(message: &MessageData) -> Option<String> {
     system::notice(message)
-}
-
-fn display_name(user: &MessageUser) -> Option<&str> {
-    user.member
-        .value()
-        .and_then(|member| member.nick.value())
-        .or_else(|| user.global_name.value())
-        .or_else(|| user.username.value())
-        .map(String::as_str)
 }
 
 /// Keep an unresolved Discord token intact so a caller can name it later.
