@@ -8,6 +8,7 @@
 //! operations, which take their Discord transport from a [`read::Host`].
 //! The native host lives in `api`; the Worker brings its own.
 
+pub mod activity;
 pub mod coverage;
 #[cfg(feature = "native")]
 pub(crate) mod hub;

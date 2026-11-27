@@ -14,7 +14,7 @@ use worker::{
     RequestRedirect, Url,
 };
 
-use crate::activity::{self, Event, GuardedEvent};
+use discord_client::inbox::activity::{self, Event, GuardedEvent};
 
 const FETCH_DEADLINE: Duration = Duration::from_secs(5);
 const LEASE_MS: i64 = 30_000;

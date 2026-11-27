@@ -1,4 +1,3 @@
-pub mod activity;
 mod cache;
 mod discord;
 mod inbox;
@@ -44,7 +43,7 @@ async fn read(env: &Env, name: String, mut args: Value) -> protocol::ToolResult<
             serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
         // Filter and order the full projection before applying the caller's limit.
         args["limit"] = json!(u64::MAX);
-        let mut data = if inbox_enabled(env) || env.var("DISCORD_ACCOUNT_ID").is_ok() {
+        let mut data = if inbox_enabled(env) {
             inbox_read(env, name, args).await?
         } else {
             discord::read(&name, &args, &token).await?

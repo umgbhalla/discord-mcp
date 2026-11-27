@@ -1,7 +1,7 @@
 //! Durable activity written in the same transaction as a Gateway checkpoint.
 
+use crate::inbox::sql::{Db, count, key, opt_key};
 use anyhow::{Context, Result};
-use discord_client::inbox::sql::{Db, count, key, opt_key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -288,7 +288,7 @@ pub fn recent(
         .collect())
 }
 
-pub(super) fn decode(row: &[discord_client::inbox::sql::Arg]) -> Result<GuardedEvent> {
+pub fn decode(row: &[crate::inbox::sql::Arg]) -> Result<GuardedEvent> {
     Ok(GuardedEvent {
         event: serde_json::from_str(row[0].text().context("activity payload missing")?)?,
         fence: ScopeFence {
