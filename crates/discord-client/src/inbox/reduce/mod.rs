@@ -169,6 +169,10 @@ struct GuildAccess {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Discord supplies independent channel, thread and message request flags"
+)]
 struct ChannelInfo {
     /// `#name` for guild channels, `@user` for DMs.
     name: String, // N88-N90

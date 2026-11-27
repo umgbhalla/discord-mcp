@@ -64,17 +64,15 @@ impl State {
                 )
             }
         };
-        if full {
-            if let Value::Object(fields) = serde_json::to_value(self)? {
-                for (field, value) in fields {
-                    if let Value::Object(map) = value {
-                        entries.extend(
-                            map.into_iter()
-                                .map(|(id, value)| (field.clone(), id, value.to_string())),
-                        );
-                    } else {
-                        entries.push((field, String::new(), value.to_string()));
-                    }
+        if full && let Value::Object(fields) = serde_json::to_value(self)? {
+            for (field, value) in fields {
+                if let Value::Object(map) = value {
+                    entries.extend(
+                        map.into_iter()
+                            .map(|(id, value)| (field.clone(), id, value.to_string())),
+                    );
+                } else {
+                    entries.push((field, String::new(), value.to_string()));
                 }
             }
         }

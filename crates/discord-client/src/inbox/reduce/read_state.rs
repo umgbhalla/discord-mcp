@@ -125,7 +125,7 @@ impl State {
                     return None;
                 }
                 let read = self.read_states.get(id)?;
-                if scope.mentions_only && !read.mention_count.is_some_and(|n| n > 0) {
+                if scope.mentions_only && read.mention_count.unwrap_or_default() == 0 {
                     return None;
                 }
                 let pins_unread = channel.pin.is_some() && channel.pin > read.pin;

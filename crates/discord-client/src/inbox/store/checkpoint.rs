@@ -32,6 +32,10 @@ impl<B: Backend> Store<B> {
                 increment(db, "credential")?;
                 increment(db, "session")?;
             }
+            db.query(
+                "UPDATE preload_job SET lease=NULL,lease_until=0 WHERE lease IS NOT NULL",
+                &[],
+            )?;
             Ok((meta(db, "credential")?, increment(db, "writer")?))
         })?;
         self.writer = Some(writer);
