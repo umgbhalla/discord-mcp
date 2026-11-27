@@ -4,7 +4,10 @@ use serde_json::Value;
 
 use crate::json::ValueExt;
 
-use super::{message::readable_content, truncate};
+use super::{
+    Message,
+    render::{preview_text, truncate},
+};
 
 #[derive(Serialize, JsonSchema)]
 pub struct Channel {
@@ -141,6 +144,9 @@ pub struct Thread {
     /// Start of the first message (forum posts).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_message: Option<String>,
+    /// The complete first message returned by forum searches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_message_full: Option<Message>,
 }
 
 impl Thread {
@@ -148,16 +154,20 @@ impl Thread {
     /// lives in the thread's own channel.
     pub fn new(thread: &Value, first_messages: &Value) -> Self {
         let id = thread["id"].string(); // M278, M312
-        let first_message = first_messages
+        let first_message_full = first_messages
             .items()
             .find(|m| m["channel_id"].as_str() == Some(&id))
-            .map(|m| truncate(&readable_content(m), 300));
+            .map(Message::from);
+        let first_message = first_message_full
+            .as_ref()
+            .map(|message| truncate(&preview_text(&message.details), 300));
         Self {
             name: thread["name"].string(),
             archived: thread["thread_metadata"]["archived"] == true, // N86: archived only; locked and the rest of thread metadata are not read.
             message_count: thread["message_count"].as_u64().unwrap_or(0),
             last_message_id: thread["last_message_id"].opt_string(),
             first_message,
+            first_message_full,
             id,
         }
     }

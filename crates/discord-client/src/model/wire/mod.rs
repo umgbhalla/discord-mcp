@@ -19,7 +19,7 @@ pub enum Field<T> {
 }
 
 impl<T> Field<T> {
-    const fn is_missing(&self) -> bool {
+    pub(super) const fn is_missing(&self) -> bool {
         matches!(self, Self::Missing)
     }
 
@@ -60,7 +60,7 @@ macro_rules! wire_object {
                 pub $field: Field<$ty>,
             )*
             #[serde(flatten)]
-            pub extra: BTreeMap<String, Value>,
+            pub extra_fields: BTreeMap<String, Value>,
         }
     };
 }
