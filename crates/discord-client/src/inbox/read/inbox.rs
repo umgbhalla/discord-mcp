@@ -237,12 +237,5 @@ fn item(key: &RowKey, row: InboxRow, full_preview: bool) -> InboxItem {
 }
 
 fn preview(body: &Value, full: bool) -> String {
-    let message = Message::from(body);
-    if full {
-        return format!("{}: {}", message.author, message.content);
-    }
-    let mut chars = message.content.chars();
-    let text: String = chars.by_ref().take(120).collect();
-    let suffix = if chars.next().is_some() { "..." } else { "" };
-    format!("{}: {text}{suffix}", message.author)
+    Message::from(body).author_line((!full).then_some(120))
 }

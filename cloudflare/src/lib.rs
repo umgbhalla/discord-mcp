@@ -43,7 +43,14 @@ async fn inbox_read(env: &Env, name: String, args: Value) -> std::result::Result
         .map_or_else(|_| "default".to_owned(), |v| v.to_string());
     let object_name = format!("inbox:v1:{installation}:{account}");
     let stub = object(env, "ACCOUNT_INBOX", &object_name).ok_or("inbox storage unavailable")?;
-    call_object(&stub, Headers::new(), "https://account.internal/inbox", &name, args).await
+    call_object(
+        &stub,
+        Headers::new(),
+        "https://account.internal/inbox",
+        &name,
+        args,
+    )
+    .await
 }
 
 fn object(env: &Env, binding: &str, name: &str) -> Option<Stub> {
@@ -109,10 +116,10 @@ async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
     if req.method() != Method::Post {
         return Response::error("POST required", 405);
     }
-    if let Some(origin) = req.headers().get("Origin")? {
-        if origin != req.url()?.origin().ascii_serialization() {
-            return Response::error("Forbidden origin", 403);
-        }
+    if let Some(origin) = req.headers().get("Origin")?
+        && origin != req.url()?.origin().ascii_serialization()
+    {
+        return Response::error("Forbidden origin", 403);
     }
     let headers = modern::Headers {
         version: req.headers().get("MCP-Protocol-Version")?,

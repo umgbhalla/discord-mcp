@@ -685,13 +685,18 @@ mod tests {
     }
 
     impl GatewaySocket for FixtureSocket {
-        async fn send(&mut self, message: Message) -> Result<()> {
-            match message {
-                Message::Text(text) => self.sent.push(serde_json::from_str(text.as_str())?),
-                Message::Close(Some(close)) => self.closes.push(close.code.into()),
-                _ => (),
-            }
-            Ok(())
+        fn send(&mut self, message: Message) -> impl Future<Output = Result<()>> {
+            let result = match message {
+                Message::Text(text) => serde_json::from_str(text.as_str())
+                    .map(|value| self.sent.push(value))
+                    .map_err(Into::into),
+                Message::Close(Some(close)) => {
+                    self.closes.push(close.code.into());
+                    Ok(())
+                }
+                _ => Ok(()),
+            };
+            std::future::ready(result)
         }
 
         async fn recv(&mut self) -> Option<Result<Message>> {

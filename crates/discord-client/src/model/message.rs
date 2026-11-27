@@ -56,6 +56,24 @@ impl From<&Value> for Message {
 }
 
 impl Message {
+    /// The readable text and the reply preview, for naming mentions in place.
+    pub fn texts_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.content).chain(self.reply_preview.as_mut())
+    }
+
+    /// `author: text`, cut to `limit` characters with `...` when longer.
+    /// `None` keeps the whole text.
+    #[must_use]
+    pub fn author_line(&self, limit: Option<usize>) -> String {
+        let Some(limit) = limit else {
+            return format!("{}: {}", self.author, self.content);
+        };
+        let mut chars = self.content.chars();
+        let text: String = chars.by_ref().take(limit).collect();
+        let suffix = if chars.next().is_some() { "..." } else { "" };
+        format!("{}: {text}{suffix}", self.author)
+    }
+
     pub(super) fn from_data(details: MessageData) -> Self {
         let forwarded = render::is_forward(&details);
         let body = forwarded

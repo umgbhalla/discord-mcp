@@ -233,8 +233,7 @@ impl DiscordServer {
         &self,
         messages: impl Iterator<Item = &'message mut discord::Message>,
     ) {
-        let texts =
-            messages.flat_map(|m| std::iter::once(&mut m.content).chain(m.reply_preview.as_mut()));
+        let texts = messages.flat_map(discord::Message::texts_mut);
         self.discord.resolve_mentions(texts.collect()).await;
     }
 }
