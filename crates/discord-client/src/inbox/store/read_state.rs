@@ -88,7 +88,7 @@ const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.nam
                         'sticker_items',json(CASE WHEN json_type(g.body,'$.message_snapshots[0].message')='object'
                             THEN g.body->'$.message_snapshots[0].message.sticker_items' ELSE g.body->'sticker_items' END)) END,
                       s.muted AND (s.mute_until IS NULL OR s.mute_until>?3) AS muted_now, r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1) AS pins_unread, s.metadata
-                    FROM wanted w JOIN scope s ON s.channel_id=w.channel_id
+                    FROM wanted w CROSS JOIN scope s ON s.channel_id=w.channel_id
                     LEFT JOIN read_state r ON r.channel_id=s.channel_id
                     LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
