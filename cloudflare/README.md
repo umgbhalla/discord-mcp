@@ -79,12 +79,12 @@ opened by a Durable Object stays active until the session closes.
 
 The shared transport gives each REST exchange five seconds for headers and
 body. Successful JSON bodies are capped at 8 MiB. An HTTP 429 reports
-`Retry-After` or the JSON `retry_after` in seconds. The delay remains unknown
-if the status body is missing or cannot be read within the budget. HTTP 401
-asks the operator to re-authenticate the Discord account. HTTP 5xx reports
-upstream unavailability. The transport makes one attempt, uses manual
-redirects, and gives Gateway upgrades their own five-second budget. The
-session owner handles Gateway faults after an upgrade.
+`Retry-After` or the JSON `retry_after` in seconds. If neither supplies a delay
+within the budget, the response still reports the rate limit. HTTP 401 asks
+the operator to re-authenticate the Discord account. HTTP 5xx reports upstream
+unavailability. The transport makes one attempt, uses manual redirects, and
+gives Gateway upgrades their own five-second budget. The session owner handles
+Gateway faults after an upgrade.
 [Discord rate limits](https://docs.discord.food/topics/rate-limits) ·
 [Gateway close codes](https://docs.discord.food/gateway/opcodes-and-close-codes)
 
@@ -131,6 +131,11 @@ Gateway upgrade each returned the deadline error in 5.01–5.02 seconds. The
 bound TCP reset returned in 13.2 ms, and the bound Gateway Resume exchange
 completed in 20.9 ms. The run passed all 28 scenarios. Hosted latency and
 live Discord behavior remain unverified.
+
+A later direct-loopback smoke test of the release artifact on 2026-11-27
+measured 7.5 ms p50 and 11.6 ms p95 over 20 uncached calls after warm-up.
+When the rate-limit headers arrived at 4.75 seconds and the body stalled, the
+Worker returned HTTP 429 as an MCP tool error after 5.01 seconds.
 
 ## Protocol versions
 
