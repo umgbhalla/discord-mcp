@@ -4,7 +4,7 @@ use anyhow::Result;
 use crate::{
     Discord,
     json::ValueExt,
-    model::{self, Channel, Dm, Thread},
+    model::{self, Channel, Dm},
 };
 use serde_json::Value;
 
@@ -37,16 +37,5 @@ impl Discord {
             .get(&format!("/channels/{channel_id}"), &Query::new())
             .await?;
         Ok(channel["guild_id"].opt_string())
-    }
-
-    /// Threads or forum posts of a channel.
-    pub async fn threads(&self, channel_id: &str, query: &Query) -> Result<Vec<Thread>> {
-        let result = self
-            .get(&format!("/channels/{channel_id}/threads/search"), query)
-            .await?;
-        Ok(result["threads"]
-            .items()
-            .map(|thread| Thread::new(thread, &result["first_messages"]))
-            .collect())
     }
 }
