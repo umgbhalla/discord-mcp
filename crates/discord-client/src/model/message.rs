@@ -46,7 +46,7 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_notice: Option<String>,
     /// Original Discord fields with structured values and unrecognized additions preserved.
-    pub details: MessageData,
+    details: MessageData,
 }
 
 impl From<&Value> for Message {
@@ -104,7 +104,7 @@ impl Message {
                 .value()
                 .into_iter()
                 .flatten()
-                .map(|attachment| attachment.url.value().cloned().unwrap_or_default())
+                .map(|attachment| attachment.cdn_url().unwrap_or_default().to_owned())
                 .collect(),
             embeds: body
                 .embeds
@@ -161,6 +161,24 @@ impl Message {
             .filter_map(Self::project_pin)
             .collect();
         PinPage { messages, details }
+    }
+
+    /// Discord message fields before display formatting.
+    #[must_use]
+    pub const fn details(&self) -> &MessageData {
+        &self.details
+    }
+
+    /// Display fields that can use names from the live Discord cache.
+    pub fn mention_texts(&mut self) -> impl Iterator<Item = &mut String> {
+        std::iter::once(&mut self.content)
+            .chain(self.reply_preview.as_mut())
+            .chain(self.embeds.iter_mut())
+            .chain(self.system_notice.as_mut())
+    }
+
+    pub(super) fn excerpt(&self, max_chars: usize) -> String {
+        render::truncate(&render::preview_text(&self.details), max_chars)
     }
 
     /// Short display text for inbox and thread summaries, including non-text messages.

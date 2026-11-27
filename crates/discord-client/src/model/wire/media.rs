@@ -39,6 +39,17 @@ wire_object!(Attachment {
 });
 
 impl Attachment {
+    pub(in crate::model) fn cdn_url(&self) -> Option<&str> {
+        self.url.value().map(String::as_str)
+    }
+
+    pub(in crate::model) fn display_name(&self) -> Option<&str> {
+        self.title
+            .value()
+            .or_else(|| self.filename.value())
+            .map(String::as_str)
+    }
+
     /// The CDN signature expiry, in Unix seconds, when Discord supplies it.
     #[must_use]
     pub fn expires_at(&self) -> Option<u64> {

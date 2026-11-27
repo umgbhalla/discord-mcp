@@ -4,10 +4,7 @@ use serde_json::Value;
 
 use crate::json::ValueExt;
 
-use super::{
-    Message,
-    render::{preview_text, truncate},
-};
+use super::{Message, render::truncate};
 
 #[derive(Serialize, JsonSchema)]
 pub struct Channel {
@@ -160,7 +157,7 @@ impl Thread {
             .map(Message::from);
         let first_message = first_message_full
             .as_ref()
-            .map(|message| truncate(&preview_text(&message.details), 300));
+            .map(|message| message.excerpt(300));
         Self {
             name: thread["name"].string(),
             archived: thread["thread_metadata"]["archived"] == true, // N86: archived only; locked and the rest of thread metadata are not read.

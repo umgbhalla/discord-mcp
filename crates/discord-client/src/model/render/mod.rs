@@ -129,14 +129,10 @@ pub(super) fn preview_text(message: &MessageData) -> String {
     if let Some(attachments) = message.attachments.value()
         && let Some(attachment) = attachments.first()
     {
-        return attachment
-            .title
-            .value()
-            .or_else(|| attachment.filename.value())
-            .map_or_else(
-                || "[Attachment]".to_owned(),
-                |name| format!("[Attachment: {name}]"),
-            );
+        return attachment.display_name().map_or_else(
+            || "[Attachment]".to_owned(),
+            |name| format!("[Attachment: {name}]"),
+        );
     }
     if message
         .components
