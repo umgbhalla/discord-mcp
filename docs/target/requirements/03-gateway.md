@@ -9,7 +9,7 @@ state in this repository. *What a caller loses* is the observable gap.
 **Acceptance.** A row is met when its loss no longer reproduces. A family is
 closed when its stated criterion holds and every row in it is met.
 
-**Counts.** 443 requirements in 8 families; 443 open, 0 already aligned.
+**Counts.** 443 requirements in 8 families; 231 open, 212 with no recorded gap.
 
 Status values: `missing` (absent), `partial` (present, incomplete), `limit`
 (present, capped or reformatted), `dropped` (returned by Discord, discarded
@@ -41,7 +41,7 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G18 | Worker unread frame handling before READY | limit | Any of these fails the `discord_unread` call. The close code is not read. | `cloudflare/src/unread.rs:46-47` (any non-message event, including a close, ends with "Discord gateway closed before READY"), `:49-51` (binary frame: "unexpected binary message"), `:52-53` (invalid JSON), `:72` |
 | G19 | HELLO `heartbeat_interval` default (native, Worker inbox) | limit | Falls back to 41.25 s. | `gateway/mod.rs:286`; `cloudflare/src/inbox.rs:442`, `:476-478` (`41_250` ms when the field is missing) |
 | G20 | HELLO `heartbeat_interval` (Worker unread) | dropped | No heartbeat timer at all (see Worker unread heartbeats). | `cloudflare/src/unread.rs:55-61` (op 10 only triggers IDENTIFY) |
-| G21 | HELLO `_trace` | dropped | — | `gateway/mod.rs:283-287` (reads only `op` and `heartbeat_interval`); `cloudflare/src/inbox.rs:475-478`; `cloudflare/src/unread.rs:55-61`; https://docs.discord.food/gateway/gateway-events#hello-structure |
+| G21 | HELLO `_trace` | dropped | No caller-visible loss recorded. | `gateway/mod.rs:283-287` (reads only `op` and `heartbeat_interval`); `cloudflare/src/inbox.rs:475-478`; `cloudflare/src/unread.rs:55-61`; https://docs.discord.food/gateway/gateway-events#hello-structure |
 | G22 | Native payload before HELLO | limit | Any other first op aborts the connection with "gateway sent op N before HELLO", which then backs off (`mod.rs:226-234`). | `gateway/mod.rs:278-285` |
 | G23 | Native order of IDENTIFY and first heartbeat | limit | IDENTIFY or RESUME goes out first; the first heartbeat follows after the documented random offset. | `gateway/mod.rs:260-262` (`hello` → `identify_or_resume` → `run`), `:314` (first heartbeat at `interval * jitter`, jitter in [0, 1) at `:512-514`); https://docs.discord.food/gateway/using-gateway#heartbeat-interval |
 | G24 | Native heartbeat cadence | limit | Independent of incoming traffic, as documented. | `gateway/mod.rs:320-327` (fixed deadline, re-armed to `now + interval` after each send) |
@@ -71,8 +71,8 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G48 | Worker inbox idle close | limit | Checked once per loop iteration, so the close waits for the next frame or timer. Code 1000 ends the session. | `cloudflare/src/inbox.rs:43` (`ACTIVE_WINDOW_MS = 10 min`), `:331-333`, `:445-448` (closes with 1000 "idle"); https://docs.discord.food/gateway/using-gateway#initiating-a-disconnect |
 | G49 | Worker inbox READY without a usable store | limit | Any store-open failure closes the socket with the reason "account mismatch"; the error returned is the tracker's `unavailable` text. | `cloudflare/src/inbox.rs:491-498` (closes with 1000 "account mismatch" whenever the tracker has no store after READY); `:295-305` (`open` refuses an account other than `DISCORD_ACCOUNT_ID`, or fails in `Store::new`) |
 | G50 | Worker unread connection lifetime | limit | Each `discord_unread` call is one full IDENTIFY plus READY, then a 1000 close that ends the session. | `cloudflare/src/unread.rs:35-41` (closes with 1000 "snapshot finished" on drop), `:10-17` |
-| G51 | Native reconnect backoff | limit | — | `gateway/mod.rs:177` (starts at 1 s), `:233-234` (sleeps `backoff * (0.5 + jitter)`, then doubles), `MAX_BACKOFF = 60 s` at `:37`, `:230-232` (reset to 1 s after a connection that lasted more than 60 s) |
-| G52 | Native close on token change or going offline | limit | — | `gateway/mod.rs:331-340`, `:419-428` (sends close 1000 with an empty reason, `End::Stopped`), `:214-218` (clears the session and `Live`) |
+| G51 | Native reconnect backoff | limit | No caller-visible loss recorded. | `gateway/mod.rs:177` (starts at 1 s), `:233-234` (sleeps `backoff * (0.5 + jitter)`, then doubles), `MAX_BACKOFF = 60 s` at `:37`, `:230-232` (reset to 1 s after a connection that lasted more than 60 s) |
+| G52 | Native close on token change or going offline | limit | No caller-visible loss recorded. | `gateway/mod.rs:331-340`, `:419-428` (sends close 1000 with an empty reason, `End::Stopped`), `:214-218` (clears the session and `Live`) |
 | G53 | Native READY wait | limit | Tools fail with "the Discord gateway didn't become ready in time; try again" after 20 s. Mention resolution proceeds unresolved after 5 s. | `gateway/mod.rs:41` (`READY_TIMEOUT = 20 s`, used by `unread` at `:140` and `find_users` at `:145`), `:162-164` (5 s for mention resolution); `gateway/live.rs:63-69` |
 | G54 | Native `ready` flag across reconnects | limit | After an ordinary drop, a fresh IDENTIFY or an op 9, `is_ready()` stays true. Tools read the previous session's `State` until the new READY replaces it (`reduce.rs:300`). | `gateway/live.rs:53-56` (reset only by `Live::reset`), called only for `Stopped` and `AuthFailed` (`gateway/mod.rs:216`, `:222`); set at `live.rs:84-86` |
 | G55 | Native `auth_token` refresh | limit | Stores the new token through `credentials.refresh`. | `gateway/mod.rs:396-400`; https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 3, AUTH_TOKEN_REFRESH) |
@@ -90,28 +90,28 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 |---|---|---|---|---|
 | G61 | op 1 Heartbeat, native | missing | Op 40 is sent instead (4.1). | `gateway/mod.rs:45` (`op::HEARTBEAT` only matched on receive at `:378`) |
 | G62 | op 1 Heartbeat, Worker inbox and unread | limit | See 4.1. | `cloudflare/src/inbox.rs:458`, `:487`; `cloudflare/src/unread.rs:62-64` |
-| G63 | op 2 Identify `token` | limit | — | `gateway/mod.rs:297`; `cloudflare/src/inbox.rs:480`; `cloudflare/src/unread.rs:57` |
+| G63 | op 2 Identify `token` | limit | No caller-visible loss recorded. | `gateway/mod.rs:297`; `cloudflare/src/inbox.rs:480`; `cloudflare/src/unread.rs:57` |
 | G64 | op 2 Identify `capabilities = 1_734_653`, native | present-mismatch | Bits listed in 4.8. | `gateway/mod.rs:36`, `:298`; README "Identity layer" X6 |
 | G65 | op 2 Identify `capabilities = 1734653`, Worker inbox and unread | present-mismatch | Same value as native. | `cloudflare/src/inbox.rs:480`; `cloudflare/src/unread.rs:57`; README "Identity layer" X9 |
-| G66 | op 2 Identify `properties`, native | present-mismatch | — | `gateway/mod.rs:299` → `transport/browser.rs:203-204` (the super-properties object plus `is_fast_connect: true`), `:215-217`; README "Identity layer" X3 |
-| G67 | op 2 Identify `properties`, Worker | limit | — | `{"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"}` at `cloudflare/src/inbox.rs:481`, `cloudflare/src/unread.rs:58` |
+| G66 | op 2 Identify `properties`, native | present-mismatch | No caller-visible loss recorded. | `gateway/mod.rs:299` → `transport/browser.rs:203-204` (the super-properties object plus `is_fast_connect: true`), `:215-217`; README "Identity layer" X3 |
+| G67 | op 2 Identify `properties`, Worker | limit | No caller-visible loss recorded. | `{"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"}` at `cloudflare/src/inbox.rs:481`, `cloudflare/src/unread.rs:58` |
 | G68 | op 2 Identify `presence` | limit | Lets Discord apply the saved status, as the docs advise. | `gateway/mod.rs:301`, `cloudflare/src/inbox.rs:482`, `cloudflare/src/unread.rs:59` (`{"status": "unknown", "since": 0, "activities": [], "afk": false}`); https://docs.discord.food/gateway/gateway-events#identify-structure (footnote 1) |
 | G69 | op 2 Identify `compress` | limit | See 4.1. | `gateway/mod.rs:302`; `cloudflare/src/inbox.rs:483`; `cloudflare/src/unread.rs:60` (`false`) |
 | G70 | op 2 Identify `client_state.guild_versions = {}`, native | present-mismatch | No cached versions, so every READY carries full guild objects. | `gateway/mod.rs:303`; https://docs.discord.food/gateway/gateway-events#client-state-structure ; README "Identity layer" X6 |
 | G71 | op 2 Identify `client_state.guild_versions = {}`, Worker | limit | Same. | `cloudflare/src/inbox.rs:483`; `cloudflare/src/unread.rs:60` |
-| G72 | op 2 `client_state.highest_last_message_id` | missing | — | `gateway/mod.rs:303`, `cloudflare/src/inbox.rs:483`, `cloudflare/src/unread.rs:60`; https://docs.discord.food/gateway/gateway-events#client-state-structure |
+| G72 | op 2 `client_state.highest_last_message_id` | missing | No caller-visible loss recorded. | `gateway/mod.rs:303`, `cloudflare/src/inbox.rs:483`, `cloudflare/src/unread.rs:60`; https://docs.discord.food/gateway/gateway-events#client-state-structure |
 | G73 | op 2 `client_state.read_state_version` | missing | Read states are always sent in full. | Same lines |
 | G74 | op 2 `client_state.user_guild_settings_version` | missing | User guild settings are always sent in full. | Same lines |
-| G75 | op 2 `client_state.user_settings_version` | missing | — | Same lines |
+| G75 | op 2 `client_state.user_settings_version` | missing | No caller-visible loss recorded. | Same lines |
 | G76 | op 2 `client_state.private_channels_version` | missing | `lazy_private_channels` is never produced. | Same lines; https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 13) |
-| G77 | op 2 `client_state.api_code_version` | missing | — | Same lines |
+| G77 | op 2 `client_state.api_code_version` | missing | No caller-visible loss recorded. | Same lines |
 | G78 | op 2 `client_state.initial_guild_id` | missing | INITIAL_GUILD is never produced. | Same lines; https://docs.discord.food/gateway/gateway-events#initial-guild |
 | G79 | op 2 Identify `large_threshold` | missing | The server default applies (250 for users). For users, guilds over it stop sending non-stateful events without a subscription (op 37 row). | `gateway/mod.rs:296-304`; `cloudflare/src/inbox.rs:480-483`; `cloudflare/src/unread.rs:57-60`; https://docs.discord.food/gateway/gateway-events#identify-structure |
 | G80 | op 2 Identify `shard` | missing | Never needed for users (https://docs.discord.food/gateway/using-gateway#sharding). | `gateway/mod.rs:296-304` |
 | G81 | op 2 Identify `intents` | missing | Required only for bots. | `gateway/mod.rs:296-304` |
 | G82 | op 3 Presence Update | missing | Presence cannot be changed. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#update-presence |
 | G83 | op 4 Voice State Update | missing | No voice join, leave or move. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#update-voice-state |
-| G84 | op 5 Voice Server Ping | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-voice-server |
+| G84 | op 5 Voice Server Ping | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-voice-server |
 | G85 | op 8 Request Guild Members: sender | partial | Native only, used by `discord_find_user` with `guild_id`. The Worker has no member search. | `gateway/live.rs:24-25` (`REQUEST_GUILD_MEMBERS = 8`), `:111-121`; https://docs.discord.food/gateway/gateway-events#request-guild-members |
 | G86 | op 8 `guild_id` | limit | One guild per request. | `gateway/live.rs:116` (`[guild_id]`, one element) |
 | G87 | op 8 `query` | limit | Prefix match on username or nickname, as documented. | `gateway/live.rs:116`; `crates/discord-mcp-server/src/params.rs:136-141` (`query: String`, no length or emptiness check); https://docs.discord.food/gateway/gateway-events#request-guild-members-structure |
@@ -120,29 +120,29 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G90 | op 8 `presences` | limit | No presences are requested. | `gateway/live.rs:116` (`false`) |
 | G91 | op 8 `user_ids` | missing | Members cannot be looked up by ID. | `gateway/live.rs:115-117` |
 | G92 | op 8 `nonce` | limit | Within the limit. | `gateway/live.rs:112` (`format!("{:x}", OsRng.next_u64())`, 1–16 hex characters); https://docs.discord.food/gateway/gateway-events#request-guild-members-structure (max 32 bytes) |
-| G93 | op 8 reply wait | limit | — | `gateway/live.rs:122-125` (10 s, then "Discord didn't answer the member search in time") |
+| G93 | op 8 reply wait | limit | No caller-visible loss recorded. | `gateway/live.rs:122-125` (10 s, then "Discord didn't answer the member search in time") |
 | G94 | `discord_find_user` result assembly | limit | Known users match anywhere in the name while gateway members match only by prefix. At most 25 results. | `gateway/mod.rs:144-155` (known users first, then members not already listed); `reduce.rs:551-566` (known users matched by case-insensitive substring of username or global name, `nick: None`); `crates/discord-mcp-server/src/tools.rs:393` (`truncate(25)`) |
 | G95 | op 13 Call Connect | missing | Bit 12 AUTO_CALL_CONNECT makes it unnecessary; CALL_CREATE is still dropped (4.5). | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-call-connect |
 | G96 | op 14 Guild Subscriptions (deprecated) | missing | No guild subscription. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/opcodes-and-close-codes#gateway-opcodes |
-| G97 | op 17 Lobby Voice States | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#update-lobby-voice-states |
+| G97 | op 17 Lobby Voice States | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#update-lobby-voice-states |
 | G98 | op 18 Stream Create | missing | No Go Live. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#create-stream |
-| G99 | op 19 Stream Delete | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#delete-stream |
-| G100 | op 20 Stream Watch | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#watch-stream |
-| G101 | op 21 Stream Ping | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-stream-server |
-| G102 | op 22 Stream Set Paused | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#set-stream-paused |
+| G99 | op 19 Stream Delete | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#delete-stream |
+| G100 | op 20 Stream Watch | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#watch-stream |
+| G101 | op 21 Stream Ping | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-stream-server |
+| G102 | op 22 Stream Set Paused | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#set-stream-paused |
 | G103 | op 28 Request Forum Unreads | missing | Per-thread unread counts in forum and media channels are not requested. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/opcodes-and-close-codes#gateway-opcodes |
-| G104 | op 29 Remote Command | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#remote-command-(send) |
+| G104 | op 29 Remote Command | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#remote-command-(send) |
 | G105 | op 30 Request Deleted Entity IDs | missing | Not needed while `guild_versions` is empty. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#get-deleted-entity-ids-not-matching-hash |
-| G106 | op 31 Request Soundboard Sounds | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-soundboard-sounds |
-| G107 | op 32 Speed Test Create (deprecated) | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#create-speed-test |
-| G108 | op 33 Speed Test Delete (deprecated) | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#delete-speed-test |
+| G106 | op 31 Request Soundboard Sounds | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-soundboard-sounds |
+| G107 | op 32 Speed Test Create (deprecated) | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#create-speed-test |
+| G108 | op 33 Speed Test Delete (deprecated) | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#delete-speed-test |
 | G109 | op 34 Request Last Messages | missing | LAST_MESSAGES is never produced. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-last-messages |
-| G110 | op 35 Search Recent Members | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#search-recent-members |
-| G111 | op 36 Request Channel Statuses (deprecated) | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-channel-statuses |
+| G110 | op 35 Search Recent Members | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#search-recent-members |
+| G111 | op 36 Request Channel Statuses (deprecated) | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-channel-statuses |
 | G112 | op 37 Guild Subscriptions Bulk | missing | No guild is ever subscribed. In guilds over `large_threshold` the docs say non-stateful events stop; the reducer's comment at `reduce.rs:403-404` states that new messages then arrive only as PASSIVE_UPDATE_V2 `last_message_id`. Message bodies, edits, deletes, reactions and mention counting are then missing for those guilds until the next READY. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#identify-structure (`large_threshold`); https://docs.discord.food/gateway/gateway-events#passive-update-v2 |
 | G113 | op 38 Guild Channels Resync | missing | CHANNEL_SYNC is never produced. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#resync-guild-channels |
-| G114 | op 39 Request Channel Member Count | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-channel-member-count |
-| G115 | op 42 Lobby Voice Server Ping | missing | — | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-lobby-voice-server |
+| G114 | op 39 Request Channel Member Count | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-channel-member-count |
+| G115 | op 42 Lobby Voice Server Ping | missing | No caller-visible loss recorded. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#ping-lobby-voice-server |
 | G116 | op 43 Request Channel Info | missing | Voice channel statuses and extra fields are not requested. | not in the sent-op list (4.2 note); https://docs.discord.food/gateway/gateway-events#request-channel-info |
 
 ## 4.3. Gateway receive opcodes and close codes
@@ -153,7 +153,7 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 |---|---|---|---|---|
 | G117 | op 0 Dispatch with an unknown `t` | dropped | Sequence still recorded (scope note). | `reduce.rs:484`; `gateway/live.rs:83`; `cloudflare/src/inbox.rs:337` |
 | G118 | op 0 Dispatch without `t` | limit | Treated as an unknown event. | `gateway/mod.rs:367`; `cloudflare/src/inbox.rs:489` (`unwrap_or_default()` gives `""`) |
-| G119 | Other receive opcodes | dropped | — | `gateway/mod.rs:387` (`_ => {}`); `cloudflare/src/inbox.rs:501`; `cloudflare/src/unread.rs:69` |
+| G119 | Other receive opcodes | dropped | No caller-visible loss recorded. | `gateway/mod.rs:387` (`_ => {}`); `cloudflare/src/inbox.rs:501`; `cloudflare/src/unread.rs:69` |
 | G120 | Close 4000 Unknown error | limit | Reconnects with backoff and resumes. | `gateway/mod.rs:465` (default arm: reconnect, keep the session) |
 | G121 | Close 4001 Unknown opcode | partial | Treated as transient: reconnect and resume with backoff. | `gateway/mod.rs:465` |
 | G122 | Close 4002 Decode error | partial | Same. | `gateway/mod.rs:465` |
@@ -179,20 +179,20 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | Req | Discord does | Today | What a caller loses | Evidence |
 |---|---|---|---|---|
 | G137 | READY | partial | Replaces the whole `State`, emits `Op::Baseline`, an `Op::Scope` for every channel except categories (`reduce.rs:571-573`), and an `Op::ReadState` for every type-0 read state. Field detail in 4.6. | `reduce.rs:299-312`, `:671-723`; `gateway/mod.rs:368-371`, `:392-401`; `gateway/live.rs:84-86` |
-| G138 | MESSAGE_CREATE: read | partial | — | `reduce.rs:870-927`, `:754-781`: `channel_id`, `id`, `author.id`, `author.username`, `author.global_name` (via `add_user`, `:783-791`), `guild_id`, `mentions[].id`, `mention_everyone`, `mention_roles[]`, `type` (`RECIPIENT_REMOVE = 2`, `:20`, `:770`), `nonce` (own messages only, `:917`); `message_reference.message_id` (`store.rs:742`) |
+| G138 | MESSAGE_CREATE: read | partial | No caller-visible loss recorded. | `reduce.rs:870-927`, `:754-781`: `channel_id`, `id`, `author.id`, `author.username`, `author.global_name` (via `add_user`, `:783-791`), `guild_id`, `mentions[].id`, `mention_everyone`, `mention_roles[]`, `type` (`RECIPIENT_REMOVE = 2`, `:20`, `:770`), `nonce` (own messages only, `:917`); `message_reference.message_id` (`store.rs:742`) |
 | G139 | MESSAGE_CREATE: ignored | dropped | `channel_type`, `member`, `mentions[].member`, `metadata`, `moderation_metadata`, `flags` (incl. SUPPRESS_NOTIFICATIONS), `author.bot`, `webhook_id`, `thread`, `position` are not interpreted. A mention counts even when the message suppresses notifications. | `reduce.rs:870-927`; https://docs.discord.food/gateway/gateway-events#message-object-extra-fields |
 | G140 | MESSAGE_CREATE in a DM or group DM | limit | Every message from someone else counts as a mention unless the DM is muted; a direct mention counts even when muted. Only type 2 (RECIPIENT_REMOVE) is excluded. | `reduce.rs:764-770` |
 | G141 | MESSAGE_CREATE from a blocked user | limit | Never counts as a mention; the message is still stored and advances `last_message_id`. | `reduce.rs:755-760` |
 | G142 | MESSAGE_CREATE without `guild_id` in a guild channel (ephemeral) | partial | Takes the DM branch: it counts as a mention unless the channel is muted, and in an unknown channel it creates a DM-type entry (`:887`). | `reduce.rs:764-770`; https://docs.discord.food/gateway/gateway-events#message-object-extra-fields (footnote 1: ephemeral messages omit `guild_id`, `member`, `mentions`) |
 | G143 | MESSAGE_CREATE in an unknown channel | limit | User accounts are synced only threads they joined, so a message in an unjoined thread becomes a type-0 "channel" with no parent. Its access uses guild base permissions without the parent's overwrites (`reduce.rs:644-655`). | `reduce.rs:874-890` (new `ChannelInfo`: `name` = raw channel ID for guild channels or `@author` for DMs, `parent_id: None`, `kind` = 1 if `guild_id` is null else 0, no overwrites), `:909-911` (emits an `Op::Scope`); https://docs.discord.food/gateway/gateway-events#gateway-guild-structure (footnote 3) |
-| G144 | MESSAGE_CREATE own message | limit | — | `reduce.rs:893`, `:896-901` (acks the channel, zeroes mentions), `:919-925` |
+| G144 | MESSAGE_CREATE own message | limit | No caller-visible loss recorded. | `reduce.rs:893`, `:896-901` (acks the channel, zeroes mentions), `:919-925` |
 | G145 | MESSAGE_UPDATE: read | partial | Top-level keys replace cached ones; a nested object such as `embeds` is replaced whole. An update for an uncached message becomes a partial row. | `reduce.rs:446-450` (`channel_id`, `id`, whole payload as `fields`); `store.rs:889-928` (shallow `extend` into the cached body at `:907-909`; stored as `partial = 1` when not cached, `:912`; skipped when the row is deleted, `:901`) |
 | G146 | MESSAGE_UPDATE: mentions | dropped | An edit that adds a mention does not count; one that removes it leaves the mention row and `mention_count`. | `reduce.rs:446-450` (no `counts_as_mention`); `store.rs:889-928` (the `mention` table is not touched) |
 | G147 | MESSAGE_UPDATE `tts` | limit | The merge overwrites a cached `tts: true` with `false`. | https://docs.discord.food/gateway/gateway-events#message-update (always `false` in updates); `store.rs:907-909` |
 | G148 | MESSAGE_DELETE: read | partial | `guild_id` ignored. | `reduce.rs:451-454` (`channel_id`, `id`); `store.rs:761-777` (body becomes `'{}'`, `deleted = 1`, even for a message never stored; the mention row is removed) |
 | G149 | MESSAGE_DELETE: read state | partial | In-memory `read_states.mention_count` and `channels.last_message_id` are not adjusted, so a deleted unread mention still counts in native `discord_unread` (`reduce.rs:495-523`). | `reduce.rs:451-454` |
 | G150 | MESSAGE_DELETE_BULK | partial | `guild_id` ignored. Same read-state limit as MESSAGE_DELETE. | `reduce.rs:455-458` (`channel_id`, `ids[]`); `store.rs:761-777` |
-| G151 | MESSAGE_REACTION_ADD / _REMOVE: read | partial | — | `reduce.rs:87-98` (`emoji`, `user_id` compared to own ID for `me`, `burst == true`), `:463-466` (`channel_id`, `message_id`), `:101-147` (updates `count`, `count_details.normal`/`burst`, `me`/`me_burst`; removes the entry at count 0) |
+| G151 | MESSAGE_REACTION_ADD / _REMOVE: read | partial | No caller-visible loss recorded. | `reduce.rs:87-98` (`emoji`, `user_id` compared to own ID for `me`, `burst == true`), `:463-466` (`channel_id`, `message_id`), `:101-147` (updates `count`, `count_details.normal`/`burst`, `me`/`me_burst`; removes the entry at count 0) |
 | G152 | MESSAGE_REACTION_ADD / _REMOVE `type` | partial | If a payload carries only `type`, a super reaction is counted as normal: wrong `count_details`, and `me` set instead of `me_burst`. | `reduce.rs:90` reads `burst`; the docs list `type`, not `burst` (https://docs.discord.food/gateway/gateway-events#message-reaction-add-structure, #message-reaction-remove-structure) |
 | G153 | MESSAGE_REACTION_ADD: ignored | dropped | `message_author_id`, `guild_id`, `member`, `burst_colors` are not read. | `reduce.rs:87-98`, `:125-126` (new entries get no `burst_colors`) |
 | G154 | Reaction on an uncached or deleted message | limit | Dropped; nothing is backfilled. | `store.rs:939-949` (only rows with `deleted = 0` and a body) |
@@ -206,7 +206,7 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G162 | THREAD_CREATE / THREAD_UPDATE | partial | `newly_created`, `member` (incl. `muted`, `mute_config`), `thread_metadata` (archived, locked), `member_count`, `message_count`, `applied_tags` are not read. Archived threads stay listed. | `reduce.rs:352-358` (same fields as CHANNEL_CREATE); https://docs.discord.food/gateway/gateway-events#thread-create |
 | G163 | THREAD_CREATE in a forum or media channel | partial | The parent's `last_message_id`, which the docs say tracks the last thread created, is not advanced. | `reduce.rs:352-358`, `:826-853` (only the thread's own entry is written); https://docs.discord.food/gateway/gateway-events#channel-update |
 | G164 | THREAD_LIST_SYNC | partial | `channel_ids[]` is ignored, so threads absent from the sync are not removed. `members[]` is ignored. | `reduce.rs:359-365` (`threads[]`, `guild_id`); https://docs.discord.food/gateway/gateway-events#thread-list-sync-structure |
-| G165 | GUILD_CREATE: read | partial | — | `reduce.rs:313-316`, `:793-813`: `id`, `properties.name` or `name`, `properties.owner_id` or `owner_id`, `roles[]` `id`/`name`/`permissions`, `channels[]`, `threads[]` |
+| G165 | GUILD_CREATE: read | partial | No caller-visible loss recorded. | `reduce.rs:313-316`, `:793-813`: `id`, `properties.name` or `name`, `properties.owner_id` or `owner_id`, `roles[]` `id`/`name`/`permissions`, `channels[]`, `threads[]` |
 | G166 | GUILD_CREATE: own member | missing | For a guild joined mid-session, or unavailable at READY, `my_roles` stays empty until a GUILD_MEMBER_UPDATE. Access then uses @everyone only (`reduce.rs:636`), so role-granted channels look inaccessible, and role mentions don't count (`:775-779`). | `reduce.rs:793-813` (`members[]` not read); https://docs.discord.food/gateway/gateway-events#gateway-guild-structure (footnote 1) |
 | G167 | GUILD_CREATE: ignored | dropped | `joined_at`, `large`, `unavailable`, `geo_restricted`, `member_count`, `presences`, `voice_states`, `activity_instances`, `stage_instances`, `guild_scheduled_events`, `data_mode`, `partial_updates`, `channel_updates`, `unable_to_sync_deletes`, `stickers`, `emojis`, `premium_subscription_count`, and every `properties` key other than `name` and `owner_id`. (`soundboard_sounds` is omitted under bit 10.) | `reduce.rs:793-813`; https://docs.discord.food/gateway/gateway-events#gateway-guild-structure |
 | G168 | GUILD_UPDATE | partial | Other guild fields are ignored. Roles missing from a `roles` array are not deleted (`set_roles` only inserts, `:815-824`). | `reduce.rs:317-330` (`id`, `name`, `owner_id`, `roles[]`) |
@@ -231,179 +231,179 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G180 | INITIAL_GUILD | missing | Never produced, because `initial_guild_id` is not sent (4.2). | `reduce.rs:484`; #initial-guild |
 | G181 | READY_SUPPLEMENTAL | missing | Arrives because bit 5 is set; fields in 4.7. | `reduce.rs:484`; #ready-supplemental |
 | G182 | RATE_LIMITED | missing | A rate-limited op 8 (1 per guild per session per 30 s, https://docs.discord.food/gateway/using-gateway#sub-rate-limits) is reported as "didn't answer the member search in time" after 10 s (`gateway/live.rs:122-125`). | `reduce.rs:484`; #rate-limited |
-| G183 | REMOTE_COMMAND | missing | — | `reduce.rs:484`; #remote-command-(receive) |
-| G184 | ACTIVITY_INVITE_CREATE | missing | — | `reduce.rs:484`; #activity-invite-create |
-| G185 | AUTH_SESSION_CHANGE | missing | — | `reduce.rs:484`; #auth-session-change |
-| G186 | AUTHENTICATOR_CREATE | missing | — | `reduce.rs:484`; #authenticator-create |
-| G187 | AUTHENTICATOR_UPDATE | missing | — | `reduce.rs:484`; #authenticator-update |
-| G188 | AUTHENTICATOR_DELETE | missing | — | `reduce.rs:484`; #authenticator-delete |
-| G189 | APPLICATION_COMMAND_PERMISSIONS_UPDATE | missing | — | `reduce.rs:484`; #application-command-permissions-update |
-| G190 | AUTO_MODERATION_RULE_CREATE | missing | — | `reduce.rs:484`; #auto-moderation-rule-create |
-| G191 | AUTO_MODERATION_RULE_UPDATE | missing | — | `reduce.rs:484`; #auto-moderation-rule-update |
-| G192 | AUTO_MODERATION_RULE_DELETE | missing | — | `reduce.rs:484`; #auto-moderation-rule-delete |
-| G193 | AUTO_MODERATION_ACTION_EXECUTION | missing | — | `reduce.rs:484`; #auto-moderation-action-execution |
-| G194 | AUTO_MODERATION_MENTION_RAID_DETECTION | missing | — | `reduce.rs:484`; #auto-moderation-mention-raid-detection |
-| G195 | BILLING_POPUP_BRIDGE_CALLBACK | missing | — | `reduce.rs:484`; #billing-popup-bridge-callback |
+| G183 | REMOTE_COMMAND | missing | No caller-visible loss recorded. | `reduce.rs:484`; #remote-command-(receive) |
+| G184 | ACTIVITY_INVITE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #activity-invite-create |
+| G185 | AUTH_SESSION_CHANGE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auth-session-change |
+| G186 | AUTHENTICATOR_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #authenticator-create |
+| G187 | AUTHENTICATOR_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #authenticator-update |
+| G188 | AUTHENTICATOR_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #authenticator-delete |
+| G189 | APPLICATION_COMMAND_PERMISSIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #application-command-permissions-update |
+| G190 | AUTO_MODERATION_RULE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auto-moderation-rule-create |
+| G191 | AUTO_MODERATION_RULE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auto-moderation-rule-update |
+| G192 | AUTO_MODERATION_RULE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auto-moderation-rule-delete |
+| G193 | AUTO_MODERATION_ACTION_EXECUTION | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auto-moderation-action-execution |
+| G194 | AUTO_MODERATION_MENTION_RAID_DETECTION | missing | No caller-visible loss recorded. | `reduce.rs:484`; #auto-moderation-mention-raid-detection |
+| G195 | BILLING_POPUP_BRIDGE_CALLBACK | missing | No caller-visible loss recorded. | `reduce.rs:484`; #billing-popup-bridge-callback |
 | G196 | CALL_CREATE | missing | Bit 12 AUTO_CALL_CONNECT delivers it for existing calls; ringing DM calls are not visible. | `reduce.rs:484`; #call-create |
-| G197 | CALL_UPDATE | missing | — | `reduce.rs:484`; #call-update |
-| G198 | CALL_DELETE | missing | — | `reduce.rs:484`; #call-delete |
+| G197 | CALL_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #call-update |
+| G198 | CALL_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #call-delete |
 | G199 | CHANNEL_SYNC | missing | Never requested (op 38). | `reduce.rs:484`; #channel-sync |
 | G200 | CHANNEL_UPDATE_PARTIAL | missing | OAuth2 contexts only. | `reduce.rs:484`; #channel-update-partial |
-| G201 | CHANNEL_INFO | missing | — | `reduce.rs:484`; #channel-info |
-| G202 | CHANNEL_STATUSES | missing | — | `reduce.rs:484`; #channel-statuses |
-| G203 | CHANNEL_MEMBER_COUNT_UPDATE | missing | — | `reduce.rs:484`; #channel-member-count-update |
+| G201 | CHANNEL_INFO | missing | No caller-visible loss recorded. | `reduce.rs:484`; #channel-info |
+| G202 | CHANNEL_STATUSES | missing | No caller-visible loss recorded. | `reduce.rs:484`; #channel-statuses |
+| G203 | CHANNEL_MEMBER_COUNT_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #channel-member-count-update |
 | G204 | CHANNEL_UNREAD_UPDATE | missing | Replaced by PASSIVE_UPDATE_V2 under bit 14, except for directory channels, which still send it and are dropped. | `reduce.rs:484`; #channel-unread-update |
 | G205 | CHANNEL_PINS_UPDATE | missing | `last_pin_timestamp` is not tracked. A MESSAGE_UPDATE `pinned` change is merged into a cached body (`store.rs:907-909`). | `reduce.rs:484`; #channel-pins-update |
-| G206 | CHANNEL_PINS_ACK | missing | — | `reduce.rs:484`; #channel-pins-ack |
+| G206 | CHANNEL_PINS_ACK | missing | No caller-visible loss recorded. | `reduce.rs:484`; #channel-pins-ack |
 | G207 | CHANNEL_RECIPIENT_ADD | missing | The name of an unnamed group DM (`dm_name`, `reduce.rs:856-868`) goes stale. | `reduce.rs:484`; #channel-recipient-add |
 | G208 | CHANNEL_RECIPIENT_REMOVE | missing | Same. Leaving a group DM yourself also arrives as CHANNEL_DELETE (handled). | `reduce.rs:484`; #channel-recipient-remove |
-| G209 | CONSOLE_COMMAND_UPDATE | missing | — | `reduce.rs:484`; #console-command-update |
-| G210 | CONVERSATION_SUMMARY_UPDATE | missing | — | `reduce.rs:484`; #conversation-summary-update |
-| G211 | CREATOR_MONETIZATION_RESTRICTIONS_UPDATE | missing | — | `reduce.rs:484`; #creator-monetization-restrictions-update |
-| G212 | DELETED_ENTITY_IDS | missing | — | `reduce.rs:484`; #deleted-entity-ids |
-| G213 | DM_SETTINGS_UPSELL_SHOW | missing | — | `reduce.rs:484`; #dm-settings-upsell-show |
+| G209 | CONSOLE_COMMAND_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #console-command-update |
+| G210 | CONVERSATION_SUMMARY_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #conversation-summary-update |
+| G211 | CREATOR_MONETIZATION_RESTRICTIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #creator-monetization-restrictions-update |
+| G212 | DELETED_ENTITY_IDS | missing | No caller-visible loss recorded. | `reduce.rs:484`; #deleted-entity-ids |
+| G213 | DM_SETTINGS_UPSELL_SHOW | missing | No caller-visible loss recorded. | `reduce.rs:484`; #dm-settings-upsell-show |
 | G214 | THREAD_MEMBER_UPDATE | missing | Own joined-thread state and per-thread mute (`flags`, `muted`, `mute_config`) are not tracked. | `reduce.rs:484`; #thread-member-update |
 | G215 | THREAD_MEMBERS_UPDATE | missing | Being removed from a private thread (`removed_member_ids`) does not remove its scope. | `reduce.rs:484`; #thread-members-update |
-| G216 | EMBEDDED_ACTIVITY_UPDATE_V2 | missing | — | `reduce.rs:484`; #embedded-activity-update-v2 |
-| G217 | ENTITLEMENT_CREATE | missing | — | `reduce.rs:484`; #entitlement-create |
-| G218 | ENTITLEMENT_UPDATE | missing | — | `reduce.rs:484`; #entitlement-update |
-| G219 | ENTITLEMENT_DELETE | missing | — | `reduce.rs:484`; #entitlement-delete |
-| G220 | EXPERIMENT_SESSION_OVERRIDE_CREATE | missing | — | `reduce.rs:484`; #experiment-session-override-create |
-| G221 | EXPERIMENT_SESSION_OVERRIDE_DELETE | missing | — | `reduce.rs:484`; #experiment-session-override-delete |
-| G222 | FRIEND_SUGGESTION_CREATE | missing | — | `reduce.rs:484`; #friend-suggestion-create |
-| G223 | FRIEND_SUGGESTION_DELETE | missing | — | `reduce.rs:484`; #friend-suggestion-delete |
-| G224 | GAME_SERVER_CREATE | missing | — | `reduce.rs:484`; #game-server-create |
-| G225 | GAME_SERVER_UPDATE | missing | — | `reduce.rs:484`; #game-server-update |
-| G226 | GAME_SERVER_DELETE | missing | — | `reduce.rs:484`; #game-server-delete |
-| G227 | GIFT_CODE_CREATE | missing | — | `reduce.rs:484`; #gift-code-create |
-| G228 | GIFT_CODE_UPDATE | missing | — | `reduce.rs:484`; #gift-code-update |
-| G229 | GUILD_APPLICATION_COMMAND_INDEX_UPDATE | missing | — | `reduce.rs:484`; #guild-application-command-index-update |
-| G230 | GUILD_APPLIED_BOOSTS_UPDATE | missing | — | `reduce.rs:484`; #guild-applied-boosts-update |
-| G231 | GUILD_AUDIT_LOG_ENTRY_CREATE | missing | — | `reduce.rs:484`; #guild-audit-log-entry-create |
-| G232 | GUILD_BAN_ADD | missing | — | `reduce.rs:484`; #guild-ban-add |
-| G233 | GUILD_BAN_REMOVE | missing | — | `reduce.rs:484`; #guild-ban-remove |
-| G234 | GUILD_BULK_BAN_UPDATE | missing | — | `reduce.rs:484`; #guild-bulk-ban-update |
+| G216 | EMBEDDED_ACTIVITY_UPDATE_V2 | missing | No caller-visible loss recorded. | `reduce.rs:484`; #embedded-activity-update-v2 |
+| G217 | ENTITLEMENT_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #entitlement-create |
+| G218 | ENTITLEMENT_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #entitlement-update |
+| G219 | ENTITLEMENT_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #entitlement-delete |
+| G220 | EXPERIMENT_SESSION_OVERRIDE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #experiment-session-override-create |
+| G221 | EXPERIMENT_SESSION_OVERRIDE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #experiment-session-override-delete |
+| G222 | FRIEND_SUGGESTION_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #friend-suggestion-create |
+| G223 | FRIEND_SUGGESTION_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #friend-suggestion-delete |
+| G224 | GAME_SERVER_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-server-create |
+| G225 | GAME_SERVER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-server-update |
+| G226 | GAME_SERVER_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-server-delete |
+| G227 | GIFT_CODE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #gift-code-create |
+| G228 | GIFT_CODE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #gift-code-update |
+| G229 | GUILD_APPLICATION_COMMAND_INDEX_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-application-command-index-update |
+| G230 | GUILD_APPLIED_BOOSTS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-applied-boosts-update |
+| G231 | GUILD_AUDIT_LOG_ENTRY_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-audit-log-entry-create |
+| G232 | GUILD_BAN_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-ban-add |
+| G233 | GUILD_BAN_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-ban-remove |
+| G234 | GUILD_BULK_BAN_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-bulk-ban-update |
 | G235 | GUILD_DIRECTORY_ENTRY_CREATE | missing | Directory channels' `last_message_id` advances only through this event (#channel-update), so their unread state goes stale. | `reduce.rs:484`; #guild-directory-entry-create |
-| G236 | GUILD_DIRECTORY_ENTRY_UPDATE | missing | — | `reduce.rs:484`; #guild-directory-entry-update |
-| G237 | GUILD_DIRECTORY_ENTRY_DELETE | missing | — | `reduce.rs:484`; #guild-directory-entry-delete |
+| G236 | GUILD_DIRECTORY_ENTRY_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-directory-entry-update |
+| G237 | GUILD_DIRECTORY_ENTRY_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-directory-entry-delete |
 | G238 | GUILD_EMOJIS_UPDATE | missing | Custom emoji names are not tracked. | `reduce.rs:484`; #guild-emojis-update |
-| G239 | GUILD_STICKERS_UPDATE | missing | — | `reduce.rs:484`; #guild-stickers-update |
+| G239 | GUILD_STICKERS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-stickers-update |
 | G240 | GUILD_FEATURE_ACK | missing | Non-channel read states are not tracked (also filtered at READY, `reduce.rs:709`). | `reduce.rs:484`; #guild-feature-ack |
-| G241 | GUILD_JOIN_REQUEST_CREATE | missing | — | `reduce.rs:484`; #guild-join-request-create |
-| G242 | GUILD_JOIN_REQUEST_UPDATE | missing | — | `reduce.rs:484`; #guild-join-request-update |
-| G243 | GUILD_JOIN_REQUEST_DELETE | missing | — | `reduce.rs:484`; #guild-join-request-delete |
-| G244 | GUILD_MEMBER_ADD | missing | — | `reduce.rs:484`; #guild-member-add |
+| G241 | GUILD_JOIN_REQUEST_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-join-request-create |
+| G242 | GUILD_JOIN_REQUEST_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-join-request-update |
+| G243 | GUILD_JOIN_REQUEST_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-join-request-delete |
+| G244 | GUILD_MEMBER_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-member-add |
 | G245 | GUILD_MEMBER_REMOVE | missing | Removal of the account itself arrives as GUILD_DELETE (handled). | `reduce.rs:484`; #guild-member-remove |
-| G246 | GUILD_OFFICIAL_GAME_APPLICATIONS_UPDATE | missing | — | `reduce.rs:484`; #guild-official-game-applications-update |
-| G247 | GUILD_POWERUP_ENTITLEMENTS_CREATE | missing | — | `reduce.rs:484`; #guild-powerup-entitlements-create |
-| G248 | GUILD_POWERUP_ENTITLEMENTS_DELETE | missing | — | `reduce.rs:484`; #guild-powerup-entitlements-delete |
-| G249 | GUILD_SCHEDULED_EVENT_CREATE | missing | — | `reduce.rs:484`; #guild-scheduled-event-create |
-| G250 | GUILD_SCHEDULED_EVENT_UPDATE | missing | — | `reduce.rs:484`; #guild-scheduled-event-update |
-| G251 | GUILD_SCHEDULED_EVENT_DELETE | missing | — | `reduce.rs:484`; #guild-scheduled-event-delete |
-| G252 | GUILD_SCHEDULED_EVENT_EXCEPTION_CREATE | missing | — | `reduce.rs:484`; #guild-scheduled-event-exception-create |
-| G253 | GUILD_SCHEDULED_EVENT_EXCEPTION_UPDATE | missing | — | `reduce.rs:484`; #guild-scheduled-event-exception-update |
-| G254 | GUILD_SCHEDULED_EVENT_EXCEPTION_DELETE | missing | — | `reduce.rs:484`; #guild-scheduled-event-exception-delete |
-| G255 | GUILD_SCHEDULED_EVENT_EXCEPTIONS_DELETE | missing | — | `reduce.rs:484`; #guild-scheduled-event-exceptions-delete |
-| G256 | GUILD_SCHEDULED_EVENT_USER_ADD | missing | — | `reduce.rs:484`; #guild-scheduled-event-user-add |
-| G257 | GUILD_SCHEDULED_EVENT_USER_REMOVE | missing | — | `reduce.rs:484`; #guild-scheduled-event-user-remove |
-| G258 | GUILD_SOUNDBOARD_SOUND_CREATE | missing | — | `reduce.rs:484`; #guild-soundboard-sound-create |
-| G259 | GUILD_SOUNDBOARD_SOUND_UPDATE | missing | — | `reduce.rs:484`; #guild-soundboard-sound-update |
-| G260 | GUILD_SOUNDBOARD_SOUND_DELETE | missing | — | `reduce.rs:484`; #guild-soundboard-sound-delete |
-| G261 | GUILD_SOUNDBOARD_SOUNDS_UPDATE | missing | — | `reduce.rs:484`; #guild-soundboard-sounds-update |
-| G262 | SOUNDBOARD_SOUNDS | missing | — | `reduce.rs:484`; #soundboard-sounds |
-| G263 | GUILD_INTEGRATIONS_UPDATE | missing | — | `reduce.rs:484`; #guild-integrations-update |
-| G264 | INTEGRATION_CREATE | missing | — | `reduce.rs:484`; #integration-create |
-| G265 | INTEGRATION_UPDATE | missing | — | `reduce.rs:484`; #integration-update |
-| G266 | INTEGRATION_DELETE | missing | — | `reduce.rs:484`; #integration-delete |
-| G267 | INTERACTION_CREATE | missing | — | `reduce.rs:484`; #interaction-create |
-| G268 | INTERACTION_FAILURE | missing | — | `reduce.rs:484`; #interaction-failure |
-| G269 | INTERACTION_SUCCESS | missing | — | `reduce.rs:484`; #interaction-success |
-| G270 | APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE | missing | — | `reduce.rs:484`; #application-command-autocomplete-response |
-| G271 | INTERACTION_MODAL_CREATE | missing | — | `reduce.rs:484`; #interaction-modal-create |
-| G272 | INTERACTION_IFRAME_MODAL_CREATE | missing | — | `reduce.rs:484`; #interaction-iframe-modal-create |
-| G273 | SOCIAL_LAYER_SKU_PURCHASE_ELIGIBILITY_RESPONSE | missing | — | `reduce.rs:484`; #social-layer-sku-purchase-eligibility-response |
-| G274 | INVITE_CREATE | missing | — | `reduce.rs:484`; #invite-create |
-| G275 | INVITE_DELETE | missing | — | `reduce.rs:484`; #invite-delete |
+| G246 | GUILD_OFFICIAL_GAME_APPLICATIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-official-game-applications-update |
+| G247 | GUILD_POWERUP_ENTITLEMENTS_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-powerup-entitlements-create |
+| G248 | GUILD_POWERUP_ENTITLEMENTS_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-powerup-entitlements-delete |
+| G249 | GUILD_SCHEDULED_EVENT_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-create |
+| G250 | GUILD_SCHEDULED_EVENT_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-update |
+| G251 | GUILD_SCHEDULED_EVENT_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-delete |
+| G252 | GUILD_SCHEDULED_EVENT_EXCEPTION_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-exception-create |
+| G253 | GUILD_SCHEDULED_EVENT_EXCEPTION_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-exception-update |
+| G254 | GUILD_SCHEDULED_EVENT_EXCEPTION_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-exception-delete |
+| G255 | GUILD_SCHEDULED_EVENT_EXCEPTIONS_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-exceptions-delete |
+| G256 | GUILD_SCHEDULED_EVENT_USER_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-user-add |
+| G257 | GUILD_SCHEDULED_EVENT_USER_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-scheduled-event-user-remove |
+| G258 | GUILD_SOUNDBOARD_SOUND_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-soundboard-sound-create |
+| G259 | GUILD_SOUNDBOARD_SOUND_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-soundboard-sound-update |
+| G260 | GUILD_SOUNDBOARD_SOUND_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-soundboard-sound-delete |
+| G261 | GUILD_SOUNDBOARD_SOUNDS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-soundboard-sounds-update |
+| G262 | SOUNDBOARD_SOUNDS | missing | No caller-visible loss recorded. | `reduce.rs:484`; #soundboard-sounds |
+| G263 | GUILD_INTEGRATIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #guild-integrations-update |
+| G264 | INTEGRATION_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #integration-create |
+| G265 | INTEGRATION_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #integration-update |
+| G266 | INTEGRATION_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #integration-delete |
+| G267 | INTERACTION_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #interaction-create |
+| G268 | INTERACTION_FAILURE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #interaction-failure |
+| G269 | INTERACTION_SUCCESS | missing | No caller-visible loss recorded. | `reduce.rs:484`; #interaction-success |
+| G270 | APPLICATION_COMMAND_AUTOCOMPLETE_RESPONSE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #application-command-autocomplete-response |
+| G271 | INTERACTION_MODAL_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #interaction-modal-create |
+| G272 | INTERACTION_IFRAME_MODAL_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #interaction-iframe-modal-create |
+| G273 | SOCIAL_LAYER_SKU_PURCHASE_ELIGIBILITY_RESPONSE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #social-layer-sku-purchase-eligibility-response |
+| G274 | INVITE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #invite-create |
+| G275 | INVITE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #invite-delete |
 | G276 | MESSAGE_POLL_VOTE_ADD | missing | Cached `poll.results` is not updated. | `reduce.rs:484`; #message-poll-vote-add |
 | G277 | MESSAGE_POLL_VOTE_REMOVE | missing | Same. | `reduce.rs:484`; #message-poll-vote-remove |
 | G278 | MESSAGE_REACTION_ADD_MANY | missing | Bit 13 makes Discord debounce reactions into this event (`reactions[].users[]`, `reactions[].emoji`); they are dropped and cached `reactions` counts fall behind (`reduce.rs:91-97` has no arm for it). | `reduce.rs:484`; #message-reaction-add-many |
 | G279 | REACTION_NOTIFICATION_SENT | missing | Reactions to the account's own messages are not surfaced. | `reduce.rs:484`; #reaction-notification-sent |
 | G280 | RECENT_MENTION_DELETE | missing | The store's `mention` row is kept after Discord drops the recent mention. | `reduce.rs:484`; #recent-mention-delete |
 | G281 | LAST_MESSAGES | missing | Never requested (op 34). | `reduce.rs:484`; #last-messages |
-| G282 | NOTIFICATION_CENTER_ITEM_CREATE | missing | — | `reduce.rs:484`; #notification-center-item-create |
-| G283 | NOTIFICATION_CENTER_ITEM_DELETE | missing | — | `reduce.rs:484`; #notification-center-item-delete |
-| G284 | NOTIFICATION_CENTER_ITEMS_ACK | missing | — | `reduce.rs:484`; #notification-center-items-ack |
-| G285 | NOTIFICATION_CENTER_ITEM_COMPLETED | missing | — | `reduce.rs:484`; #notification-center-item-completed |
-| G286 | NOTIFICATION_SETTINGS_UPDATE | missing | — | `reduce.rs:484`; #notification-settings-update |
-| G287 | OAUTH2_TOKEN_CREATE | missing | — | `reduce.rs:484`; #oauth2-token-create |
-| G288 | OAUTH2_TOKEN_DELETE | missing | — | `reduce.rs:484`; #oauth2-token-delete |
-| G289 | OAUTH2_TOKEN_REVOKE | missing | — | `reduce.rs:484`; #oauth2-token-revoke |
-| G290 | PAYMENT_UPDATE | missing | — | `reduce.rs:484`; #payment-update |
+| G282 | NOTIFICATION_CENTER_ITEM_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #notification-center-item-create |
+| G283 | NOTIFICATION_CENTER_ITEM_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #notification-center-item-delete |
+| G284 | NOTIFICATION_CENTER_ITEMS_ACK | missing | No caller-visible loss recorded. | `reduce.rs:484`; #notification-center-items-ack |
+| G285 | NOTIFICATION_CENTER_ITEM_COMPLETED | missing | No caller-visible loss recorded. | `reduce.rs:484`; #notification-center-item-completed |
+| G286 | NOTIFICATION_SETTINGS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #notification-settings-update |
+| G287 | OAUTH2_TOKEN_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #oauth2-token-create |
+| G288 | OAUTH2_TOKEN_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #oauth2-token-delete |
+| G289 | OAUTH2_TOKEN_REVOKE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #oauth2-token-revoke |
+| G290 | PAYMENT_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #payment-update |
 | G291 | PRESENCE_UPDATE | missing | Status, activities and profile changes of others are not tracked. | `reduce.rs:484`; #presence-update |
-| G292 | QUESTS_USER_STATUS_UPDATE | missing | — | `reduce.rs:484`; #quests-user-status-update |
-| G293 | QUESTS_USER_COMPLETION_UPDATE | missing | — | `reduce.rs:484`; #quests-user-completion-update |
+| G292 | QUESTS_USER_STATUS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #quests-user-status-update |
+| G293 | QUESTS_USER_COMPLETION_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #quests-user-completion-update |
 | G294 | RELATIONSHIP_UPDATE | missing | Friend nickname changes are ignored. | `reduce.rs:484`; #relationship-update |
-| G295 | GAME_RELATIONSHIP_ADD | missing | — | `reduce.rs:484`; #game-relationship-add |
-| G296 | GAME_RELATIONSHIP_REMOVE | missing | — | `reduce.rs:484`; #game-relationship-remove |
-| G297 | GAME_INVITE_CREATE | missing | — | `reduce.rs:484`; #game-invite-create |
-| G298 | GAME_INVITE_DELETE | missing | — | `reduce.rs:484`; #game-invite-delete |
-| G299 | GAME_INVITE_DELETE_MANY | missing | — | `reduce.rs:484`; #game-invite-delete-many |
+| G295 | GAME_RELATIONSHIP_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-relationship-add |
+| G296 | GAME_RELATIONSHIP_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-relationship-remove |
+| G297 | GAME_INVITE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-invite-create |
+| G298 | GAME_INVITE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-invite-delete |
+| G299 | GAME_INVITE_DELETE_MANY | missing | No caller-visible loss recorded. | `reduce.rs:484`; #game-invite-delete-many |
 | G300 | LOBBY_CREATE | missing | Bit 16 is not set, so LOBBY_CREATE streams on connect if lobbies exist. | `reduce.rs:484`; #lobby-create |
-| G301 | LOBBY_UPDATE | missing | — | `reduce.rs:484`; #lobby-update |
-| G302 | LOBBY_DELETE | missing | — | `reduce.rs:484`; #lobby-delete |
-| G303 | LOBBY_MEMBER_ADD | missing | — | `reduce.rs:484`; #lobby-member-add |
-| G304 | LOBBY_MEMBER_CONNECT | missing | — | `reduce.rs:484`; #lobby-member-connect |
-| G305 | LOBBY_MEMBER_DISCONNECT | missing | — | `reduce.rs:484`; #lobby-member-disconnect |
-| G306 | LOBBY_MEMBER_UPDATE | missing | — | `reduce.rs:484`; #lobby-member-update |
-| G307 | LOBBY_MEMBER_REMOVE | missing | — | `reduce.rs:484`; #lobby-member-remove |
-| G308 | LOBBY_MESSAGE_CREATE | missing | — | `reduce.rs:484`; #lobby-message-create |
-| G309 | LOBBY_MESSAGE_UPDATE | missing | — | `reduce.rs:484`; #lobby-message-update |
-| G310 | LOBBY_MESSAGE_DELETE | missing | — | `reduce.rs:484`; #lobby-message-delete |
-| G311 | LOBBY_VOICE_STATE_UPDATE | missing | — | `reduce.rs:484`; #lobby-voice-state-update |
-| G312 | LOBBY_VOICE_SERVER_UPDATE | missing | — | `reduce.rs:484`; #lobby-voice-server-update |
+| G301 | LOBBY_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-update |
+| G302 | LOBBY_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-delete |
+| G303 | LOBBY_MEMBER_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-member-add |
+| G304 | LOBBY_MEMBER_CONNECT | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-member-connect |
+| G305 | LOBBY_MEMBER_DISCONNECT | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-member-disconnect |
+| G306 | LOBBY_MEMBER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-member-update |
+| G307 | LOBBY_MEMBER_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-member-remove |
+| G308 | LOBBY_MESSAGE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-message-create |
+| G309 | LOBBY_MESSAGE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-message-update |
+| G310 | LOBBY_MESSAGE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-message-delete |
+| G311 | LOBBY_VOICE_STATE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-voice-state-update |
+| G312 | LOBBY_VOICE_SERVER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #lobby-voice-server-update |
 | G313 | PASSIVE_UPDATE_V1 | missing | Bit 11 is not set and bit 14 supersedes it. | `reduce.rs:484`; #passive-update-v1 |
 | G314 | SAVED_MESSAGE_CREATE | missing | Bookmarks are not tracked. | `reduce.rs:484`; #saved-message-create |
-| G315 | SAVED_MESSAGE_DELETE | missing | — | `reduce.rs:484`; #saved-message-delete |
+| G315 | SAVED_MESSAGE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #saved-message-delete |
 | G316 | SESSIONS_REPLACE | missing | Other sessions' status is not tracked. | `reduce.rs:484`; #sessions-replace |
-| G317 | STAGE_INSTANCE_CREATE | missing | — | `reduce.rs:484`; #stage-instance-create |
-| G318 | STAGE_INSTANCE_UPDATE | missing | — | `reduce.rs:484`; #stage-instance-update |
-| G319 | STAGE_INSTANCE_DELETE | missing | — | `reduce.rs:484`; #stage-instance-delete |
-| G320 | STREAM_CREATE | missing | — | `reduce.rs:484`; #stream-create |
-| G321 | STREAM_SERVER_UPDATE | missing | — | `reduce.rs:484`; #stream-server-update |
-| G322 | STREAM_UPDATE | missing | — | `reduce.rs:484`; #stream-update |
-| G323 | STREAM_DELETE | missing | — | `reduce.rs:484`; #stream-delete |
-| G324 | SPEED_TEST_CREATE | missing | — | `reduce.rs:484`; #speed-test-create |
-| G325 | SPEED_TEST_SERVER_UPDATE | missing | — | `reduce.rs:484`; #speed-test-server-update |
-| G326 | SPEED_TEST_UPDATE | missing | — | `reduce.rs:484`; #speed-test-update |
-| G327 | SPEED_TEST_DELETE | missing | — | `reduce.rs:484`; #speed-test-delete |
-| G328 | TYPING_START | missing | — | `reduce.rs:484`; #typing-start |
+| G317 | STAGE_INSTANCE_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stage-instance-create |
+| G318 | STAGE_INSTANCE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stage-instance-update |
+| G319 | STAGE_INSTANCE_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stage-instance-delete |
+| G320 | STREAM_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stream-create |
+| G321 | STREAM_SERVER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stream-server-update |
+| G322 | STREAM_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stream-update |
+| G323 | STREAM_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #stream-delete |
+| G324 | SPEED_TEST_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #speed-test-create |
+| G325 | SPEED_TEST_SERVER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #speed-test-server-update |
+| G326 | SPEED_TEST_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #speed-test-update |
+| G327 | SPEED_TEST_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #speed-test-delete |
+| G328 | TYPING_START | missing | No caller-visible loss recorded. | `reduce.rs:484`; #typing-start |
 | G329 | USER_UPDATE | missing | Own profile changes are ignored; the account's own name is not kept anyway (4.6). | `reduce.rs:484`; #user-update |
-| G330 | USER_APPLICATION_UPDATE | missing | — | `reduce.rs:484`; #user-application-update |
-| G331 | USER_APPLICATION_REMOVE | missing | — | `reduce.rs:484`; #user-application-remove |
-| G332 | USER_APPLICATION_IDENTITY_UPDATE | missing | — | `reduce.rs:484`; #user-application-identity-update |
-| G333 | USER_APPLICATION_IDENTITY_REMOVE | missing | — | `reduce.rs:484`; #user-application-identity-remove |
-| G334 | USER_CONNECTIONS_UPDATE | missing | — | `reduce.rs:484`; #user-connections-update |
-| G335 | USER_MERGE_OPERATION_COMPLETED | missing | — | `reduce.rs:484`; #user-merge-operation-completed |
+| G330 | USER_APPLICATION_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-application-update |
+| G331 | USER_APPLICATION_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-application-remove |
+| G332 | USER_APPLICATION_IDENTITY_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-application-identity-update |
+| G333 | USER_APPLICATION_IDENTITY_REMOVE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-application-identity-remove |
+| G334 | USER_CONNECTIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-connections-update |
+| G335 | USER_MERGE_OPERATION_COMPLETED | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-merge-operation-completed |
 | G336 | USER_NON_CHANNEL_ACK | missing | Bit 7 is set; non-channel read states are not tracked. | `reduce.rs:484`; #user-non-channel-ack |
 | G337 | USER_NOTE_UPDATE | missing | Bit 0 is set; notes are not tracked. | `reduce.rs:484`; #user-note-update |
-| G338 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_CREATE | missing | — | `reduce.rs:484`; #user-premium-guild-subscription-slot-create |
-| G339 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_UPDATE | missing | — | `reduce.rs:484`; #user-premium-guild-subscription-slot-update |
-| G340 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_DELETE | missing | — | `reduce.rs:484`; #user-premium-guild-subscription-slot-delete |
+| G338 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_CREATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-premium-guild-subscription-slot-create |
+| G339 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-premium-guild-subscription-slot-update |
+| G340 | USER_PREMIUM_GUILD_SUBSCRIPTION_SLOT_DELETE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-premium-guild-subscription-slot-delete |
 | G341 | USER_SETTINGS_PROTO_UPDATE | missing | Bit 9 is set; protobuf settings changes are ignored. | `reduce.rs:484`; #user-settings-proto-update |
 | G342 | USER_SETTINGS_UPDATE | missing | Not expected: bit 9 suppresses it. | `reduce.rs:484`; #user-settings-update |
-| G343 | AUDIO_SETTINGS_UPDATE | missing | — | `reduce.rs:484`; #audio-settings-update |
-| G344 | USER_PAYMENT_BROWSER_CHECKOUT_DONE | missing | — | `reduce.rs:484`; #user-payment-browser-checkout-done |
-| G345 | USER_PAYMENT_CLIENT_ADD | missing | — | `reduce.rs:484`; #user-payment-client-add |
-| G346 | USER_PAYMENT_SOURCES_UPDATE | missing | — | `reduce.rs:484`; #user-payment-sources-update |
-| G347 | USER_SUBSCRIPTIONS_UPDATE | missing | — | `reduce.rs:484`; #user-subscriptions-update |
+| G343 | AUDIO_SETTINGS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #audio-settings-update |
+| G344 | USER_PAYMENT_BROWSER_CHECKOUT_DONE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-payment-browser-checkout-done |
+| G345 | USER_PAYMENT_CLIENT_ADD | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-payment-client-add |
+| G346 | USER_PAYMENT_SOURCES_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-payment-sources-update |
+| G347 | USER_SUBSCRIPTIONS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #user-subscriptions-update |
 | G348 | USER_REQUIRED_ACTION_UPDATE | missing | A required action is not surfaced. | `reduce.rs:484`; #user-required-action-update |
-| G349 | VOICE_STATE_UPDATE | missing | — | `reduce.rs:484`; #voice-state-update |
-| G350 | VOICE_SERVER_UPDATE | missing | — | `reduce.rs:484`; #voice-server-update |
-| G351 | VOICE_CHANNEL_EFFECT_SEND | missing | — | `reduce.rs:484`; #voice-channel-effect-send |
-| G352 | VOICE_CHANNEL_START_TIME_UPDATE | missing | — | `reduce.rs:484`; #voice-channel-start-time-update |
-| G353 | VOICE_CHANNEL_STATUS_UPDATE | missing | — | `reduce.rs:484`; #voice-channel-status-update |
-| G354 | VIRTUAL_CURRENCY_BALANCE_UPDATE | missing | — | `reduce.rs:484`; #virtual-currency-balance-update |
-| G355 | WEBHOOKS_UPDATE | missing | — | `reduce.rs:484`; #webhooks-update |
+| G349 | VOICE_STATE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #voice-state-update |
+| G350 | VOICE_SERVER_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #voice-server-update |
+| G351 | VOICE_CHANNEL_EFFECT_SEND | missing | No caller-visible loss recorded. | `reduce.rs:484`; #voice-channel-effect-send |
+| G352 | VOICE_CHANNEL_START_TIME_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #voice-channel-start-time-update |
+| G353 | VOICE_CHANNEL_STATUS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #voice-channel-status-update |
+| G354 | VIRTUAL_CURRENCY_BALANCE_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #virtual-currency-balance-update |
+| G355 | WEBHOOKS_UPDATE | missing | No caller-visible loss recorded. | `reduce.rs:484`; #webhooks-update |
 
 ## 4.6. READY fields
 
@@ -428,50 +428,50 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G370 | `user_guild_settings` (versioned or plain) | partial | Same keys read and ignored as USER_GUILD_SETTINGS_UPDATE (4.4). Worker unread reads only `muted` and `mute_config.end_time` (guild and overrides) and skips `suppress_*`; its parent walk stops after 32 levels (`unread.rs:152`). | `reduce.rs:717-721`, `:226-255`; `cloudflare/src/unread.rs:116-119`, `:91-101`, `:144-170` |
 | G371 | `session_id`, native | limit | Kept for op 6. | `gateway/mod.rs:393` |
 | G372 | `session_id`, Worker | dropped | No resume (4.1). | `cloudflare/src/inbox.rs:488-499` |
-| G373 | `resume_gateway_url`, native | limit | — | `gateway/mod.rs:394`, `:247-250` |
-| G374 | `resume_gateway_url`, Worker | dropped | — | `cloudflare/src/inbox.rs:488-499` |
+| G373 | `resume_gateway_url`, native | limit | No caller-visible loss recorded. | `gateway/mod.rs:394`, `:247-250` |
+| G374 | `resume_gateway_url`, Worker | dropped | No caller-visible loss recorded. | `cloudflare/src/inbox.rs:488-499` |
 | G375 | `auth_token` | limit | See 4.1. | `gateway/mod.rs:396-400` (native stores it); `cloudflare/src/inbox.rs:488-499`, `cloudflare/src/unread.rs:65-67` (Worker drops it) |
-| G376 | `_trace` | dropped | — | `reduce.rs:671-723` (not read) |
-| G377 | `v` | dropped | — | `reduce.rs:671-723` (not read) |
-| G378 | `user_settings` (deprecated) | dropped | — | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 4: omitted under bit 9) |
+| G376 | `_trace` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G377 | `v` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G378 | `user_settings` (deprecated) | dropped | No caller-visible loss recorded. | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 4: omitted under bit 9) |
 | G379 | `user_settings_proto` | dropped | The base64 protobuf is not decoded. | `reduce.rs:671-723` (not read) |
-| G380 | `notification_settings` | dropped | — | `reduce.rs:671-723` (not read) |
-| G381 | `guild_join_requests` | dropped | — | `reduce.rs:671-723` (not read) |
-| G382 | `game_relationships` | dropped | — | `reduce.rs:671-723` (not read) |
-| G383 | `friend_suggestion_count` | dropped | — | `reduce.rs:671-723` (not read) |
-| G384 | `connected_accounts` | dropped | — | `reduce.rs:671-723` (not read) |
-| G385 | `notes` | dropped | — | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 5: omitted under bit 0) |
-| G386 | `presences` | dropped | — | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 6: replaced by `merged_presences` under bit 4) |
-| G387 | `merged_presences` | dropped | — | `reduce.rs:671-723` (not read) |
-| G388 | `linked_users` | dropped | — | `reduce.rs:671-723` (not read) |
+| G380 | `notification_settings` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G381 | `guild_join_requests` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G382 | `game_relationships` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G383 | `friend_suggestion_count` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G384 | `connected_accounts` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G385 | `notes` | dropped | No caller-visible loss recorded. | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 5: omitted under bit 0) |
+| G386 | `presences` | dropped | No caller-visible loss recorded. | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 6: replaced by `merged_presences` under bit 4) |
+| G387 | `merged_presences` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G388 | `linked_users` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
 | G389 | `application` | dropped | OAuth2 or bot only. | `reduce.rs:671-723` (not read) |
 | G390 | `scopes` | dropped | OAuth2 only. | `reduce.rs:671-723` (not read) |
-| G391 | `session_type` | dropped | — | `reduce.rs:671-723` (not read) |
-| G392 | `sessions` | dropped | — | `reduce.rs:671-723` (not read) |
-| G393 | `static_client_session_id` | dropped | — | `reduce.rs:671-723` (not read) |
-| G394 | `auth_session_id_hash` | dropped | — | `reduce.rs:671-723` (not read) |
-| G395 | `analytics_token` | dropped | — | `reduce.rs:671-723` (not read) |
-| G396 | `auth` | dropped | — | `reduce.rs:671-723` (not read) |
+| G391 | `session_type` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G392 | `sessions` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G393 | `static_client_session_id` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G394 | `auth_session_id_hash` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G395 | `analytics_token` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G396 | `auth` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
 | G397 | `required_action` | dropped | Not surfaced. | `reduce.rs:671-723` (not read) |
-| G398 | `country_code` | dropped | — | `reduce.rs:671-723` (not read) |
-| G399 | `geo_ordered_rtc_regions` | dropped | — | `reduce.rs:671-723` (not read) |
-| G400 | `consents` | dropped | — | `reduce.rs:671-723` (not read) |
-| G401 | `tutorial` | dropped | — | `reduce.rs:671-723` (not read) |
-| G402 | `shard` | dropped | — | `reduce.rs:671-723` (not read) |
+| G398 | `country_code` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G399 | `geo_ordered_rtc_regions` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G400 | `consents` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G401 | `tutorial` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G402 | `shard` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
 | G403 | `api_code_version` | dropped | Not echoed in `client_state` (4.2). | `reduce.rs:671-723` (not read) |
-| G404 | `experiments` | dropped | — | `reduce.rs:671-723` (not read) |
-| G405 | `guild_experiments` | dropped | — | `reduce.rs:671-723` (not read) |
-| G406 | `apex_experiments` | dropped | — | `reduce.rs:671-723` (not read) |
-| G407 | `explicit_content_scan_version` | dropped | — | `reduce.rs:671-723` (not read) |
-| G408 | `pending_payments` | dropped | — | `reduce.rs:671-723` (not read) |
+| G404 | `experiments` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G405 | `guild_experiments` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G406 | `apex_experiments` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G407 | `explicit_content_scan_version` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G408 | `pending_payments` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
 | G409 | `av_sf_protocol_floor` | dropped | OAuth2 only. | `reduce.rs:671-723` (not read) |
 | G410 | `feature_flags` | dropped | OAuth2 only. | `reduce.rs:671-723` (not read) |
-| G411 | `lobbies` | dropped | — | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 12: needs bit 16, not set) |
+| G411 | `lobbies` | dropped | No caller-visible loss recorded. | https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 12: needs bit 16, not set) |
 | G412 | `user_application_profiles` | dropped | OAuth2 only. | `reduce.rs:671-723` (not read) |
 | G413 | `connection_request_data` | dropped | OAuth2 only. | `reduce.rs:671-723` (not read) |
-| G414 | `ad_personalization_toggles_disabled` | dropped | — | `reduce.rs:671-723` (not read) |
-| G415 | `broadcaster_user_ids` (deprecated) | dropped | — | `reduce.rs:671-723` (not read) |
-| G416 | `regional_feature_config` | dropped | — | `reduce.rs:671-723` (not read) |
+| G414 | `ad_personalization_toggles_disabled` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G415 | `broadcaster_user_ids` (deprecated) | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
+| G416 | `regional_feature_config` | dropped | No caller-visible loss recorded. | `reduce.rs:671-723` (not read) |
 
 ## 4.7. READY_SUPPLEMENTAL fields
 
@@ -479,14 +479,14 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 
 | Req | Discord does | Today | What a caller loses | Evidence |
 |---|---|---|---|---|
-| G417 | `guilds[].id` | dropped | — | `reduce.rs:484` |
+| G417 | `guilds[].id` | dropped | No caller-visible loss recorded. | `reduce.rs:484` |
 | G418 | `guilds[].voice_states` | dropped | Who is in voice is unknown. | `reduce.rs:484` |
-| G419 | `guilds[].activity_instances` | dropped | — | `reduce.rs:484` |
+| G419 | `guilds[].activity_instances` | dropped | No caller-visible loss recorded. | `reduce.rs:484` |
 | G420 | `merged_members` | dropped | Own roles still come from READY's `merged_members` (`reduce.rs:687-700`); other members' nicknames and roles are unknown. | `reduce.rs:484`; https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 7) |
-| G421 | `merged_presences` | dropped | — | `reduce.rs:484` |
+| G421 | `merged_presences` | dropped | No caller-visible loss recorded. | `reduce.rs:484` |
 | G422 | `lazy_private_channels` | dropped | Populated only when `private_channels_version` is sent, which it never is. | `reduce.rs:484`; https://docs.discord.food/gateway/gateway-events#ready-structure (footnote 13) |
-| G423 | `disclose` | dropped | — | `reduce.rs:484` |
-| G424 | `game_invites` | dropped | — | `reduce.rs:484` |
+| G423 | `disclose` | dropped | No caller-visible loss recorded. | `reduce.rs:484` |
+| G424 | `game_invites` | dropped | No caller-visible loss recorded. | `reduce.rs:484` |
 
 ## 4.8. Capability bits in `1_734_653` and their event effects
 
@@ -510,7 +510,7 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G438 | Bits 17, 19, 20 set | limit | Undocumented; their effect on events is unknown. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57`; the docs table ends at bit 16 (https://docs.discord.food/gateway/using-gateway#list-of-capabilities) |
 | G439 | Bit 1 NO_AFFINE_USER_IDS not set | limit | Presences and member sync for implicit relationships are not suppressed. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57` |
 | G440 | Bit 11 PASSIVE_GUILD_UPDATE not set | limit | Superseded by bit 14. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57` |
-| G441 | Bit 15 CHANNEL_OBFUSCATION not set | limit | — | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57` |
+| G441 | Bit 15 CHANNEL_OBFUSCATION not set | limit | No caller-visible loss recorded. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57` |
 | G442 | Bit 16 AUTO_LOBBY_CONNECT not set | limit | No `lobbies` in READY; LOBBY_CREATE streams instead and is dropped. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57` |
-| G443 | Bit 18 not set | limit | — | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57`; undocumented |
+| G443 | Bit 18 not set | limit | No caller-visible loss recorded. | `gateway/mod.rs:36`, `cloudflare/src/inbox.rs:480`, `cloudflare/src/unread.rs:57`; undocumented |
 

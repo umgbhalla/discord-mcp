@@ -9,7 +9,7 @@ state in this repository. *What a caller loses* is the observable gap.
 **Acceptance.** A row is met when its loss no longer reproduces. A family is
 closed when its stated criterion holds and every row in it is met.
 
-**Counts.** 153 requirements in 8 families; 148 open, 5 already aligned.
+**Counts.** 153 requirements in 8 families; 148 open, 5 with no recorded gap.
 
 Status values: `missing` (absent), `partial` (present, incomplete), `limit`
 (present, capped or reformatted), `dropped` (returned by Discord, discarded

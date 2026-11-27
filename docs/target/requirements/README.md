@@ -12,18 +12,20 @@ would expose the same surface with the same semantics as that client.
 
 ## Registers
 
-| Register | Requirements | Aligned | Open | Status |
+| Register | Requirements | No recorded gap | Open | Status |
 |---|---|---|---|---|
 | [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 3 | 323 | open |
 | [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 3 | 237 | open |
-| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 0 | 443 | open |
+| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 212 | 231 | open |
 | [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 5 | 148 | open |
 | [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 0 | 188 | open |
-| **Total** | **1350** | **11** | **1339** | **open** |
+| **Total** | **1350** | **223** | **1127** | **open** |
 
 ## How a requirement closes
 
-A row is met when the loss it records no longer reproduces. A family is closed
+A row is met when the loss it records no longer reproduces. Rows whose
+recorded loss is empty (`—`) are counted as having no gap and stay in the
+register as evidence. A family is closed
 when its `Closes when` line holds and every row in it is met. A register is
 closed when every family is closed. Nothing here changes behaviour: this is the
 specification a change would be measured against.
