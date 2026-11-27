@@ -5,6 +5,7 @@
 //! token change, or exit. Events feed [`live::Live`].
 //! <https://docs.discord.food/gateway/using-gateway>
 
+mod compression;
 mod live;
 mod writer;
 
@@ -14,8 +15,8 @@ use std::{
     time::Duration,
 };
 
+use self::compression::{CompressionMode, Inflater};
 use anyhow::{Context, Result, bail};
-use flate2::{Decompress, FlushDecompress};
 use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 use tokio::{
@@ -38,7 +39,6 @@ use crate::{
     transport::{GatewayRateLimit, Transport},
 };
 
-const QUERY: &str = "/?encoding=json&v=9&compress=zlib-stream";
 /// Capability flags the web client identifies with (as yapfast and
 /// mautrix-discord use them).
 const CAPABILITIES: u64 = 1_734_653;
@@ -313,12 +313,18 @@ async fn connect(
     wants: &mut Wants,
     key: (u64, u64),
 ) -> Result<End> {
+    let compression = match CompressionMode::configured() {
+        Ok(mode) => mode,
+        Err(e) => return Ok(End::Halt(e.to_string())),
+    };
     let open = async {
         let origin = match session.resume_origin() {
             Some(origin) => origin,
             None => transport.gateway_origin().await?,
         };
-        transport.websocket(&format!("{origin}{QUERY}")).await
+        transport
+            .websocket(&format!("{origin}{}", compression.query()))
+            .await
     };
     let ws = tokio::select! {
         biased;
@@ -328,6 +334,7 @@ async fn connect(
     let mut connection = Connection {
         ws,
         inflater: Inflater::new(),
+        compression,
         transport,
         credentials,
         live,
@@ -368,6 +375,7 @@ impl GatewaySocket for WebSocket {
 struct Connection<'a, S> {
     ws: S,
     inflater: Inflater,
+    compression: CompressionMode,
     transport: &'a Transport,
     credentials: &'a Credentials,
     live: &'a Live,
@@ -405,7 +413,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
             "properties": self.transport.gateway_properties().await,
             // "unknown" lets Discord apply the user's saved status.
             "presence": { "status": "unknown", "since": 0, "activities": [], "afk": false },
-            "compress": false,
+            "compress": self.compression == CompressionMode::Payload,
             "client_state": { "guild_versions": {} },
         });
         self.send(op::IDENTIFY, identify).await
@@ -625,12 +633,10 @@ impl<S: GatewaySocket> Connection<'_, S> {
     /// The next payload, or `None` while a compressed one is still arriving.
     async fn read(&mut self) -> Result<Option<Value>> {
         match self.ws.recv().await {
-            Some(Ok(Message::Binary(bytes))) => {
-                match self.inflater.push(&bytes).context(Malformed)? {
-                    Some(json) => Ok(Some(serde_json::from_slice(&json).context(Malformed)?)),
-                    None => Ok(None),
-                }
-            }
+            Some(Ok(Message::Binary(bytes))) => self
+                .inflater
+                .decode(&bytes, self.compression)
+                .context(Malformed),
             Some(Ok(Message::Text(text))) => Ok(Some(
                 serde_json::from_str(text.as_str()).context(Malformed)?,
             )),
@@ -644,59 +650,6 @@ impl<S: GatewaySocket> Connection<'_, S> {
     }
 }
 
-/// zlib-stream transport compression: one zlib context for the whole
-/// connection; each payload ends with a sync flush marker.
-struct Inflater {
-    zlib: Decompress,
-    pending: Vec<u8>,
-}
-
-impl Inflater {
-    const MAX_COMPRESSED: usize = 32 * 1024 * 1024;
-    const MAX_DECOMPRESSED: usize = 128 * 1024 * 1024;
-    const SYNC_FLUSH: [u8; 4] = [0, 0, 0xff, 0xff];
-
-    fn new() -> Self {
-        Self {
-            zlib: Decompress::new(true),
-            pending: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>> {
-        if frame.len() > Self::MAX_COMPRESSED - self.pending.len() {
-            bail!("Gateway compressed payload exceeds 32 MiB");
-        }
-        self.pending.extend_from_slice(frame);
-        if !self.pending.ends_with(&Self::SYNC_FLUSH) {
-            return Ok(None);
-        }
-        let mut out = Vec::new();
-        let mut buffer = [0; 8192];
-        let mut input = self.pending.as_slice();
-        loop {
-            let (before_in, before_out) = (self.zlib.total_in(), self.zlib.total_out());
-            self.zlib
-                .decompress(input, &mut buffer, FlushDecompress::Sync)?;
-            let consumed = usize::try_from(self.zlib.total_in() - before_in)?;
-            let produced = usize::try_from(self.zlib.total_out() - before_out)?;
-            if produced > Self::MAX_DECOMPRESSED - out.len() {
-                bail!("Gateway decompressed payload exceeds 128 MiB");
-            }
-            out.extend_from_slice(&buffer[..produced]);
-            input = &input[consumed..];
-            if input.is_empty() && produced < buffer.len() {
-                break;
-            }
-            if consumed == 0 && produced == 0 {
-                bail!("invalid Gateway zlib stream");
-            }
-        }
-        self.pending.clear();
-        Ok(Some(out))
-    }
-}
-
 /// Uniform in [0, 1).
 fn jitter() -> f64 {
     f64::from(OsRng.next_u32()) / (f64::from(u32::MAX) + 1.0)
@@ -704,7 +657,6 @@ fn jitter() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use flate2::{Compress, Compression, FlushCompress};
 
     use super::*;
     use crate::gateway_protocol::SessionCheckpoint;
@@ -748,6 +700,7 @@ mod tests {
         };
         let mut connection = Connection {
             ws: FixtureSocket::default(),
+            compression: CompressionMode::Stream,
             inflater: Inflater::new(),
             transport: &transport,
             credentials: &credentials,
@@ -823,23 +776,5 @@ mod tests {
         );
         assert!(session.resume_payload("fixture").is_none());
         drop(online);
-    }
-
-    /// Payloads share one zlib context and may arrive split across frames.
-    #[test]
-    fn inflates_zlib_stream_across_frames() {
-        let mut zlib = Compress::new(Compression::default(), true);
-        let mut frame = |payload: &str| {
-            let mut out = Vec::with_capacity(payload.len() + 64);
-            zlib.compress_vec(payload.as_bytes(), &mut out, FlushCompress::Sync)
-                .unwrap();
-            out
-        };
-        let (hello, ack) = (frame(r#"{"op":10}"#), frame(r#"{"op":11}"#));
-        let mut inflater = Inflater::new();
-        assert_eq!(inflater.push(&hello).unwrap().unwrap(), br#"{"op":10}"#);
-        let (first, second) = ack.split_at(ack.len() / 2);
-        assert!(inflater.push(first).unwrap().is_none());
-        assert_eq!(inflater.push(second).unwrap().unwrap(), br#"{"op":11}"#);
     }
 }

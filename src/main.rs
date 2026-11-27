@@ -28,6 +28,7 @@ Usage:
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
 DISCORD_MCP_PROFILE selects a named keychain login (default: default).
+DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 
 Opt-in inbox (local store of unread state, history and mentions):
