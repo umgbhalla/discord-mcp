@@ -1,0 +1,35 @@
+{
+  "op": 0,
+  "t": "LAST_MESSAGES",
+  "s": 48,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "messages": [
+      {
+        "id": "1985523115622400405",
+        "type": 0,
+        "channel_id": "1985523115622400006",
+        "author": {
+          "id": "1985523115622400012",
+          "username": "writer",
+          "global_name": "Writer",
+          "discriminator": "0",
+          "avatar": null,
+          "public_flags": 0
+        },
+        "content": "Latest thread message",
+        "timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "components": [],
+        "pinned": false,
+        "flags": 0
+      }
+    ]
+  }
+}

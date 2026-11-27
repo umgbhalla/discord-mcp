@@ -1,0 +1,83 @@
+[
+  {
+    "id": "1985523115622400150",
+    "type": 50,
+    "channel_id": "1985523115622400007",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 64
+  },
+  {
+    "id": "1985523115622400151",
+    "type": 51,
+    "channel_id": "1985523115622400007",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "application": {
+      "id": "1985523115622400014",
+      "name": "Fixture App",
+      "icon": null,
+      "description": "Synthetic application"
+    }
+  },
+  {
+    "id": "1985523115622400166",
+    "type": 66,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 64
+  }
+]

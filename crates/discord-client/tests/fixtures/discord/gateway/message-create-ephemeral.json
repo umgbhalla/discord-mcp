@@ -1,0 +1,62 @@
+{
+  "op": 0,
+  "t": "MESSAGE_CREATE",
+  "s": 3,
+  "d": {
+    "id": "1985523115622400412",
+    "type": 20,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400013",
+      "username": "example_app",
+      "global_name": "Example_App",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0,
+      "bot": true
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [
+      {
+        "id": "1985523115622400303",
+        "filename": "fixture.txt",
+        "size": 4096,
+        "content_type": "text/plain; charset=utf-8",
+        "url": "https://cdn.fixture.invalid/attachments/1985523115622400004/1985523115622400303/fixture.txt?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "proxy_url": "https://media.fixture.invalid/attachments/1985523115622400004/1985523115622400303/fixture.txt?ex=70dbd880&is=70da8700&hm=0000000000000000000000000000000000000000000000000000000000000000",
+        "ephemeral": true,
+        "content_scan_version": 0
+      }
+    ],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 64,
+    "channel_type": 0,
+    "application_id": "1985523115622400014",
+    "interaction_metadata": {
+      "id": "1985523115622400390",
+      "type": 2,
+      "name": "fixture",
+      "command_type": 1,
+      "user": {
+        "id": "1985523115622400011",
+        "username": "reader",
+        "global_name": "Reader",
+        "discriminator": "0",
+        "avatar": null,
+        "public_flags": 0
+      },
+      "authorizing_integration_owners": {
+        "0": "1985523115622400001"
+      },
+      "ephemerality_reason": 1
+    }
+  }
+}

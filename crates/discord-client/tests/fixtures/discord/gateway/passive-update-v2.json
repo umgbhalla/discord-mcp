@@ -1,0 +1,22 @@
+{
+  "op": 0,
+  "t": "PASSIVE_UPDATE_V2",
+  "s": 44,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "updated_channels": [
+      {
+        "id": "1985523115622400004",
+        "last_message_id": "1985523115622400410",
+        "last_pin_timestamp": "2030-01-01T00:15:00.000000+00:00"
+      },
+      {
+        "id": "1985523115622400079",
+        "last_message_id": null
+      }
+    ],
+    "updated_voice_states": [],
+    "removed_voice_states": [],
+    "updated_members": []
+  }
+}

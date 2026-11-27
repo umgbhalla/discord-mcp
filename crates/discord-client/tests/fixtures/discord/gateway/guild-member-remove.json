@@ -1,0 +1,16 @@
+{
+  "op": 0,
+  "t": "GUILD_MEMBER_REMOVE",
+  "s": 35,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "user": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    }
+  }
+}

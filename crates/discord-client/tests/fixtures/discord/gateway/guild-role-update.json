@@ -1,0 +1,26 @@
+{
+  "op": 0,
+  "t": "GUILD_ROLE_UPDATE",
+  "s": 38,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "role": {
+      "id": "1985523115622400010",
+      "name": "Fixture Role",
+      "colors": {
+        "primary_color": 123,
+        "secondary_color": null,
+        "tertiary_color": null
+      },
+      "color": 123,
+      "hoist": false,
+      "icon": null,
+      "unicode_emoji": null,
+      "position": 1,
+      "permissions": "1024",
+      "managed": false,
+      "mentionable": true,
+      "flags": 0
+    }
+  }
+}

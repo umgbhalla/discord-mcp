@@ -1,0 +1,10 @@
+{
+  "op": 0,
+  "t": "RELATIONSHIP_UPDATE",
+  "s": 41,
+  "d": {
+    "id": "1985523115622400012",
+    "nickname": "Fixture Alias",
+    "user_ignored": true
+  }
+}

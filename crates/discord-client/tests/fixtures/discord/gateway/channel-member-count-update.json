@@ -1,0 +1,11 @@
+{
+  "op": 0,
+  "t": "CHANNEL_MEMBER_COUNT_UPDATE",
+  "s": 18,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "channel_id": "1985523115622400004",
+    "member_count": 2,
+    "presence_count": 1
+  }
+}

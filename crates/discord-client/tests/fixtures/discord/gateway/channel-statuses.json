@@ -1,0 +1,14 @@
+{
+  "op": 0,
+  "t": "CHANNEL_STATUSES",
+  "s": 17,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "channels": [
+      {
+        "id": "1985523115622400009",
+        "status": "Fixture status"
+      }
+    ]
+  }
+}

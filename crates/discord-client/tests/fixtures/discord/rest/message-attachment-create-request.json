@@ -1,0 +1,26 @@
+{
+  "content": "Fixture upload",
+  "attachments": [
+    {
+      "id": "0",
+      "filename": "fixture.mp4",
+      "uploaded_filename": "fixture-upload/fixture.mp4",
+      "title": "Fixture clip",
+      "is_clip": true,
+      "clip_created_at": "2030-01-01T00:00:00.000000+00:00",
+      "clip_participant_ids": [
+        "1985523115622400012"
+      ],
+      "application_id": "1985523115622400014"
+    },
+    {
+      "id": "1",
+      "filename": "SPOILER_fixture.webp",
+      "uploaded_filename": "fixture-upload/SPOILER_fixture.webp",
+      "is_remix": true,
+      "is_thumbnail": true,
+      "is_spoiler": true,
+      "description": "Synthetic alt text"
+    }
+  ]
+}

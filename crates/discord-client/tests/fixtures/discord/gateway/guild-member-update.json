@@ -1,0 +1,26 @@
+{
+  "op": 0,
+  "t": "GUILD_MEMBER_UPDATE",
+  "s": 34,
+  "d": {
+    "guild_id": "1985523115622400001",
+    "user": {
+      "id": "1985523115622400011",
+      "username": "reader",
+      "global_name": "Reader",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "roles": [],
+    "nick": null,
+    "avatar": null,
+    "joined_at": "2030-01-01T00:00:00.000000+00:00",
+    "premium_since": null,
+    "deaf": false,
+    "mute": false,
+    "pending": false,
+    "flags": 0,
+    "communication_disabled_until": null
+  }
+}

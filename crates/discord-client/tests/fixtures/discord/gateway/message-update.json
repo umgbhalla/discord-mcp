@@ -1,0 +1,52 @@
+{
+  "op": 0,
+  "t": "MESSAGE_UPDATE",
+  "s": 4,
+  "d": {
+    "id": "1985523115622400410",
+    "type": 0,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "Edited fixture",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": "2030-01-01T00:15:00.000000+00:00",
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "channel_type": 0,
+    "guild_id": "1985523115622400001",
+    "member": {
+      "roles": [
+        "1985523115622400010"
+      ],
+      "nick": "Fixture nickname",
+      "avatar": null,
+      "joined_at": "2030-01-01T00:00:00.000000+00:00",
+      "premium_since": null,
+      "deaf": false,
+      "mute": false,
+      "pending": false,
+      "flags": 0,
+      "communication_disabled_until": null
+    },
+    "metadata": {
+      "fixture": "message"
+    },
+    "moderation_metadata": {
+      "rule": "synthetic"
+    }
+  }
+}

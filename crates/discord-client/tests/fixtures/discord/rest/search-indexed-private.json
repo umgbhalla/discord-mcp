@@ -1,0 +1,54 @@
+{
+  "analytics_id": "0123456789abcdef0123456789abcdee",
+  "doing_deep_historical_index": false,
+  "total_results": 1,
+  "messages": [
+    [
+      {
+        "id": "1985523115622400204",
+        "type": 0,
+        "channel_id": "1985523115622400007",
+        "author": {
+          "id": "1985523115622400012",
+          "username": "writer",
+          "global_name": "Writer",
+          "discriminator": "0",
+          "avatar": null,
+          "public_flags": 0
+        },
+        "content": "Private fixture hit",
+        "timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "edited_timestamp": null,
+        "tts": false,
+        "mention_everyone": false,
+        "mentions": [],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "components": [],
+        "pinned": false,
+        "flags": 0,
+        "hit": true
+      }
+    ]
+  ],
+  "channels": [
+    {
+      "id": "1985523115622400007",
+      "type": 1,
+      "last_message_id": "1985523115622400204",
+      "flags": 0,
+      "is_message_request": false,
+      "recipients": [
+        {
+          "id": "1985523115622400012",
+          "username": "writer",
+          "global_name": "Writer",
+          "discriminator": "0",
+          "avatar": null,
+          "public_flags": 0
+        }
+      ]
+    }
+  ]
+}

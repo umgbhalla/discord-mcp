@@ -1,0 +1,58 @@
+[
+  {
+    "id": "1985523115622400133",
+    "type": 43,
+    "channel_id": "1985523115622400004",
+    "author": {
+      "id": "1985523115622400012",
+      "username": "writer",
+      "global_name": "Writer",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0
+    },
+    "content": "",
+    "timestamp": "2030-01-01T00:00:00.000000+00:00",
+    "edited_timestamp": null,
+    "tts": false,
+    "mention_everyone": false,
+    "mentions": [],
+    "mention_roles": [],
+    "attachments": [],
+    "embeds": [],
+    "components": [],
+    "pinned": false,
+    "flags": 0,
+    "poll": {
+      "question": {
+        "text": "Choose a fixture"
+      },
+      "answers": [
+        {
+          "answer_id": 1,
+          "poll_media": {
+            "text": "Alpha",
+            "emoji": {
+              "id": null,
+              "name": "✨"
+            }
+          }
+        },
+        {
+          "answer_id": 2,
+          "poll_media": {
+            "text": "Beta",
+            "emoji": {
+              "id": "1985523115622400015",
+              "name": "fixture_spark",
+              "animated": true
+            }
+          }
+        }
+      ],
+      "expiry": null,
+      "allow_multiselect": true,
+      "layout_type": 2
+    }
+  }
+]

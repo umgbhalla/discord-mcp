@@ -1,0 +1,13 @@
+{
+  "op": 0,
+  "t": "MESSAGE_ACK",
+  "s": 10,
+  "d": {
+    "channel_id": "1985523115622400006",
+    "message_id": "1985523115622400398",
+    "manual": true,
+    "flags": null,
+    "last_viewed": null,
+    "version": 9
+  }
+}

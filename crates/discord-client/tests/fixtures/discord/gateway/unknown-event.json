@@ -1,0 +1,8 @@
+{
+  "op": 0,
+  "t": "FIXTURE_UNRECOGNIZED_EVENT",
+  "s": 50,
+  "d": {
+    "value": "forward compatibility"
+  }
+}

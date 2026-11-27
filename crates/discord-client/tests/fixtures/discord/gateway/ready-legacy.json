@@ -1,0 +1,407 @@
+{
+  "op": 0,
+  "t": "READY",
+  "s": 1,
+  "d": {
+    "_trace": [],
+    "v": 9,
+    "user": {
+      "id": "1985523115622400011",
+      "username": "reader",
+      "global_name": "Reader",
+      "discriminator": "0",
+      "avatar": null,
+      "public_flags": 0,
+      "avatar_decoration_data": null,
+      "collectibles": null,
+      "linked_users": [],
+      "mfa_enabled": false,
+      "nsfw_allowed": false,
+      "age_verification_status": 0,
+      "bio": "",
+      "banner": null,
+      "accent_color": null,
+      "verified": true,
+      "email": "reader@fixture.invalid",
+      "phone": null,
+      "premium_type": 0,
+      "flags": 0
+    },
+    "user_settings_proto": "",
+    "notification_settings": {
+      "flags": 48
+    },
+    "guild_join_requests": [],
+    "game_relationships": [],
+    "friend_suggestion_count": 0,
+    "connected_accounts": [],
+    "linked_users": [],
+    "session_id": "fixture-session",
+    "static_client_session_id": "fixture-static-session",
+    "session_type": "normal",
+    "sessions": [],
+    "auth_session_id_hash": "fixture-session-hash",
+    "analytics_token": "fixture-analytics",
+    "auth": {
+      "authenticator_types": []
+    },
+    "country_code": "US",
+    "geo_ordered_rtc_regions": [],
+    "consents": {},
+    "tutorial": null,
+    "resume_gateway_url": "wss://gateway.discord.gg",
+    "api_code_version": 1,
+    "experiments": [],
+    "guild_experiments": [],
+    "explicit_content_scan_version": 1,
+    "ad_personalization_toggles_disabled": false,
+    "broadcaster_user_ids": [],
+    "regional_feature_config": {
+      "age_gated_features": 0,
+      "teen_by_default_settings": 0
+    },
+    "guilds": [
+      {
+        "id": "1985523115622400001",
+        "name": "Fixture Guild",
+        "icon": null,
+        "banner": null,
+        "home_header": null,
+        "splash": null,
+        "discovery_splash": null,
+        "owner_id": "1985523115622400012",
+        "application_id": null,
+        "description": null,
+        "afk_channel_id": null,
+        "afk_timeout": 300,
+        "verification_level": 0,
+        "default_message_notifications": 1,
+        "explicit_content_filter": 0,
+        "features": [
+          "COMMUNITY"
+        ],
+        "roles": [
+          {
+            "id": "1985523115622400001",
+            "name": "@everyone",
+            "colors": {
+              "primary_color": 0,
+              "secondary_color": null,
+              "tertiary_color": null
+            },
+            "color": 0,
+            "hoist": false,
+            "icon": null,
+            "unicode_emoji": null,
+            "position": 0,
+            "permissions": "1024",
+            "managed": false,
+            "mentionable": true,
+            "flags": 0
+          },
+          {
+            "id": "1985523115622400010",
+            "name": "Fixture Role",
+            "colors": {
+              "primary_color": 123,
+              "secondary_color": null,
+              "tertiary_color": null
+            },
+            "color": 123,
+            "hoist": false,
+            "icon": null,
+            "unicode_emoji": null,
+            "position": 1,
+            "permissions": "68609",
+            "managed": false,
+            "mentionable": true,
+            "flags": 0
+          }
+        ],
+        "emojis": [],
+        "stickers": [],
+        "mfa_level": 0,
+        "system_channel_id": "1985523115622400004",
+        "system_channel_flags": 0,
+        "rules_channel_id": "1985523115622400004",
+        "public_updates_channel_id": "1985523115622400004",
+        "safety_alerts_channel_id": null,
+        "vanity_url_code": null,
+        "premium_tier": 0,
+        "premium_subscription_count": 0,
+        "preferred_locale": "en-US",
+        "nsfw": false,
+        "nsfw_level": 0,
+        "owner_configured_content_level": null,
+        "hub_type": null,
+        "premium_progress_bar_enabled": false,
+        "premium_progress_bar_enabled_user_updated_at": null,
+        "latest_onboarding_question_id": null,
+        "incidents_data": null,
+        "inventory_settings": null,
+        "premium_features": null,
+        "profile": null,
+        "official_message_color": null,
+        "version": "1",
+        "joined_at": "2030-01-01T00:00:00.000000+00:00",
+        "large": false,
+        "member_count": 2,
+        "channels": [
+          {
+            "id": "1985523115622400003",
+            "type": 4,
+            "guild_id": "1985523115622400001",
+            "position": 0,
+            "name": "fixture-category",
+            "parent_id": null,
+            "permission_overwrites": []
+          },
+          {
+            "id": "1985523115622400004",
+            "type": 0,
+            "guild_id": "1985523115622400001",
+            "position": 0,
+            "name": "fixture-chat",
+            "topic": "A fixture channel",
+            "parent_id": "1985523115622400003",
+            "nsfw": false,
+            "rate_limit_per_user": 0,
+            "flags": 0,
+            "permission_overwrites": [],
+            "last_message_id": "1985523115622400405",
+            "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00"
+          },
+          {
+            "id": "1985523115622400005",
+            "type": 15,
+            "guild_id": "1985523115622400001",
+            "position": 0,
+            "name": "fixture-forum",
+            "topic": "A fixture channel",
+            "parent_id": "1985523115622400003",
+            "nsfw": false,
+            "rate_limit_per_user": 0,
+            "flags": 0,
+            "permission_overwrites": [],
+            "last_message_id": "1985523115622400006",
+            "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00",
+            "available_tags": [
+              {
+                "id": "1985523115622400016",
+                "name": "Fixture tag",
+                "moderated": false,
+                "emoji_id": null,
+                "emoji_name": "📌"
+              }
+            ]
+          },
+          {
+            "id": "1985523115622400009",
+            "guild_id": "1985523115622400001",
+            "type": 2,
+            "name": "fixture-voice",
+            "bitrate": 64000,
+            "user_limit": 0
+          }
+        ],
+        "threads": [
+          {
+            "id": "1985523115622400006",
+            "type": 11,
+            "guild_id": "1985523115622400001",
+            "parent_id": "1985523115622400005",
+            "name": "fixture-thread",
+            "owner_id": "1985523115622400011",
+            "flags": 0,
+            "applied_tags": [
+              "1985523115622400016"
+            ],
+            "message_count": 1,
+            "member_count": 1,
+            "total_message_sent": 1,
+            "last_message_id": "1985523115622400405",
+            "rate_limit_per_user": 0,
+            "member": {
+              "id": "1985523115622400006",
+              "user_id": "1985523115622400011",
+              "join_timestamp": "2030-01-01T00:00:00.000000+00:00",
+              "flags": 5,
+              "muted": false,
+              "mute_config": null
+            },
+            "thread_metadata": {
+              "archived": false,
+              "auto_archive_duration": 1440,
+              "archive_timestamp": "2030-01-01T00:00:00.000000+00:00",
+              "locked": false,
+              "create_timestamp": "2030-01-01T00:00:00.000000+00:00"
+            }
+          }
+        ],
+        "stage_instances": [],
+        "guild_scheduled_events": [],
+        "members": [
+          {
+            "user": {
+              "id": "1985523115622400011",
+              "username": "reader",
+              "global_name": "Reader",
+              "discriminator": "0",
+              "avatar": null,
+              "public_flags": 0
+            },
+            "roles": [
+              "1985523115622400010"
+            ],
+            "nick": "Fixture nickname",
+            "avatar": null,
+            "joined_at": "2030-01-01T00:00:00.000000+00:00",
+            "premium_since": null,
+            "deaf": false,
+            "mute": false,
+            "pending": false,
+            "flags": 0,
+            "communication_disabled_until": null
+          }
+        ],
+        "presences": [],
+        "voice_states": [],
+        "activity_instances": [],
+        "soundboard_sounds": []
+      },
+      {
+        "id": "1985523115622400002",
+        "unavailable": true
+      }
+    ],
+    "relationships": [
+      {
+        "id": "1985523115622400013",
+        "type": 2,
+        "user": {
+          "id": "1985523115622400013",
+          "username": "example_app",
+          "global_name": "Example_App",
+          "discriminator": "0",
+          "avatar": null,
+          "public_flags": 0,
+          "bot": true
+        },
+        "nickname": null,
+        "user_ignored": false
+      }
+    ],
+    "private_channels": [
+      {
+        "id": "1985523115622400007",
+        "type": 1,
+        "last_message_id": "1985523115622400204",
+        "flags": 0,
+        "is_message_request": false,
+        "recipients": [
+          {
+            "id": "1985523115622400012",
+            "username": "writer",
+            "global_name": "Writer",
+            "discriminator": "0",
+            "avatar": null,
+            "public_flags": 0
+          }
+        ]
+      },
+      {
+        "id": "1985523115622400008",
+        "type": 3,
+        "name": "fixture-group",
+        "owner_id": "1985523115622400011",
+        "recipients": [
+          {
+            "id": "1985523115622400012",
+            "username": "writer",
+            "global_name": "Writer",
+            "discriminator": "0",
+            "avatar": null,
+            "public_flags": 0
+          },
+          {
+            "id": "1985523115622400013",
+            "username": "example_app",
+            "global_name": "Example_App",
+            "discriminator": "0",
+            "avatar": null,
+            "public_flags": 0,
+            "bot": true
+          }
+        ],
+        "icon": null,
+        "last_message_id": null,
+        "flags": 0
+      }
+    ],
+    "presences": [],
+    "read_state": [
+      {
+        "id": "1985523115622400004",
+        "read_state_type": 0,
+        "last_message_id": "1985523115622400399",
+        "mention_count": 2,
+        "last_pin_timestamp": "2030-01-01T00:00:00.000000+00:00",
+        "flags": 1,
+        "last_viewed": 5479
+      },
+      {
+        "id": "1985523115622400006",
+        "read_state_type": 0,
+        "last_message_id": "1985523115622400400",
+        "flags": 3
+      },
+      {
+        "id": "1985523115622400001",
+        "read_state_type": 1,
+        "last_acked_id": "1985523115622400400",
+        "badge_count": 1
+      },
+      {
+        "id": "1985523115622400011",
+        "read_state_type": 2,
+        "last_acked_id": "1985523115622400397",
+        "badge_count": 3
+      },
+      {
+        "id": "1985523115622400001",
+        "read_state_type": 3,
+        "last_acked_id": "1985523115622400396",
+        "badge_count": 0
+      },
+      {
+        "id": "1985523115622400001",
+        "read_state_type": 4,
+        "last_acked_id": "1985523115622400398",
+        "badge_count": 0
+      },
+      {
+        "id": "1985523115622400011",
+        "read_state_type": 5,
+        "last_acked_id": "1985523115622400395",
+        "badge_count": 1
+      }
+    ],
+    "user_guild_settings": [
+      {
+        "channel_overrides": [],
+        "flags": 2048,
+        "guild_id": "1985523115622400001",
+        "hide_muted_channels": false,
+        "message_notifications": 1,
+        "mobile_push": true,
+        "mute_scheduled_events": false,
+        "muted": false,
+        "mute_config": null,
+        "notify_highlights": 0,
+        "suppress_everyone": false,
+        "suppress_roles": false,
+        "version": 2
+      }
+    ]
+  }
+}
