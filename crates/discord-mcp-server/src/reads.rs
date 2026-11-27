@@ -1,0 +1,178 @@
+//! Read tools implemented once for every surface, over the portable REST client
+//! and any host's `Http` port. The native rmcp handlers and the hosted Worker
+//! both call these; each surface only maps errors and adds what it alone has
+//! (the native live cache names mentions).
+
+use anyhow::{Result, anyhow};
+use discord_client::{platform::Http, rest::Rest};
+
+use crate::params::{
+    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, GuildDetails,
+    GuildPage, Guilds, PinPage, PinsParams,
+};
+
+fn id(raw: &str, field: &str) -> Result<u64> {
+    crate::contract::discord_id(raw, field).map_err(|e| anyhow!(e))
+}
+
+fn optional_id(raw: Option<&str>, field: &str) -> Result<Option<u64>> {
+    raw.map(|raw| id(raw, field)).transpose()
+}
+
+/// `discord_get_channel`.
+pub async fn get_channel<H: Http>(rest: &Rest<'_, H>, p: &ChannelParams) -> Result<ChannelDetails> {
+    let channel = rest.channel(id(&p.channel_id, "channel_id")?).await?;
+    Ok(ChannelDetails::from(channel.raw))
+}
+
+/// `discord_list_guilds`.
+pub async fn list_guilds<H: Http>(rest: &Rest<'_, H>, p: &GuildPage) -> Result<Guilds> {
+    let page = discord_client::rest::guilds::GuildPage {
+        limit: Some(p.limit()),
+        before: optional_id(p.before.as_deref(), "before")?,
+        after: optional_id(p.after.as_deref(), "after")?,
+        with_counts: p.with_counts,
+    };
+    let guilds = rest.guild_page(&page).await?;
+    Ok(Guilds {
+        guilds: guilds
+            .into_iter()
+            .map(|guild| GuildDetails::from(guild.raw))
+            .collect(),
+    })
+}
+
+/// `discord_list_channels`.
+pub async fn list_channels<H: Http>(rest: &Rest<'_, H>, p: &ChannelsParams) -> Result<Channels> {
+    let guild = id(&p.guild_id, "guild_id")?;
+    let channels = rest
+        .guild_channels(guild, None)
+        .await?
+        .into_iter()
+        .map(|channel| channel.raw)
+        .collect();
+    Ok(p.listing(channels))
+}
+
+/// `discord_list_dms`.
+pub async fn list_dms<H: Http>(rest: &Rest<'_, H>, p: &DmsParams) -> Result<Dms> {
+    if p.limit == Some(0) {
+        return Ok(Dms { dms: Vec::new() });
+    }
+    let channels = rest.private_channels().await?;
+    Ok(p.listing(channels.into_iter().map(|channel| channel.raw).collect()))
+}
+
+/// `discord_list_pins`. Mentions are returned as Discord wrote them; the
+/// native surface names them from its live cache afterwards.
+pub async fn list_pins<H: Http>(rest: &Rest<'_, H>, p: &PinsParams) -> Result<PinPage> {
+    let channel = id(&p.channel_id, "channel_id")?;
+    let page = discord_client::rest::messages::PinQuery {
+        limit: Some(p.limit()),
+        before: p.before.clone(),
+    };
+    let pins = rest.pin_page(channel, &page).await?;
+    PinPage::from_items(
+        pins.items
+            .into_iter()
+            .map(|pin| (pin.message.raw, pin.pinned_at))
+            .collect(),
+        pins.has_more,
+        p.before.as_deref(),
+    )
+    .map_err(|e| anyhow!(e))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+
+    use discord_client::platform::{Raw, Request};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Answers every GET with one canned Discord body.
+    struct Fixture(Value);
+
+    impl Http for Fixture {
+        fn send(&self, _request: Request) -> impl Future<Output = Result<Raw>> {
+            std::future::ready(Ok(Raw {
+                status: 200,
+                body: self.0.clone(),
+                retry_after: None,
+                message: None,
+            }))
+        }
+    }
+
+    fn ready<F: Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Waker};
+        let mut future = std::pin::pin!(future);
+        match future
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("fixture Http is always ready"),
+        }
+    }
+
+    /// Every required top-level field of the tool's advertised output schema
+    /// is present in what the shared implementation returns.
+    fn matches_contract(tool: &str, output: &impl serde::Serialize) {
+        let output = serde_json::to_value(output).unwrap();
+        let definition = crate::contract::tool(tool).unwrap().definition();
+        let schema = &definition["outputSchema"];
+        for field in schema["required"].as_array().into_iter().flatten() {
+            let field = field.as_str().unwrap();
+            assert!(
+                output.get(field).is_some(),
+                "{tool} output lacks required `{field}`: {output}"
+            );
+        }
+        assert!(output.is_object(), "{tool} output must be an object");
+    }
+
+    fn args<P: serde::de::DeserializeOwned>(value: Value) -> P {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn shared_reads_return_their_advertised_shapes() {
+        let guild = json!([{"id": "10", "name": "Guild", "icon": null, "owner": false,
+            "permissions": "0", "features": []}]);
+        let out = ready(list_guilds(&Rest::new(&Fixture(guild)), &args(json!({})))).unwrap();
+        matches_contract("discord_list_guilds", &out);
+
+        let channels =
+            json!([{"id": "20", "type": 0, "name": "general", "guild_id": "10", "position": 0}]);
+        let out = ready(list_channels(
+            &Rest::new(&Fixture(channels)),
+            &args(json!({"guild_id": "10"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_channels", &out);
+
+        let dms = json!([{"id": "30", "type": 1, "last_message_id": "99",
+            "recipients": [{"id": "5", "username": "a"}]}]);
+        let out = ready(list_dms(&Rest::new(&Fixture(dms)), &args(json!({})))).unwrap();
+        matches_contract("discord_list_dms", &out);
+
+        let channel = json!({"id": "20", "type": 0, "name": "general", "guild_id": "10"});
+        let out = ready(get_channel(
+            &Rest::new(&Fixture(channel)),
+            &args(json!({"channel_id": "20"})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_channel", &out);
+
+        let pins = json!({"items": [], "has_more": false});
+        let out = ready(list_pins(
+            &Rest::new(&Fixture(pins)),
+            &args(json!({"channel_id": "20"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_pins", &out);
+    }
+}

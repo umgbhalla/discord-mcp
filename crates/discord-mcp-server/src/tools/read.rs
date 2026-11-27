@@ -1,9 +1,9 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams,
-    ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams,
-    Users, found_user,
+    GetMessage, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
+    SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
+    found_user,
 };
 use discord_client::{self as discord, Query};
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -24,14 +24,10 @@ impl DiscordServer {
         &self,
         Parameters(p): Parameters<ChannelParams>,
     ) -> ToolResult<Json<ChannelDetails>> {
-        let id = crate::contract::discord_id(&p.channel_id, "channel_id")?;
-        let channel = self
-            .discord
-            .rest()
-            .channel(id)
+        crate::reads::get_channel(&self.discord.rest(), &p)
             .await
-            .map_err(|e| tool_error(&e))?;
-        Ok(Json(ChannelDetails::from(channel.raw)))
+            .map(Json)
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -59,26 +55,10 @@ impl DiscordServer {
         &self,
         Parameters(p): Parameters<GuildPage>,
     ) -> ToolResult<Json<Guilds>> {
-        let before = valid_optional_id(p.before.as_deref(), "before")?;
-        let after = valid_optional_id(p.after.as_deref(), "after")?;
-        let rest = self.discord.rest();
-        let guilds = with_rest_options(
-            async |page| rest.guild_page(page).await,
-            |page| {
-                page.limit = Some(p.limit());
-                page.before = before;
-                page.after = after;
-                page.with_counts = p.with_counts;
-            },
-        )
-        .await
-        .map_err(|e| tool_error(&e))?;
-        Ok(Json(Guilds {
-            guilds: guilds
-                .into_iter()
-                .map(|guild| GuildDetails::from(guild.raw))
-                .collect(),
-        }))
+        crate::reads::list_guilds(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -86,16 +66,10 @@ impl DiscordServer {
         &self, // T26-T29
         Parameters(p): Parameters<ChannelsParams>,
     ) -> ToolResult<Json<Channels>> {
-        let guild = crate::contract::discord_id(&p.guild_id, "guild_id")?;
-        let rest = self.discord.rest();
-        let channels = rest
-            .guild_channels(guild, None)
+        crate::reads::list_channels(&self.discord.rest(), &p)
             .await
-            .map_err(|e| tool_error(&e))?
-            .into_iter()
-            .map(|channel| channel.raw)
-            .collect();
-        Ok(Json(p.listing(channels)))
+            .map(Json)
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -103,18 +77,10 @@ impl DiscordServer {
         &self, // T30-T31
         Parameters(p): Parameters<DmsParams>,
     ) -> ToolResult<Json<Dms>> {
-        if p.limit == Some(0) {
-            return Ok(Json(Dms { dms: Vec::new() }));
-        }
-        let channels = self
-            .discord
-            .rest()
-            .private_channels()
+        crate::reads::list_dms(&self.discord.rest(), &p)
             .await
-            .map_err(|e| tool_error(&e))?;
-        Ok(Json(p.listing(
-            channels.into_iter().map(|channel| channel.raw).collect(),
-        )))
+            .map(Json)
+            .map_err(|e| tool_error(&e))
     }
 
     #[tool]
@@ -178,25 +144,9 @@ impl DiscordServer {
         &self, // T58-T60, M276-M277
         Parameters(p): Parameters<PinsParams>,
     ) -> ToolResult<Json<PinPage>> {
-        let channel = crate::contract::discord_id(&p.channel_id, "channel_id")?;
-        let rest = self.discord.rest();
-        let pins = with_rest_options(
-            async |page| rest.pin_page(channel, page).await,
-            |page| {
-                page.limit = Some(p.limit());
-                page.before.clone_from(&p.before);
-            },
-        )
-        .await
-        .map_err(|e| tool_error(&e))?;
-        let mut page = PinPage::from_items(
-            pins.items
-                .into_iter()
-                .map(|pin| (pin.message.raw, pin.pinned_at))
-                .collect(),
-            pins.has_more,
-            p.before.as_deref(),
-        )?;
+        let mut page = crate::reads::list_pins(&self.discord.rest(), &p)
+            .await
+            .map_err(|e| tool_error(&e))?;
         self.name_mentions(page.messages.iter_mut()).await;
         Ok(Json(page))
     }
@@ -305,18 +255,4 @@ fn native_query(pairs: Vec<(&'static str, String)>) -> Query {
     pairs
         .into_iter()
         .fold(Query::new(), |query, (key, value)| query.set(key, value))
-}
-
-fn valid_optional_id(id: Option<&str>, field: &str) -> ToolResult<Option<u64>> {
-    id.map(|id| crate::contract::discord_id(id, field))
-        .transpose()
-}
-
-async fn with_rest_options<T: Default, R>(
-    fetch: impl AsyncFnOnce(&T) -> R,
-    configure: impl FnOnce(&mut T),
-) -> R {
-    let mut options = T::default();
-    configure(&mut options);
-    fetch(&options).await
 }

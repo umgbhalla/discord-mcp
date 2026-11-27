@@ -5,6 +5,7 @@
 
 pub mod contract;
 pub mod params;
+pub mod reads;
 #[cfg(feature = "native")]
 mod tools;
 

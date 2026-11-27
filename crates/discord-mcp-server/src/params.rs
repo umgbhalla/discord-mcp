@@ -777,8 +777,9 @@ pub struct Messages {
 #[derive(Serialize, JsonSchema)]
 pub struct PinPage {
     pub messages: Vec<discord::Message>,
-    /// Pin timestamps keyed by message ID when supplied by Discord.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    /// Pin timestamps keyed by message ID when supplied by Discord. Omitted
+    /// when empty, so it is optional in the advertised schema (`default`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub pinned_at: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,

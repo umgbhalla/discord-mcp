@@ -1,4 +1,4 @@
-use std::{cmp::Reverse, collections::HashSet, future::Future, time::Duration};
+use std::{collections::HashSet, future::Future, time::Duration};
 
 use futures::{
     StreamExt,
@@ -14,8 +14,9 @@ use worker::{
 };
 
 pub(crate) use discord_client as model;
-use discord_client::ValueExt;
-use model::{Dm, Guild, Message, SearchResult, Thread, inbox::read::Raw};
+use discord_client::{ValueExt, rest::Rest};
+use discord_mcp_server::reads;
+use model::{Message, SearchResult, Thread, inbox::read::Raw};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -355,12 +356,28 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
             auth.get(&format!("/channels/{channel}/messages/{message}"), &[])
                 .await
         }
-        "discord_list_guilds" => auth.guilds(args).await,
-        "discord_list_channels" => auth.channels(args).await,
-        "discord_list_dms" => auth.dms(args).await,
+        "discord_list_guilds" => serialize(
+            reads::list_guilds(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
+        "discord_list_channels" => serialize(
+            reads::list_channels(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
+        "discord_list_dms" => serialize(
+            reads::list_dms(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
         "discord_read_messages" => auth.messages(args).await,
         "discord_search_messages" => auth.search(args).await,
-        "discord_list_pins" => auth.pins(args).await,
+        "discord_list_pins" => serialize(
+            reads::list_pins(&Rest::new(&auth), &params(args)?)
+                .await
+                .map_err(|e| rest_error(&e))?,
+        ),
         "discord_recent_mentions" => auth.mentions(args).await,
         "discord_list_threads" => auth.threads(args).await,
         "discord_find_user" => auth.find_user(args).await,
@@ -379,6 +396,38 @@ struct Discord<'a> {
     network: DiscordNetwork,
 }
 
+/// Shared read tools reach Discord through this read-only port.
+impl discord_client::platform::Http for Discord<'_> {
+    async fn send(&self, request: discord_client::platform::Request) -> anyhow::Result<Raw> {
+        anyhow::ensure!(
+            request.method == discord_client::platform::Method::Get,
+            "the hosted reader only reads from Discord"
+        );
+        self.network
+            .get(self.token, &request.path, &request.query)
+            .await
+            .map_err(anyhow::Error::msg)
+    }
+}
+
+/// Contract-validated arguments as a shared read tool's parameter type.
+fn params<P: serde::de::DeserializeOwned>(args: &Value) -> Result<P> {
+    serde_json::from_value(args.clone()).map_err(|e| format!("Invalid tool arguments: {e}"))
+}
+
+/// Keeps the hosted error wording for failures from the shared reads.
+fn rest_error(error: &anyhow::Error) -> String {
+    use discord_client::rest::RestError;
+    match error.downcast_ref::<RestError>() {
+        Some(RestError::RateLimited { retry_after, .. }) => rate_limit(*retry_after),
+        Some(RestError::Indexing { .. }) => {
+            "Discord is still indexing these messages. Retry the search shortly.".into()
+        }
+        Some(RestError::Http { message, .. }) => message.clone(),
+        None => format!("{error:#}"),
+    }
+}
+
 impl Discord<'_> {
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let response = self.network.get(self.token, path, query).await?;
@@ -390,30 +439,6 @@ impl Discord<'_> {
             429 => Err(rate_limit(response.retry_after)),
             status => Err(status_message(status)),
         }
-    }
-
-    async fn guilds(&self, args: &Value) -> Result<Value> {
-        let mut query = vec![("limit", "200".into())];
-        if let Some(after) = optional_id(args, "after")? {
-            query.push(("after", after.into()));
-        }
-        let result = self.get("/users/@me/guilds", &query).await?;
-        list("guilds", array(&result)?.iter().map(Guild::from))
-    }
-
-    async fn channels(&self, args: &Value) -> Result<Value> {
-        let guild = required_id(args, "guild_id")?;
-        let result = self.get(&format!("/guilds/{guild}/channels"), &[]).await?;
-        let channels = model::sidebar_order(array(&result)?, optional_str(args, "query")?);
-        list("channels", channels)
-    }
-
-    async fn dms(&self, args: &Value) -> Result<Value> {
-        let limit = limit(args, 50)?;
-        let result = self.get("/users/@me/channels", &[]).await?;
-        let mut channels: Vec<_> = array(&result)?.iter().collect();
-        channels.sort_by_key(|c| Reverse(c["last_message_id"].snowflake()));
-        list("dms", channels.into_iter().take(limit).map(Dm::from))
     }
 
     async fn messages(&self, args: &Value) -> Result<Value> {
@@ -488,34 +513,6 @@ impl Discord<'_> {
             total_results,
             messages,
         })
-    }
-
-    async fn pins(&self, args: &Value) -> Result<Value> {
-        let channel = required_id(args, "channel_id")?;
-        let path = format!("/channels/{channel}/messages/pins");
-        let mut query = vec![("limit", "50".into())];
-        let mut messages = Vec::new();
-        let mut cursors = HashSet::new();
-        loop {
-            let result = self.get(&path, &query).await?;
-            let pins = array(&result["items"])?;
-            messages.extend(pins.iter().map(|pin| Message::from(&pin["message"])));
-            let has_more = result["has_more"]
-                .as_bool()
-                .ok_or("Discord returned an invalid pins page")?;
-            if !has_more {
-                return list("messages", messages);
-            }
-            let cursor = pins
-                .last()
-                .and_then(|pin| pin["pinned_at"].as_str())
-                .ok_or("Discord omitted the next pins cursor")?;
-            if !cursors.insert(cursor.to_owned()) {
-                return Err("Discord repeated a pins cursor".into());
-            }
-            query.truncate(1);
-            query.push(("before", cursor.into()));
-        }
     }
 
     async fn mentions(&self, args: &Value) -> Result<Value> {
