@@ -378,7 +378,15 @@ impl Account {
         } else {
             self.terminal.set(true);
         }
-        self.gateway_error.replace(Some(halt.reason.clone()));
+        // A stable code leads the message every tool response carries
+        // (HOSTS.md Q7), so callers and alerts need not parse the reason.
+        let code = match halt.kind {
+            HaltKind::Credential => "credential_rejected",
+            HaltKind::Cooldown => "gateway_cooldown",
+            HaltKind::Account => "account_mismatch",
+        };
+        self.gateway_error
+            .replace(Some(format!("{code}: {}", halt.reason)));
     }
 
     /// Stop syncing and record why, so no restart, eviction or alarm retries it.
@@ -389,6 +397,11 @@ impl Account {
             reason: reason.to_owned(),
         };
         self.apply_halt(&halt);
+        // One structured line per halt, for Workers Logs alerts. Never the token.
+        worker::console_error!(
+            "{}",
+            json!({"event": "inbox_halt", "kind": format!("{kind:?}"), "retry_at": retry_at, "reason": reason})
+        );
         if let Some(store) = self.tracker.view().store
             && let Err(error) = store.persist_halt(&halt)
         {
@@ -757,7 +770,10 @@ impl discord_client::engine::Runtime for Account {
 async fn run_gateway(account: Rc<Account>) {
     if let Err(error) = gateway(&account).await {
         worker::console_warn!("inbox gateway closed: {error}");
-        account.gateway_error.replace(Some(error));
+        // A halt already recorded its coded reason; keep it.
+        if !account.halted() {
+            account.gateway_error.replace(Some(error));
+        }
     }
     account.tracker.disconnected();
     account.connected.set(false);
