@@ -14,6 +14,7 @@ use base64::{
 use rsa::{Oaep, RsaPrivateKey, pkcs8::EncodePublicKey, rand_core::OsRng};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::time::Instant;
 use wreq::ws::message::Message;
 
 use crate::{credentials, transport::Transport};
@@ -23,13 +24,12 @@ const GATEWAY: &str = "wss://remote-auth-gateway.discord.gg/?v=2";
 #[derive(Debug, Clone)]
 pub enum Step {
     /// The URL to encode as a QR code.
-    Code(String),
+    Code(String, Option<Instant>),
     /// Someone scanned the code and is being asked to confirm on their phone.
     Scanned(String),
 }
 
 /// Runs one QR login session to completion and returns the token.
-/// The gateway closes the session after ~2.5 minutes without a scan.
 pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Result<String> {
     let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut OsRng, 2048)).await??;
     let public_key = key.to_public_key().to_public_key_der()?;
@@ -42,9 +42,17 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
     let mut heartbeat = tokio::time::interval(Duration::from_secs(40));
     heartbeat.tick().await;
     let mut fingerprint = String::new();
+    let mut expires_at = None;
 
     loop {
+        let expiry = async {
+            match expires_at {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        };
         let msg = tokio::select! {
+            () = expiry => bail!("the QR login expired; start a new login"),
             _ = heartbeat.tick() => {
                 ws.send(text(&json!({"op": "heartbeat"}))).await?;
                 continue;
@@ -54,7 +62,8 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
         let msg = match msg {
             Some(Ok(Message::Text(t))) => t.as_str().to_owned(),
             Some(Ok(Message::Close(frame))) => match frame.map(|f| u16::from(f.code)) {
-                Some(4003) | None => bail!("the QR code expired before it was scanned"),
+                Some(4003) => bail!("the QR login expired; start a new login"),
+                None => bail!("remote auth gateway closed the connection"),
                 Some(code) => bail!("remote auth gateway closed the session (code {code})"),
             },
             Some(Ok(_)) => continue,
@@ -64,6 +73,9 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
         let msg: Value = serde_json::from_str(&msg)?;
         match msg["op"].as_str().unwrap_or_default() {
             "hello" => {
+                expires_at = msg["timeout_ms"]
+                    .as_u64()
+                    .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
                 if let Some(ms) = msg["heartbeat_interval"].as_u64() {
                     let every = Duration::from_millis(ms.max(1000));
                     heartbeat =
@@ -87,18 +99,30 @@ pub async fn login(transport: &Transport, mut on_step: impl FnMut(Step)) -> Resu
                 if fingerprint != URL_SAFE_NO_PAD.encode(Sha256::digest(public_key.as_bytes())) {
                     bail!("remote auth gateway sent a fingerprint for another key; try again");
                 }
-                on_step(Step::Code(format!("https://discord.com/ra/{fingerprint}")));
+                on_step(Step::Code(
+                    format!("https://discord.com/ra/{fingerprint}"),
+                    expires_at,
+                ));
             }
             "pending_ticket" => {
                 // id:discriminator:avatar:username
                 let payload = decrypt(&key, &msg["encrypted_user_payload"])?;
                 let payload = String::from_utf8_lossy(&payload);
-                let name = payload
-                    .splitn(4, ':')
-                    .nth(3)
-                    .unwrap_or("someone")
-                    .to_owned();
-                on_step(Step::Scanned(name));
+                let mut fields = payload.splitn(4, ':');
+                let account = fields
+                    .next()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .context("remote auth returned no scanner account ID")?;
+                let discriminator = fields.next().unwrap_or_default();
+                let _avatar = fields.next();
+                let username = fields
+                    .next()
+                    .context("remote auth returned no scanner username")?;
+                let tag = match discriminator {
+                    "" | "0" => username.to_owned(),
+                    value => format!("{username}#{value}"),
+                };
+                on_step(Step::Scanned(format!("{tag} (ID {account})")));
             }
             "pending_login" => {
                 let ticket = msg["ticket"]

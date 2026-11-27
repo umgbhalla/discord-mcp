@@ -11,6 +11,7 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
     sync::watch,
+    time::Instant,
 };
 
 mod remote_auth;
@@ -43,7 +44,7 @@ async fn finish(transport: &Transport, credentials: &Credentials, token: String)
 pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
     credentials.allow_login()?;
     let token = remote_auth::login(transport, |step| match step {
-        remote_auth::Step::Code(link) => {
+        remote_auth::Step::Code(link, deadline) => {
             let qr = QrCode::new(&link).expect("short URL fits in a QR code");
             let img = qr
                 .render::<unicode::Dense1x2>()
@@ -51,7 +52,8 @@ pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -
                 .light_color(unicode::Dense1x2::Dark)
                 .build();
             eprintln!(
-                "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\nCode expires in ~2 minutes."
+                "{img}\nScan with the Discord mobile app (Settings -> Scan QR Code).\n{}",
+                expiry_text(deadline)
             );
         }
         remote_auth::Step::Scanned(name) => {
@@ -79,7 +81,7 @@ impl LoginStatus {
 
 pub struct LoginSession {
     url: String,
-    status: watch::Receiver<LoginStatus>,
+    status: watch::Receiver<(LoginStatus, Option<Instant>)>,
 }
 
 impl LoginSession {
@@ -90,13 +92,13 @@ impl LoginSession {
         credentials.allow_login()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
-        let (tx, rx) = watch::channel(LoginStatus::Starting);
+        let (tx, rx) = watch::channel((LoginStatus::Starting, None));
 
         tokio::spawn(async move {
             let result = remote_auth::login(&transport, |step| {
                 tx.send_replace(match step {
-                    remote_auth::Step::Code(link) => LoginStatus::Code(link),
-                    remote_auth::Step::Scanned(name) => LoginStatus::Scanned(name),
+                    remote_auth::Step::Code(link, deadline) => (LoginStatus::Code(link), deadline),
+                    remote_auth::Step::Scanned(name) => (LoginStatus::Scanned(name), None),
                 });
             })
             .await;
@@ -107,7 +109,7 @@ impl LoginSession {
                 },
                 Err(e) => LoginStatus::Failed(format!("{e:#}")),
             };
-            tx.send_replace(status);
+            tx.send_replace((status, None));
         });
         tokio::spawn(serve_page(listener, rx.clone()));
         Ok(Self { url, status: rx })
@@ -118,23 +120,26 @@ impl LoginSession {
     }
 
     pub fn status(&self) -> LoginStatus {
-        self.status.borrow().clone()
+        self.status.borrow().0.clone()
     }
 
     /// Waits until the login succeeds or fails, or `timeout` passes.
     pub async fn wait(&self, timeout: Duration) -> LoginStatus {
         let mut rx = self.status.clone();
-        let _ = tokio::time::timeout(timeout, rx.wait_for(LoginStatus::is_final)).await;
+        let _ = tokio::time::timeout(timeout, rx.wait_for(|(s, _)| s.is_final())).await;
         self.status()
     }
 }
 
 /// Serves the status page until the session ends, plus a minute so the
 /// browser can show the outcome.
-async fn serve_page(listener: TcpListener, status: watch::Receiver<LoginStatus>) {
+async fn serve_page(
+    listener: TcpListener,
+    status: watch::Receiver<(LoginStatus, Option<Instant>)>,
+) {
     let mut done = status.clone();
     let shutdown = async {
-        let _ = done.wait_for(LoginStatus::is_final).await;
+        let _ = done.wait_for(|(s, _)| s.is_final()).await;
         tokio::time::sleep(Duration::from_secs(60)).await;
     };
     tokio::pin!(shutdown);
@@ -143,7 +148,7 @@ async fn serve_page(listener: TcpListener, status: watch::Receiver<LoginStatus>)
             () = &mut shutdown => return,
             conn = listener.accept() => {
                 let Ok((mut sock, _)) = conn else { continue };
-                let body = page(&status.borrow());
+                let body = { let (state, deadline) = &*status.borrow(); page(state, *deadline) };
                 tokio::spawn(async move {
                     let mut buf = [0u8; 2048];
                     let _ = sock.read(&mut buf).await;
@@ -158,7 +163,15 @@ async fn serve_page(listener: TcpListener, status: watch::Receiver<LoginStatus>)
     }
 }
 
-fn page(status: &LoginStatus) -> String {
+fn expiry_text(deadline: Option<Instant>) -> String {
+    deadline.map_or_else(String::new, |at| {
+        let remaining = at.saturating_duration_since(Instant::now());
+        let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() != 0);
+        format!("Code expires in {seconds} seconds.")
+    })
+}
+
+fn page(status: &LoginStatus, deadline: Option<Instant>) -> String {
     let (body, refresh) = match status {
         LoginStatus::Starting => ("<p>Connecting to Discord...</p>".to_owned(), true),
         LoginStatus::Code(link) => {
@@ -169,7 +182,8 @@ fn page(status: &LoginStatus) -> String {
                 .build();
             (
                 format!(
-                    "{svg}<p>Open the Discord mobile app -> Settings -> <b>Scan QR Code</b>.</p><p class=dim>The code expires in about 2 minutes.</p>"
+                    "{svg}<p>Open the Discord mobile app -> Settings -> <b>Scan QR Code</b>.</p><p class=dim>{}</p>",
+                    expiry_text(deadline)
                 ),
                 true,
             )
