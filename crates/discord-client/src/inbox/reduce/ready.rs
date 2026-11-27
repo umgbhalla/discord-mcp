@@ -73,6 +73,7 @@ impl State {
     fn from_ready(ready: &Value) -> Self {
         let mut state = Self {
             my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
+            nsfw_allowed: ready["user"]["nsfw_allowed"].as_bool(),
             notification_flags: ready["notification_settings"]["flags"]
                 .as_u64()
                 .unwrap_or(0),

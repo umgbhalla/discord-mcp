@@ -452,3 +452,32 @@ fn pages_non_channel_badges_and_applies_feature_ack() {
             .is_empty()
     );
 }
+
+#[test]
+fn requests_are_opt_in_and_keep_discord_classification() {
+    let mut state = State::default();
+    let host = Fixture::new();
+    let mut data = ready();
+    data["private_channels"][0]["is_message_request"] = json!(true);
+    data["private_channels"][0]["is_spam"] = json!(true);
+    data["private_channels"][0]["safety_warnings"] = json!([{"id":"88","type":2}]);
+    host.dispatch(Some(1), &state.apply("READY", &data, NOW));
+    assert!(
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .items
+            .iter()
+            .all(|i| i.channel_id != "200")
+    );
+    let page = inbox(
+        &host,
+        &InboxQuery {
+            include_requests: true,
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    let request = page.items.iter().find(|i| i.channel_id == "200").unwrap();
+    assert_eq!(request.kind, InboxKind::SpamRequest);
+    assert_eq!(request.channel_metadata["safety_warnings"][0]["id"], "88");
+}

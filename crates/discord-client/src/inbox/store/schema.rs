@@ -111,3 +111,5 @@ pub(super) const V9: &[&str] = &[
 ];
 
 pub(super) const V10: &[&str] = &["ALTER TABLE sync_checkpoint ADD COLUMN last_sync_ms INTEGER"];
+
+pub(super) const V11: &[&str] = &["ALTER TABLE scope ADD COLUMN metadata TEXT"];

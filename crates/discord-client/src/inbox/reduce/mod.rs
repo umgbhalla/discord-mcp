@@ -112,6 +112,7 @@ pub struct ScopeRecord {
     pub access: Option<Grants>,
     pub muted: bool,
     pub inbox_visible: bool,
+    pub metadata: Value,
     pub mentions_only: bool,
     pub mute_until: Option<u64>,
     pub pin: Option<i64>,
@@ -142,6 +143,7 @@ pub struct State {
     read_states: HashMap<String, ReadState>,
     read_version: Option<u64>,
     notification_flags: u64,
+    nsfw_allowed: Option<bool>,
     features:
         HashMap<String, std::collections::BTreeMap<u8, crate::inbox::model::FeatureReadState>>,
     event_ids: HashMap<String, std::collections::BTreeSet<u64>>,
@@ -163,6 +165,7 @@ pub struct State {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct GuildAccess {
     default_notifications: Option<u64>,
+    nsfw_level: Option<u64>,
     owner_id: String, // N80-N97
     /// Role ID -> permission bits; the guild ID is @everyone.
     roles: HashMap<String, u64>,
@@ -190,6 +193,8 @@ struct ChannelInfo {
     recipients: Vec<String>,
     explicit_name: bool,
     last_create: u64,
+    #[serde(default)]
+    metadata: Value,
     spam: bool,
     member: Value,
 }

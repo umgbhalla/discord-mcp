@@ -31,6 +31,9 @@ pub struct InboxQuery {
     /// Also page account and guild feature badges alongside channel rows.
     #[serde(default)]
     pub include_feature_states: bool,
+    /// Include message requests and spam requests as explicitly classified rows.
+    #[serde(default)]
+    pub include_requests: bool,
     /// Items per page, 1-100, default 25.
     pub limit: Option<usize>,
     /// `next_cursor` of the previous page. The other fields must match the first request.
@@ -281,6 +284,8 @@ pub enum InboxKind {
     Channel,
     Dm,
     GroupDm,
+    MessageRequest,
+    SpamRequest,
     /// A message that mentioned the account.
     Mention,
 }
@@ -288,6 +293,9 @@ pub enum InboxKind {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct InboxItem {
     pub kind: InboxKind,
+    /// Optional Discord channel attributes known for this scope.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub channel_metadata: Value,
     pub channel_id: String,
     /// The mentioning message, for mention rows.
     #[serde(skip_serializing_if = "Option::is_none")]

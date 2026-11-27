@@ -56,6 +56,9 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     let limit = page_size(query.limit);
     let now = crate::snowflake::from_unix_ms(host.now_ms());
     let mut binding = format!("inbox|{}", query.include_muted);
+    if query.include_requests {
+        binding.push_str("|requests");
+    }
     if query.include_feature_states {
         binding.push_str("|features");
     }
@@ -66,8 +69,14 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
         };
         serde_json::from_value::<Manifest>(state)?
     } else {
-        let page =
-            store.first_page(view.session, query.include_muted, now, MANIFEST_ROWS, limit)?;
+        let page = store.first_page(
+            view.session,
+            query.include_muted,
+            now,
+            query.include_requests,
+            MANIFEST_ROWS,
+            limit,
+        )?;
         first_rows = Some(page.rows);
         let revision = page.revision;
         let keys = page
@@ -78,6 +87,8 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
                     "mention" => InboxKind::Mention,
                     "dm" => InboxKind::Dm,
                     "group_dm" => InboxKind::GroupDm,
+                    "message_request" => InboxKind::MessageRequest,
+                    "spam_request" => InboxKind::SpamRequest,
                     _ => InboxKind::Channel,
                 },
                 channel: row.channel,
@@ -109,7 +120,13 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
                 )
             })
             .collect();
-        store.inbox_page(view.session, &wanted, query.include_muted, now)?
+        store.inbox_page(
+            view.session,
+            &wanted,
+            query.include_requests,
+            query.include_muted,
+            now,
+        )?
     };
     let items = rows
         .into_iter()
@@ -165,6 +182,7 @@ fn item(key: &RowKey, row: InboxRow) -> InboxItem {
     let scope = row.scope;
     InboxItem {
         kind: key.kind,
+        channel_metadata: row.metadata,
         channel_id: key.channel.to_string(),
         message_id: key.message.map(|m| m.to_string()),
         guild_id: scope.guild_id.map(|g| g.to_string()),

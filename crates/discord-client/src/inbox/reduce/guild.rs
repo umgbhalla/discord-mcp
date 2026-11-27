@@ -47,6 +47,9 @@ impl State {
 
     pub(super) fn on_guild_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild_id = data["id"].string();
+        if let Some(level) = data["nsfw_level"].as_u64() {
+            self.guilds.entry(guild_id.clone()).or_default().nsfw_level = Some(level);
+        }
         if let Some(level) = data["default_message_notifications"].as_u64() {
             self.guilds
                 .entry(guild_id.clone())
@@ -153,6 +156,8 @@ impl State {
             .entry(guild_id.clone())
             .or_default()
             .default_notifications = properties["default_message_notifications"].as_u64();
+        self.guilds.entry(guild_id.clone()).or_default().nsfw_level =
+            properties["nsfw_level"].as_u64();
         if let Some(name) = properties["name"].as_str() {
             self.guild_names.insert(guild_id.clone(), name.to_owned());
         }

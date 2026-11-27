@@ -31,6 +31,7 @@ fn scope(channel_id: u64, view: bool) -> Op {
         mute_until: None,
         pin: None,
         inbox_visible: true,
+        metadata: serde_json::Value::Null,
         mentions_only: false,
     })
 }

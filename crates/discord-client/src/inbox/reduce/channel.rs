@@ -63,7 +63,16 @@ impl State {
             return None;
         }
         let (mentions_only, subscribed) = self.unread_policy(id, channel);
+        let mut metadata = channel.metadata.clone();
+        if let Some(level) = channel
+            .guild_id
+            .as_ref()
+            .and_then(|g| self.guilds.get(g)?.nsfw_level)
+        {
+            metadata["guild_nsfw_level"] = level.into();
+        }
         Some(ScopeRecord {
+            metadata,
             channel_id: id.parse().ok()?,
             guild_id: channel.guild_id.as_deref().and_then(|g| g.parse().ok()),
             guild_name: channel
@@ -72,9 +81,22 @@ impl State {
                 .and_then(|g| self.guild_names.get(g).cloned()),
             parent_id: channel.parent_id.as_deref().and_then(|p| p.parse().ok()),
             kind: if channel.guild_id.is_none() {
-                if channel.kind == 3 { "group_dm" } else { "dm" }
+                if channel.spam {
+                    "spam_request"
+                } else if channel.message_request {
+                    "message_request"
+                } else if channel.kind == 3 {
+                    "group_dm"
+                } else {
+                    "dm"
+                }
             } else {
-                channel_kind(channel.kind)
+                match channel.kind {
+                    14 => "directory",
+                    17 => "lobby",
+                    18 => "ephemeral_dm",
+                    kind => channel_kind(kind),
+                }
             },
             name: channel.name.clone(),
             last_message_id: channel.last_message_id,
@@ -165,6 +187,12 @@ impl State {
         }
         let p = perms::in_channel(base, &target.overwrites, guild_id, &self.my_id, my_roles);
         let has = |bit| p & bit != 0;
+        let age_restricted = channel.metadata["nsfw"] == true
+            || target.metadata["nsfw"] == true
+            || matches!(guild.nsfw_level, Some(1 | 3));
+        if age_restricted && self.nsfw_allowed != Some(true) {
+            return self.nsfw_allowed.map(|_| Grants::default());
+        }
         let may_view = has(perms::VIEW_CHANNEL)
             && (channel.kind != 12 || channel.joined || has(perms::MANAGE_THREADS));
         let voice = matches!(target.kind, 2 | 13);
@@ -209,7 +237,21 @@ impl State {
         } else {
             previous.map(|c| c.overwrites.clone()).unwrap_or_default()
         };
+        let mut metadata = previous.map(|c| c.metadata.clone()).unwrap_or_default();
+        for field in [
+            "nsfw",
+            "flags",
+            "is_message_request_timestamp",
+            "safety_warnings",
+            "is_message_request",
+            "is_spam",
+        ] {
+            if let Some(v) = channel.get(field) {
+                metadata[field] = v.clone();
+            }
+        }
         let info = ChannelInfo {
+            metadata,
             name,
             guild_id,
             parent_id: channel.get("parent_id").map_or_else(
