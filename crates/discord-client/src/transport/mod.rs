@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 use wreq::{
     Method, StatusCode,
-    header::{HeaderMap, HeaderValue, RETRY_AFTER},
+    header::{HeaderMap, HeaderValue, RETRY_AFTER, SEC_WEBSOCKET_EXTENSIONS},
 };
 
 use self::browser::Identity;
@@ -161,10 +161,12 @@ impl Transport {
         Ok(origin)
     }
 
-    /// Opens a websocket the way Chrome does from the web app.
+    /// Opens a socket using the frame codecs supported by the reader.
     pub async fn websocket(&self, url: &str) -> Result<wreq::ws::WebSocket> {
         self.identity().await;
-        let (headers, order) = browser::websocket_headers();
+        let (mut headers, order) = browser::websocket_headers();
+        // Gateway compression is negotiated in the URL or IDENTIFY payload.
+        headers.remove(SEC_WEBSOCKET_EXTENSIONS);
         let response = self
             .http
             .websocket(url)
@@ -180,9 +182,8 @@ impl Transport {
                 .and_then(|h| h.to_str().ok()?.parse().ok());
             return Err(GatewayRateLimit(rate_limit_error("WebSocket upgrade", retry)).into());
         }
-        // We offer permessage-deflate like Chrome does, but can't decode it.
-        if response.headers().contains_key("sec-websocket-extensions") {
-            bail!("{url} accepted permessage-deflate, which this client can't decode");
+        if response.headers().contains_key(SEC_WEBSOCKET_EXTENSIONS) {
+            bail!("Discord selected an unsolicited WebSocket extension");
         }
         Ok(response.into_websocket().await?)
     }
