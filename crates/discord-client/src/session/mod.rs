@@ -7,6 +7,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use qrcode::{QrCode, render::svg, render::unicode};
+use rsa::rand_core::{OsRng, RngCore};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -96,8 +97,16 @@ impl LoginSession {
         credentials: Arc<Credentials>,
     ) -> Result<Self> {
         let generation = credentials.begin_login()?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let url = format!("http://{}/", listener.local_addr()?);
+        let port = match std::env::var("DISCORD_MCP_LOGIN_PORT") {
+            Ok(port) => port
+                .parse::<u16>()
+                .context("DISCORD_MCP_LOGIN_PORT must be a TCP port number")?,
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(e) => return Err(e).context("invalid DISCORD_MCP_LOGIN_PORT"),
+        };
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        let path = format!("/login/{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
+        let url = format!("http://{}{path}", listener.local_addr()?);
         let (tx, rx) = watch::channel((LoginStatus::Starting, None));
 
         tokio::spawn(async move {
@@ -117,7 +126,7 @@ impl LoginSession {
             };
             tx.send_replace((status, None));
         });
-        tokio::spawn(serve_page(listener, rx.clone()));
+        tokio::spawn(serve_page(listener, path, rx.clone()));
         Ok(Self { url, status: rx })
     }
 
@@ -141,6 +150,7 @@ impl LoginSession {
 /// browser can show the outcome.
 async fn serve_page(
     listener: TcpListener,
+    path: String,
     status: watch::Receiver<(LoginStatus, Option<Instant>)>,
 ) {
     let mut done = status.clone();
@@ -154,19 +164,43 @@ async fn serve_page(
             () = &mut shutdown => return,
             conn = listener.accept() => {
                 let Ok((mut sock, _)) = conn else { continue };
-                let body = { let (state, deadline) = &*status.borrow(); page(state, *deadline) };
+                let path = path.clone();
+                let status = status.clone();
                 tokio::spawn(async move {
-                    let mut buf = [0u8; 2048];
-                    let _ = sock.read(&mut buf).await;
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                        let mut header = [0; 4096];
+                        let mut len = 0;
+                        while len < header.len() {
+                            let n = sock.read(&mut header[len..]).await?;
+                            if n == 0 { return Ok::<(), std::io::Error>(()); }
+                            len += n;
+                            if header[..len].windows(4).any(|s| s == b"\r\n\r\n") { break; }
+                        }
+                        let line = std::str::from_utf8(&header[..len]).ok().and_then(|request| request.lines().next());
+                        let (code, body) = if line.is_some_and(|line| login_request(line, &path)) {
+                            let (state, deadline) = &*status.borrow();
+                            ("200 OK", page(state, *deadline))
+                        } else {
+                            ("404 Not Found", "Not found".to_owned())
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {code}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        sock.write_all(resp.as_bytes()).await
+                    }).await;
                 });
             }
         }
     }
+}
+
+fn login_request(line: &str, path: &str) -> bool {
+    let mut words = line.split_ascii_whitespace();
+    words.next() == Some("GET")
+        && words.next() == Some(path)
+        && matches!(words.next(), Some("HTTP/1.0" | "HTTP/1.1"))
+        && words.next().is_none()
 }
 
 fn expiry_text(deadline: Option<Instant>) -> String {
@@ -233,6 +267,7 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 impl crate::Discord {

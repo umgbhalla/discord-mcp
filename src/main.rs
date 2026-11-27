@@ -31,6 +31,7 @@ Usage:
   discord-mcp help            Show this help
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
+Set DISCORD_MCP_LOGIN_PORT to use a fixed loopback port for SSH forwarding of the QR page.
 DISCORD_MCP_PROFILE selects a named keychain login (default: default).
 DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
