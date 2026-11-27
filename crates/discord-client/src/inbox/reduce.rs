@@ -1,5 +1,5 @@
 //! The account state a gateway session keeps current, and the store
-//! operations each dispatch implies. Pure and Wasm-safe: the native live
+//! operations each dispatch implies. Requirement IDs: docs/target/requirements/04-unread-state.md. Pure and Wasm-safe: the native live
 //! tools read [`State`] directly, and the inbox store applies the [`Op`]s
 //! [`State::apply`] returns. Time is passed in as a snowflake so that
 //! nothing here reads a clock.
@@ -15,10 +15,10 @@ use super::perms::{self, Overwrite};
 use crate::{json::ValueExt, model::channel_kind, snowflake};
 
 /// Relationship type of a blocked user.
-const BLOCKED: u64 = 2;
+const BLOCKED: u64 = 2; // N40, N102: relationship type 2.
 /// Message type of a user leaving a group DM.
-const RECIPIENT_REMOVE: u64 = 2;
-const CATEGORY: u64 = 4;
+const RECIPIENT_REMOVE: u64 = 2; // M78, N42: RECIPIENT_REMOVE message type.
+const CATEGORY: u64 = 4; // N89: channel type 4.
 
 /// A change the inbox store applies, in dispatch order, inside one
 /// transaction per dispatch.
@@ -85,7 +85,7 @@ pub enum Reaction {
 
 impl Reaction {
     fn from_event(event: &str, data: &Value, my_id: &str) -> Option<Self> {
-        let emoji = data["emoji"].clone();
+        let emoji = data["emoji"].clone(); // M252-M265: reaction ops update cached counts only.
         let me = data["user_id"].as_str() == Some(my_id);
         let burst = data["burst"] == true;
         Some(match event {
@@ -150,7 +150,7 @@ impl Reaction {
 /// A channel, thread or DM and what the account may do there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeRecord {
-    pub channel_id: u64,
+    pub channel_id: u64, // N1-N20: read-state fields.
     pub guild_id: Option<u64>,
     pub guild_name: Option<String>,
     pub parent_id: Option<u64>,
@@ -166,7 +166,7 @@ pub struct ScopeRecord {
 /// What the account may do in a scope.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Grants {
-    pub view: bool,
+    pub view: bool, // N80-N97: access grants.
     pub history: bool,
     pub send: bool,
 }
@@ -181,7 +181,7 @@ impl Grants {
 
 #[derive(Default)]
 pub struct State {
-    my_id: String,
+    my_id: String, // N1-N122: in-memory read state, mutes, mention counts and visibility.
     guild_names: HashMap<String, String>,
     guilds: HashMap<String, GuildAccess>,
     channels: HashMap<String, ChannelInfo>,
@@ -199,14 +199,14 @@ pub struct State {
 /// What a guild's permissions depend on besides channel overwrites.
 #[derive(Default)]
 struct GuildAccess {
-    owner_id: String,
+    owner_id: String, // N80-N97
     /// Role ID -> permission bits; the guild ID is @everyone.
     roles: HashMap<String, u64>,
 }
 
 struct ChannelInfo {
     /// `#name` for guild channels, `@user` for DMs.
-    name: String,
+    name: String, // N88-N90
     guild_id: Option<String>,
     /// Category of a channel, or channel of a thread.
     parent_id: Option<String>,
@@ -217,7 +217,7 @@ struct ChannelInfo {
 
 #[derive(Default)]
 struct Settings {
-    muted: Option<Mute>,
+    muted: Option<Mute>, // N56-N78
     muted_channels: HashMap<String, Mute>,
     suppress_everyone: bool,
     suppress_roles: bool,
@@ -226,7 +226,7 @@ struct Settings {
 impl Settings {
     fn from_json(settings: &Value) -> Self {
         Self {
-            muted: Mute::from_json(settings),
+            muted: Mute::from_json(settings), // N56-N70: notification settings.
             muted_channels: settings["channel_overrides"]
                 .items()
                 .filter_map(|o| Some((o["channel_id"].string(), Mute::from_json(o)?)))
@@ -239,7 +239,7 @@ impl Settings {
 
 /// A mute, ending at the instant of this snowflake or never.
 #[derive(Clone, Copy)]
-struct Mute(Option<u64>);
+struct Mute(Option<u64>); // N71-N78: mute state.
 
 impl Mute {
     fn from_json(settings: &Value) -> Option<Self> {
@@ -256,7 +256,7 @@ impl Mute {
 
 #[derive(Clone, Copy, Default)]
 struct ReadState {
-    last_acked_id: u64,
+    last_acked_id: u64, // N1-N20
     mention_count: u64,
 }
 
@@ -267,7 +267,7 @@ struct KnownUser {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Unread {
-    pub channel_id: String,
+    pub channel_id: String, // N121
     pub name: String,
     /// Server name; absent for DMs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -297,7 +297,7 @@ impl State {
     pub fn apply(&mut self, event: &str, data: &Value, now: u64) -> Vec<Op> {
         match event {
             "READY" => {
-                *self = Self::from_ready(data);
+                *self = Self::from_ready(data); // N21-N55, N110-N122: event reducer.
                 let mut ops = vec![Op::Baseline {
                     account_id: self.my_id.clone(),
                 }];
@@ -493,7 +493,7 @@ impl State {
     /// mentions first, then most recent. Muted ones only if `include_muted`
     /// or they mention the user.
     pub fn unread(&self, include_muted: bool, now: u64) -> Vec<Unread> {
-        let mut unread: Vec<(u64, Unread)> = self
+        let mut unread: Vec<(u64, Unread)> = self // N110-N121: unread projection.
             .channels
             .iter()
             .filter_map(|(id, channel)| {
@@ -524,7 +524,7 @@ impl State {
 
     /// Replaces `<@&role>` and `<#channel>` mentions with names it knows.
     pub fn resolve_mentions(&self, text: &str) -> String {
-        let mut out = String::with_capacity(text.len());
+        let mut out = String::with_capacity(text.len()); // M279-M308: user, role and channel tokens resolved from gateway state.
         let mut rest = text;
         while let Some(start) = rest.find('<') {
             out.push_str(&rest[..start]);
@@ -543,13 +543,13 @@ impl State {
 
     /// The guild of a known server channel or thread.
     pub fn guild_of(&self, channel_id: &str) -> Option<String> {
-        self.channels.get(channel_id)?.guild_id.clone()
+        self.channels.get(channel_id)?.guild_id.clone() // N84-N87
     }
 
     /// Users whose username or display name contains `query`: friends, DM
     /// partners and authors seen since connecting.
     pub fn find_known_users(&self, query: &str) -> Vec<FoundUser> {
-        let query = query.to_lowercase();
+        let query = query.to_lowercase(); // T72-T78
         let contains = |name: &str| name.to_lowercase().contains(&query);
         self.users
             .iter()
@@ -567,7 +567,7 @@ impl State {
 
     /// The scope of a known channel, with current access.
     pub fn scope(&self, id: &str, now: u64) -> Option<ScopeRecord> {
-        let channel = self.channels.get(id)?;
+        let channel = self.channels.get(id)?; // N122
         if channel.kind == CATEGORY {
             return None;
         }
@@ -592,14 +592,14 @@ impl State {
     }
 
     fn scopes<'a>(&self, ids: impl Iterator<Item = &'a str>, now: u64) -> Vec<Op> {
-        ids.filter_map(|id| self.scope(id, now))
+        ids.filter_map(|id| self.scope(id, now)) // N80-N97
             .map(Op::Scope)
             .collect()
     }
 
     fn guild_scopes(&self, guild_id: &str, now: u64) -> Vec<Op> {
         let ids = if guild_id.is_empty() {
-            self.channels
+            self.channels // N80-N97
                 .iter()
                 .filter(|(_, c)| c.guild_id.is_none())
                 .map(|(id, _)| id.clone())
@@ -611,7 +611,7 @@ impl State {
     }
 
     fn channels_of(&self, guild_id: &str) -> Vec<String> {
-        self.channels
+        self.channels // N89
             .iter()
             .filter(|(_, c)| c.guild_id.as_deref() == Some(guild_id))
             .map(|(id, _)| id.clone())
@@ -620,7 +620,7 @@ impl State {
 
     /// Threads of a channel, and channels of a category.
     fn children_of(&self, id: &str) -> Vec<String> {
-        self.channels
+        self.channels // N84-N87
             .iter()
             .filter(|(_, c)| c.parent_id.as_deref() == Some(id))
             .map(|(id, _)| id.clone())
@@ -629,7 +629,7 @@ impl State {
 
     fn access(&self, channel: &ChannelInfo) -> Option<Grants> {
         let Some(guild_id) = channel.guild_id.as_deref() else {
-            return Some(Grants::ALL);
+            return Some(Grants::ALL); // N80-N97: VIEW_CHANNEL, history, thread membership and nsfw.
         };
         let guild = self.guilds.get(guild_id).filter(|g| !g.roles.is_empty())?;
         let none = HashSet::new();
@@ -670,7 +670,7 @@ impl State {
 
     fn from_ready(ready: &Value) -> Self {
         let mut state = Self {
-            my_id: ready["user"]["id"].string(),
+            my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
             ..Self::default()
         };
         for user in ready["users"].items() {
@@ -725,7 +725,7 @@ impl State {
     /// Whether the channel is muted, directly, through its category (or a
     /// thread's channel and that one's category), or through its guild.
     fn is_muted(&self, id: &str, channel: &ChannelInfo, now: u64) -> bool {
-        let Some(settings) = self
+        let Some(settings) = self // N56-N78: notification settings and mute precedence.
             .settings
             .get(channel.guild_id.as_deref().unwrap_or_default())
         else {
@@ -752,7 +752,7 @@ impl State {
     /// official clients count them.
     /// <https://docs.discord.food/topics/read-state#channel-read-state-automations>
     fn counts_as_mention(&self, message: &Value, channel_id: &str, now: u64) -> bool {
-        if message["author"]["id"]
+        if message["author"]["id"] // N40-N55: mention counting automations.
             .as_str()
             .is_some_and(|author| self.blocked.contains(author))
         {
@@ -783,7 +783,7 @@ impl State {
     fn add_user(&mut self, user: &Value) {
         if let Some(id) = user["id"].as_str() {
             let known = KnownUser {
-                username: user["username"].string(),
+                username: user["username"].string(), // N97
                 display_name: user["global_name"].opt_string(),
             };
             self.users.insert(id.to_owned(), known);
@@ -792,7 +792,7 @@ impl State {
 
     fn add_guild(&mut self, guild: &Value) {
         let Some(guild_id) = guild["id"].opt_string() else {
-            return;
+            return; // N94-N96
         };
         // READY puts guild fields under `properties`; GUILD_CREATE may not.
         let properties = if guild["properties"].is_object() {
@@ -813,7 +813,7 @@ impl State {
     }
 
     fn set_roles(&mut self, guild_id: &str, roles: &Value) {
-        let access = self.guilds.entry(guild_id.to_owned()).or_default();
+        let access = self.guilds.entry(guild_id.to_owned()).or_default(); // N82
         for role in roles.items() {
             self.role_names
                 .insert(role["id"].string(), role["name"].string());
@@ -825,7 +825,7 @@ impl State {
 
     fn add_channel(&mut self, channel: &Value, guild_id: Option<String>) {
         let Some(id) = channel["id"].opt_string() else {
-            return;
+            return; // N88-N90
         };
         let name = match channel["name"].as_str().filter(|n| !n.is_empty()) {
             Some(name) if guild_id.is_some() => format!("#{name}"),
@@ -855,7 +855,7 @@ impl State {
 
     /// Names a DM after its recipients (`recipient_ids` in READY).
     fn dm_name(&self, channel: &Value) -> String {
-        let ids = channel["recipient_ids"]
+        let ids = channel["recipient_ids"] // N98-N108
             .items()
             .map(ValueExt::string)
             .chain(channel["recipients"].items().map(|u| u["id"].string()));
@@ -868,7 +868,7 @@ impl State {
     }
 
     fn on_message(&mut self, message: &Value, now: u64) -> Vec<Op> {
-        let channel_id = message["channel_id"].string();
+        let channel_id = message["channel_id"].string(); // N40-N55
         let message_id = message["id"].snowflake();
         self.add_user(&message["author"]);
         let known = self.channels.contains_key(&channel_id);
@@ -948,13 +948,13 @@ impl State {
 }
 
 const fn is_thread(kind: u64) -> bool {
-    matches!(kind, 10..=12)
+    matches!(kind, 10..=12) // N84-N87
 }
 
 /// Entries of a READY "versioned array" (`{entries, partial, version}`),
 /// which older payloads send as a plain array.
 fn versioned(value: &Value) -> std::slice::Iter<'_, Value> {
-    value.get("entries").unwrap_or(value).items()
+    value.get("entries").unwrap_or(value).items() // N16: READY versioned arrays.
 }
 
 #[cfg(test)]

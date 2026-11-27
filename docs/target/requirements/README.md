@@ -1,0 +1,71 @@
+# Discord parity register
+
+This directory states, requirement by requirement, what this server must do to
+match the official Discord client. Each register takes the corresponding audit
+in the parent directory and restates every row as a requirement: what Discord
+does, what this server does today, what a caller loses, and where the gap lives.
+
+The standard is behavioural and API parity. `06-app-surface.md` is the
+acceptance surface: the endpoints and gateway ops the official client used in a
+driven session. If every requirement in these registers were met, the server
+would expose the same surface with the same semantics as that client.
+
+## Registers
+
+| Register | Requirements | Aligned | Open | Status |
+|---|---|---|---|---|
+| [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 3 | 323 | open |
+| [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 3 | 237 | open |
+| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 0 | 443 | open |
+| [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 5 | 148 | open |
+| [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 0 | 188 | open |
+| **Total** | **1350** | **11** | **1339** | **open** |
+
+## How a requirement closes
+
+A row is met when the loss it records no longer reproduces. A family is closed
+when its `Closes when` line holds and every row in it is met. A register is
+closed when every family is closed. Nothing here changes behaviour: this is the
+specification a change would be measured against.
+
+## Status vocabulary
+
+| Status | Meaning |
+|---|---|
+| `missing` | Discord has it; this server does not. |
+| `partial` | Present, but only part of the documented behaviour is implemented. |
+| `limit` | Present, but capped, reformatted or hard-coded. |
+| `dropped` | Discord returns it; this server discards it. |
+| `present-mismatch` | Present, but does not match Discord's documented shape. |
+
+## Non-requirement documents
+
+| File | Rows | What it is |
+|---|---|---|
+| [`../00-identity-layer.md`](../00-identity-layer.md) | 194 | Inventory of every identity-layer line in the tree. Descriptive, not a target. |
+| [`06-app-surface.md`](06-app-surface.md) | see file | The acceptance surface: endpoints and ops the official client used, with current coverage. |
+
+## Coverage accounting
+
+| Bucket | Rows |
+|---|---|
+| Requirements in these registers | 1350 |
+| Identity-layer inventory (`00`) | 194 |
+| `06` acceptance surface | counted per endpoint, not per row |
+| **Recorded total** | **1,544** |
+
+## Source map
+
+| Register | Audit source |
+|---|---|
+| [`01-message-metadata.md`](01-message-metadata.md) | `01-message-content.md` |
+| [`02-rest-endpoints.md`](02-rest-endpoints.md) | `02-rest-endpoints.md` |
+| [`03-gateway.md`](03-gateway.md) | `03-gateway.md` |
+| [`04-unread-state.md`](04-unread-state.md) | `04-unread-and-notification-state.md` |
+| [`05-tools-auth.md`](05-tools-auth.md) | `05-tools-auth-platform.md` |
+
+## Progress log
+
+| Date | Event |
+|---|---|
+| 2026-11-27 | Registers generated from the audit; 1,350 rows, 0 verified closed, 11 already aligned. |

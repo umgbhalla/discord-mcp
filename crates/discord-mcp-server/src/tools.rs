@@ -1,5 +1,5 @@
 //! The MCP tools. Tool errors are returned as `Err(String)`, which rmcp turns
-//! into an `isError` result the model can read and act on.
+//! into an `isError` result the model can read and act on. Requirement IDs: docs/target/requirements/05-tools-auth.md.
 
 use std::{sync::Arc, time::Duration};
 
@@ -45,8 +45,8 @@ const LOGIN_INPUT: &str = "discord_login";
 /// How long `discord_login` waits for the user to scan and confirm.
 const LOGIN_WAIT: Duration = Duration::from_secs(150);
 /// Discord's message length limit.
-const MAX_MESSAGE_CHARS: usize = 2000;
-const MAX_FILES: usize = 10;
+const MAX_MESSAGE_CHARS: usize = 2000; // T79, T88
+const MAX_FILES: usize = 10; // T80
 
 type ToolResult<T> = Result<T, String>;
 
@@ -54,14 +54,14 @@ type ToolResult<T> = Result<T, String>;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InboxTools {
     /// `discord_inbox`, `discord_inbox_history` and `discord_inbox_search`.
-    pub reads: bool,
+    pub reads: bool, // T2
     /// `discord_inbox_reply`; only with `reads`.
     pub reply: bool,
 }
 
 #[derive(Clone)]
 pub struct DiscordServer {
-    discord: Arc<Discord>,
+    discord: Arc<Discord>, // T1-T125: native tool surface.
     login: Arc<Mutex<Option<Arc<LoginSession>>>>,
     implementation: Implementation,
     tool_router: ToolRouter<Self>,
@@ -74,7 +74,7 @@ impl DiscordServer {
         for tool in contract::TOOLS {
             let listed = inbox.reads && (tool.read_only || inbox.reply);
             if !listed {
-                tool_router.disable_route(tool.name);
+                tool_router.disable_route(tool.name); // T2
             }
         }
         Self {
@@ -100,7 +100,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_login(
-        &self,
+        &self, // T18-T22, A1-A14
         context: RequestContext<RoleServer>,
         InputResponses(responses): InputResponses,
     ) -> ToolResult<CallToolResponse> {
@@ -188,7 +188,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_list_guilds(&self) -> ToolResult<Json<Guilds>> {
-        let guilds = self.discord.guilds().await.map_err(|e| tool_error(&e))?;
+        let guilds = self.discord.guilds().await.map_err(|e| tool_error(&e))?; // T23-T25
         Ok(Json(Guilds { guilds }))
     }
 
@@ -197,7 +197,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_list_channels(
-        &self,
+        &self, // T26-T29
         Parameters(p): Parameters<ChannelsParams>,
     ) -> ToolResult<Json<Channels>> {
         let channels = self
@@ -213,7 +213,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_list_dms(
-        &self,
+        &self, // T30-T31
         Parameters(p): Parameters<DmsParams>,
     ) -> ToolResult<Json<Dms>> {
         let dms = self
@@ -229,7 +229,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_read_messages(
-        &self,
+        &self, // T32-T39
         Parameters(p): Parameters<ReadParams>,
     ) -> ToolResult<Json<Messages>> {
         let query = Query::new()
@@ -250,7 +250,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_search_messages(
-        &self,
+        &self, // T40-T57
         Parameters(p): Parameters<SearchParams>,
     ) -> ToolResult<Json<discord::SearchResult>> {
         let mentions = match p.mentions.as_deref() {
@@ -302,7 +302,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_list_pins(
-        &self,
+        &self, // T58-T60, M276-M277
         Parameters(p): Parameters<ChannelParams>,
     ) -> ToolResult<Json<Messages>> {
         let messages = self
@@ -318,7 +318,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_recent_mentions(
-        &self,
+        &self, // T61
         Parameters(p): Parameters<MentionsParams>,
     ) -> ToolResult<Json<Messages>> {
         let query = Query::new()
@@ -340,7 +340,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_list_threads(
-        &self,
+        &self, // T62-T65
         Parameters(p): Parameters<ThreadsParams>,
     ) -> ToolResult<Json<Threads>> {
         let query = Query::new()
@@ -365,7 +365,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_unread(
-        &self,
+        &self, // T66-T71
         Parameters(p): Parameters<UnreadParams>,
     ) -> ToolResult<Json<UnreadChannels>> {
         let mut unread = self
@@ -382,7 +382,7 @@ impl DiscordServer {
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn discord_find_user(
-        &self,
+        &self, // T72-T78
         Parameters(p): Parameters<FindUserParams>,
     ) -> ToolResult<Json<Users>> {
         let mut users = self
@@ -404,7 +404,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_send_message(
-        &self,
+        &self, // T79-T87
         Parameters(p): Parameters<SendParams>,
     ) -> ToolResult<Json<discord::Message>> {
         let files = p.files.unwrap_or_default();
@@ -436,7 +436,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_edit_message(
-        &self,
+        &self, // T88
         Parameters(p): Parameters<EditParams>,
     ) -> ToolResult<Json<discord::Message>> {
         check_content(&p.content)?;
@@ -458,7 +458,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_delete_message(
-        &self,
+        &self, // T89
         Parameters(p): Parameters<MessageParams>,
     ) -> ToolResult<CallToolResult> {
         self.discord
@@ -478,7 +478,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_add_reaction(
-        &self,
+        &self, // T90-T92
         Parameters(p): Parameters<ReactParams>,
     ) -> ToolResult<CallToolResult> {
         self.discord
@@ -499,7 +499,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_inbox(
-        &self,
+        &self, // T94-T98
         Parameters(q): Parameters<InboxQuery>,
     ) -> ToolResult<Json<Page<InboxItem>>> {
         let mut page = self.discord.inbox(&q).map_err(|e| tool_error(&e))?;
@@ -519,7 +519,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_inbox_history(
-        &self,
+        &self, // T103-T108
         Parameters(q): Parameters<HistoryQuery>,
     ) -> ToolResult<Json<Page<HistoryItem>>> {
         let mut page = self
@@ -543,7 +543,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_inbox_search(
-        &self,
+        &self, // T109-T114
         Parameters(q): Parameters<SearchQuery>,
     ) -> ToolResult<Json<Page<SearchHit>>> {
         let mut page = self
@@ -573,7 +573,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_inbox_reply(
-        &self,
+        &self, // T115-T120
         Parameters(r): Parameters<ReplyRequest>,
     ) -> ToolResult<Json<ReplyOutcome>> {
         let outcome = self
@@ -594,7 +594,7 @@ impl DiscordServer {
         )
     )]
     async fn discord_disconnect(&self) -> ToolResult<CallToolResult> {
-        self.discord.disconnect();
+        self.discord.disconnect(); // T93
         Ok(done(
             "Disconnected from Discord. The next Discord tool call reconnects.",
         ))
@@ -671,7 +671,7 @@ enum Schema {
 /// A schema exactly as the shared contract publishes it, so stdio and the
 /// Worker list identical inbox tool definitions.
 fn contract_schema(name: &str, which: Schema) -> Arc<JsonObject> {
-    let tool = contract::TOOLS.iter().find(|t| t.name == name);
+    let tool = contract::TOOLS.iter().find(|t| t.name == name); // T8
     let schema = tool.map(|t| match which {
         Schema::Input => (t.input_schema)(),
         Schema::Output => (t.output_schema)(),
@@ -685,7 +685,7 @@ fn contract_schema(name: &str, which: Schema) -> Arc<JsonObject> {
 /// The error text a tool returns to the model.
 fn tool_error(error: &anyhow::Error) -> String {
     if discord::is_auth_error(error) {
-        "Not logged in to Discord (or the session expired). Call discord_login to sign in."
+        "Not logged in to Discord (or the session expired). Call discord_login to sign in." // T10-T16
             .to_owned()
     } else {
         format!("{error:#}")
@@ -693,7 +693,7 @@ fn tool_error(error: &anyhow::Error) -> String {
 }
 
 fn check_content(content: &str) -> ToolResult<()> {
-    let chars = content.chars().count();
+    let chars = content.chars().count(); // T79, T88
     if content.trim().is_empty() || chars > MAX_MESSAGE_CHARS {
         return Err(format!("content must be 1-{MAX_MESSAGE_CHARS} characters"));
     }

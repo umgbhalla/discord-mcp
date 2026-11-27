@@ -1,6 +1,6 @@
 //! The inbox read operations, shared by every host: native stdio and the
 //! Worker's account object run this same code over their own store and
-//! Discord transport, so equivalent observations give equivalent pages.
+//! Discord transport, so equivalent observations give equivalent pages. Requirement IDs: docs/target/requirements/04-unread-state.md.
 //!
 //! An inbox read answers from the store alone. History and search go to
 //! Discord only for what the store can't cover, with one unretried request
@@ -26,16 +26,16 @@ use super::{
 use crate::{json::ValueExt, model::Message, snowflake};
 
 /// How long a continuation stays valid.
-const CURSOR_TTL_MS: i64 = 15 * 60 * 1_000;
+const CURSOR_TTL_MS: i64 = 15 * 60 * 1_000; // N128
 /// Rows an inbox manifest freezes.
-const MANIFEST_ROWS: usize = 500;
-const MENTION_ROWS: usize = 50;
+const MANIFEST_ROWS: usize = 500; // N130
+const MENTION_ROWS: usize = 50; // N131
 /// Channels whose newest page is fetched ahead of a request.
-const PRELOAD_CHANNELS: usize = 8;
+const PRELOAD_CHANNELS: usize = 8; // N132
 
 /// An unretried Discord response.
 pub struct Raw {
-    pub status: u16,
+    pub status: u16, // N110-N122
     /// The JSON body; `Null` when it wasn't JSON.
     pub body: Value,
     /// Seconds, from the body or the `Retry-After` header.
@@ -97,20 +97,20 @@ impl RowKey {
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
-    keys: Vec<RowKey>,
+    keys: Vec<RowKey>, // N97
     offset: usize,
     revision: i64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct HistoryCursor {
-    high_water: u64,
+    high_water: u64, // T103-T107
     before: u64,
 }
 
 #[derive(Serialize, Deserialize)]
 struct SearchCursor {
-    offset: usize,
+    offset: usize, // T103-T114
     seen: Vec<String>,
 }
 
@@ -130,7 +130,7 @@ enum Fetched {
 /// Unread channels, DMs and mentions, newest activity first, from the
 /// store alone: no request reaches Discord.
 pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
-    let view = host.view();
+    let view = host.view(); // N110-N122, T94-T114: inbox pages from the local store.
     let as_of = as_of(host);
     let Some(store) = view.live_store() else {
         let mut page = Page::empty(Freshness::Syncing, Coverage::unknown("inbox"), as_of);
@@ -631,7 +631,7 @@ async fn fetch_history<H: Host>(
 pub fn search_hits(result: &Value) -> impl Iterator<Item = (&Value, Vec<&Value>)> {
     result["messages"].items().filter_map(|group| {
         let Some(messages) = group.as_array() else {
-            return Some((group, Vec::new()));
+            return Some((group, Vec::new())); // M274-M275, T55-T56: search hit selection.
         };
         let at = messages
             .iter()
@@ -649,7 +649,7 @@ pub fn search_hits(result: &Value) -> impl Iterator<Item = (&Value, Vec<&Value>)
 
 /// Whether the live session currently vouches for reading the channel.
 fn still_readable<H: Host>(host: &H, channel_id: u64) -> Result<bool> {
-    let view = host.view();
+    let view = host.view(); // N81, N108
     let Some(store) = view.store.as_ref() else {
         return Ok(false);
     };
@@ -659,7 +659,7 @@ fn still_readable<H: Host>(host: &H, channel_id: u64) -> Result<bool> {
 }
 
 fn fence_for<B: Backend>(
-    store: &Store<B>,
+    store: &Store<B>, // N81
     view: &View<B>,
     channel_id: u64,
 ) -> Result<Option<Fence>> {
@@ -678,7 +678,7 @@ fn fence_for<B: Backend>(
 
 /// The ordered rows of a new inbox manifest.
 fn inbox_keys<B: Backend>(
-    store: &Store<B>,
+    store: &Store<B>, // N107
     session: i64,
     include_muted: bool,
 ) -> Result<Vec<RowKey>> {
@@ -716,7 +716,7 @@ fn inbox_keys<B: Backend>(
 
 /// The current, authorized contents of a manifest row; `None` if withdrawn.
 fn hydrate<B: Backend>(
-    store: &Store<B>,
+    store: &Store<B>, // T113, N100
     view: &View<B>,
     key: &RowKey,
 ) -> Result<Option<InboxItem>> {
@@ -754,14 +754,14 @@ fn hydrate<B: Backend>(
 
 fn kind_of(scope: &ScopeRow) -> InboxKind {
     match scope.kind.as_str() {
-        "dm" => InboxKind::Dm,
+        "dm" => InboxKind::Dm, // N99
         "group_dm" => InboxKind::GroupDm,
         _ => InboxKind::Channel,
     }
 }
 
 fn preview(body: &Value) -> String {
-    let message = Message::from(body);
+    let message = Message::from(body); // N120, M313-M314
     let text: String = message.content.chars().take(120).collect();
     let ellipsis = if message.content.chars().count() > 120 {
         "..."
@@ -772,7 +772,7 @@ fn preview(body: &Value) -> String {
 }
 
 fn save_cursor<H: Host>(
-    host: &H,
+    host: &H, // N127-N129, T103-T104
     store: &Store<H::Backend>,
     binding: &str,
     channel_id: Option<u64>,
@@ -793,7 +793,7 @@ fn save_cursor<H: Host>(
 /// Discord itself even when the session can't vouch for the cache.
 fn freshness_of<B>(view: &View<B>) -> Freshness {
     if view.live_store().is_none() {
-        Freshness::Syncing
+        Freshness::Syncing // N117
     } else if view.healthy {
         Freshness::Current
     } else {

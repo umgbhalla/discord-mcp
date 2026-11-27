@@ -1,6 +1,6 @@
 ## 9. Official app REST surface (trace, 2026-11-27)
 
-Every Discord API endpoint the desktop app called while it was driven through: startup, the inbox tabs, friends, a guild channel, the member list and a profile, threads, pins, notification settings, the GIF and sticker pickers, search with filters (`has:link`, `has:image`, `from:`, `mentions:`, `pinned:true`), a forum channel and post, history scroll-back, every server settings tab, several user settings pages, discovery, the app directory, the shop and quests. Query values are not recorded. This table is for awareness only: the banner applies, and calling endpoints because the app does is forbidden by F12.
+Every Discord API endpoint the desktop app called while it was driven through: startup, the inbox tabs, friends, a guild channel, the member list and a profile, threads, pins, notification settings, the GIF and sticker pickers, search with filters (`has:link`, `has:image`, `from:`, `mentions:`, `pinned:true`), a forum channel and post, history scroll-back, every server settings tab, several user settings pages, discovery, the app directory, the shop and quests. Query values are not recorded. This table is for awareness only: calling endpoints because the app does is outside this target (F12).
 
 ### 9.1 Endpoints with user-facing function
 
@@ -126,8 +126,8 @@ Op names follow https://docs.discord.food/topics/opcodes-and-status-codes#gatewa
 | 8 REQUEST_GUILD_MEMBERS | 16 | guild_id, query, limit, user_ids, presences, nonce | yes, `discord_find_user` (`gateway/live.rs`) |
 | 31 REQUEST_SOUNDBOARD_SOUNDS | 2 | guild_ids | no |
 | 37 GUILD_SUBSCRIPTIONS_BULK | 21 | subscriptions: {guild_id: activities, threads, typing} | no |
-| 40 QOS_HEARTBEAT | 42 | seq, qos | yes (X7, violation) |
-| 41 UPDATE_TIME_SPENT_SESSION_ID | 15 | initialization_timestamp, session_id, client_launch_id | yes (X8, violation) |
+| 40 QOS_HEARTBEAT | 42 | seq, qos | yes (see 00 X7) |
+| 41 UPDATE_TIME_SPENT_SESSION_ID | 15 | initialization_timestamp, session_id, client_launch_id | yes (see 00 X8) |
 | 43 REQUEST_CHANNEL_INFO | 8 | guild_id, fields | no |
 | (21 frames whose ETF shape the recorder could not decode) | 21 | — | — |
 
