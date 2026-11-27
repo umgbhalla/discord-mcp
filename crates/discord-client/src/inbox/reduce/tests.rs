@@ -773,8 +773,8 @@ fn unread_coverage_distinguishes_absence_partial_and_empty_baselines_and_guild_o
         state.apply("READY", &data, NOW);
         assert!(state.unread(true, NOW).is_empty());
         assert_eq!(
-            serde_json::to_value(state.unread_coverage()).unwrap(),
-            json!({"read_states_complete":complete,"unavailable_guild_ids":["10"]})
+            serde_json::to_value(state.unread_coverage(true, NOW)).unwrap(),
+            json!({"read_states_complete":complete,"unavailable_guild_ids":["10"],"missing_read_marker_channel_ids":[]})
         );
     }
     state.apply(
@@ -782,5 +782,34 @@ fn unread_coverage_distinguishes_absence_partial_and_empty_baselines_and_guild_o
         &json!({"id":"10","channels":[],"roles":[]}),
         NOW,
     );
-    assert!(state.unread_coverage().unavailable_guild_ids.is_empty());
+    assert!(
+        state
+            .unread_coverage(true, NOW)
+            .unavailable_guild_ids
+            .is_empty()
+    );
+}
+
+#[test]
+fn channel_info_and_voice_session_updates_replace_and_clear_supplied_fields() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["guilds"][0]["channels"][0]["type"] = json!(2);
+    state.apply("READY", &data, NOW);
+    state.apply("CHANNEL_INFO",&json!({"guild_id":"10","channels":[{"id":"100","status":"question time","voice_start_time":400}]}),NOW);
+    let read = |s: &State| s.scope("100", NOW).unwrap().metadata;
+    assert_eq!(read(&state)["status"], "question time");
+    assert_eq!(read(&state)["voice_start_time"], 400);
+    state.apply(
+        "VOICE_CHANNEL_START_TIME_UPDATE",
+        &json!({"id":"100","guild_id":"10","voice_start_time":null}),
+        NOW,
+    );
+    assert_eq!(read(&state).get("voice_start_time"), Some(&Value::Null));
+    state.apply(
+        "VOICE_CHANNEL_STATUS_UPDATE",
+        &json!({"id":"100","guild_id":"10","status":"closing"}),
+        NOW,
+    );
+    assert_eq!(read(&state)["status"], "closing");
 }

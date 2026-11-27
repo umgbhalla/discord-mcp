@@ -148,3 +148,21 @@ pub(super) const V19: &[&str] = &[
     "CREATE INDEX repair_due ON message_repair(session,lease_until,changed)",
     "CREATE INDEX repair_scope ON message_repair(channel_id)",
 ];
+
+pub(super) const V20: &[&str] = &[
+    "CREATE TABLE latest_reaction_notice(channel_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, reactor_id TEXT NOT NULL, body TEXT NOT NULL)",
+];
+
+pub(super) const V21: &[&str] = &[
+    "CREATE TABLE notification_item(id TEXT PRIMARY KEY, channel_id TEXT, guild_id TEXT, message_id TEXT, other_user_id TEXT,
+        item_enum INTEGER, revision INTEGER NOT NULL, body TEXT, acked INTEGER, completed INTEGER, deleted INTEGER NOT NULL DEFAULT 0)",
+    "CREATE INDEX notification_channel ON notification_item(channel_id,message_id)",
+    "CREATE INDEX notification_guild ON notification_item(guild_id)",
+    "CREATE INDEX notification_type ON notification_item(item_enum)",
+];
+
+pub(super) const V22: &[&str] = &[
+    "CREATE TABLE bookmark(channel_id TEXT NOT NULL, message_id TEXT NOT NULL, activity TEXT NOT NULL,
+        save_data TEXT NOT NULL, PRIMARY KEY(channel_id,message_id))",
+    "CREATE INDEX bookmark_order ON bookmark(activity DESC,channel_id,message_id)",
+];

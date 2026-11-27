@@ -22,17 +22,28 @@ impl<B: Backend> Store<B> {
         session: i64,
         rows: &mut Vec<crate::inbox::Unread>,
     ) -> Result<()> {
+        self.filter_unread(session, rows, &mut Vec::new())
+    }
+
+    /// Recheck the same access fence for confirmed unread rows and unknown
+    /// markers. A REST denial can arrive before the reducer observes it.
+    pub fn filter_unread(
+        &self,
+        session: i64,
+        rows: &mut Vec<crate::inbox::Unread>,
+        missing_markers: &mut Vec<String>,
+    ) -> Result<()> {
         let ids: Vec<_> = rows
             .iter()
-            .filter_map(|r| r.channel_id.parse::<u64>().ok())
+            .map(|r| &r.channel_id)
+            .chain(missing_markers.iter())
+            .filter_map(|id| id.parse::<u64>().ok())
             .map(|id| format!("{id:020}"))
             .collect();
         let allowed = self.readable_channels(&ids, session, i64::MAX)?;
-        rows.retain(|r| {
-            r.channel_id
-                .parse::<u64>()
-                .is_ok_and(|id| allowed.contains(&id))
-        });
+        let readable = |id: &str| id.parse::<u64>().is_ok_and(|id| allowed.contains(&id));
+        rows.retain(|r| readable(&r.channel_id));
+        missing_markers.retain(|id| readable(id));
         Ok(())
     }
 
@@ -373,9 +384,9 @@ pub(super) fn patch_message(
     message_id: u64,
     fields: &Value,
     revision: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let existing = db.query(
-        "SELECT body, deleted FROM message WHERE channel_id = ?1 AND message_id = ?2",
+        "SELECT body, deleted, partial FROM message WHERE channel_id = ?1 AND message_id = ?2",
         &[key(channel_id), key(message_id)],
     )?;
     // Discord reports false for tts on every update. Only a full message establishes it.
@@ -384,19 +395,29 @@ pub(super) fn patch_message(
         fields.remove("tts");
     }
     let (body, partial) = match existing.first() {
-        Some(r) if r[1].bool() => return Ok(()),
+        Some(r) if r[1].bool() => return Ok(false),
         Some(r) => {
             let mut body: Value = r[0]
                 .text()
                 .and_then(|t| serde_json::from_str(t).ok())
                 .unwrap_or_default();
             if fields.get("edited_timestamp").is_some() && edit_time(fields) < edit_time(&body) {
-                return Ok(());
+                return Ok(false);
+            }
+            // An update carries changed fields. Preserve missing identity and
+            // thread fields while letting explicit nulls and arrays replace them.
+            for field in ["author", "member", "thread"] {
+                if let Some(incoming) = patch.get_mut(field) {
+                    fill_missing(incoming, &body[field]);
+                }
+            }
+            if let Some(mentions) = patch.get_mut("mentions") {
+                fill_mentioned_users(mentions, &body["mentions"]);
             }
             if let (Some(body), Some(fields)) = (body.as_object_mut(), patch.as_object()) {
                 body.extend(fields.clone());
             }
-            (body, false)
+            (body, r[2].bool())
         }
         None => (patch, true),
     };
@@ -413,7 +434,7 @@ pub(super) fn patch_message(
             Arg::Int(revision),
         ],
     )?;
-    Ok(())
+    Ok(partial)
 }
 
 /// Applies a reaction change to a cached, undeleted message; reactions on

@@ -22,9 +22,10 @@ pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
         return Err("Discord gateway did not become ready in time".into());
     }
     let now = discord_client::snowflake_at(Date::now().as_millis() as i64);
+    let include_muted = args["include_muted"].as_bool().unwrap_or(false);
     Ok(render(
-        reducer.unread(args["include_muted"].as_bool().unwrap_or(false), now),
-        reducer.unread_coverage(),
+        reducer.unread(include_muted, now),
+        reducer.unread_coverage(include_muted, now),
         args,
     ))
 }

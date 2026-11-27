@@ -170,3 +170,33 @@ impl State {
             .collect()
     }
 }
+
+impl State {
+    pub(super) fn reaction_notice(&self, data: &Value) -> Vec<Op> {
+        let message = &data["message"];
+        let (Some(id), Some(actor), Some(message_id)) = (
+            message["channel_id"].as_str(),
+            data["reactor_user_id"].as_str(),
+            message["id"].as_str().and_then(|s| s.parse::<u64>().ok()),
+        ) else {
+            return Vec::new();
+        };
+        if message["author"]["id"].as_str() != Some(&self.my_id)
+            || self.blocked.contains(actor)
+            || self.ignored.contains(actor)
+            || !self.channels.get(id).is_some_and(|c| {
+                message["guild_id"]
+                    .as_str()
+                    .is_none_or(|g| Some(g) == c.guild_id.as_deref())
+                    && self.access(c).is_some_and(|a| a.view && a.history)
+            })
+        {
+            return Vec::new();
+        }
+        vec![Op::ReactionNotice {
+            channel_id: message["channel_id"].snowflake(),
+            message_id,
+            notice: serde_json::json!({"message_id":message["id"],"reactor_user_id":actor,"emoji":data["emoji"]}),
+        }]
+    }
+}

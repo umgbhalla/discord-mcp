@@ -29,6 +29,7 @@ pub struct ReadRow {
 
 /// A frozen row identity together with the current access-checked contents.
 pub(crate) struct InboxRow {
+    pub save_data: Option<serde_json::Value>,
     pub flags: Option<u64>,
     pub last_viewed: Option<u64>,
     pub pins_unread: bool,
@@ -65,10 +66,10 @@ const CANDIDATES:&str="channels AS (
                     SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
                            CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history AND ?8!='mentions' AND (?8='all_channels' OR s.last_message_id>?5 OR s.pin IS NOT NULL)
+                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history AND ?8 NOT IN ('mentions','saved_messages') AND (?8='all_channels' OR s.last_message_id>?5 OR s.pin IS NOT NULL)
                       AND (?8='all_channels' OR (?8='activity' AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id=''))
                            OR (r.last_acked_id!='' AND s.last_message_id>r.last_acked_id) OR s.pin>coalesce(r.pin,-1))
-                      AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND s.guild_id IS NULL))
+                      AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND (s.guild_id IS NULL OR (coalesce(r.last_acked_id,'')='' AND r.mention_count IS NULL))))
                       AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0)
                     ORDER BY activity DESC, rank, s.channel_id LIMIT ?4
                 ), mentions AS (
@@ -79,7 +80,12 @@ const CANDIDATES:&str="channels AS (
                     WHERE ?8 IN ('activity','mentions') AND s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
                       AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?4
-                ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions
+                ), saved AS (
+                    SELECT b.channel_id,b.message_id,b.activity,'saved_message' AS kind,0 AS rank
+                    FROM bookmark b JOIN scope s USING(channel_id)
+                    WHERE ?8='saved_messages' AND s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session')
+                    AND s.inbox_visible AND s.visible AND s.history ORDER BY b.activity DESC,b.channel_id,b.message_id LIMIT ?4
+                ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions UNION ALL SELECT * FROM saved
                   ORDER BY activity DESC, rank, channel_id, message_id LIMIT ?4)";
 const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.name, s.last_message_id, s.visible, s.history, s.can_send, s.muted, s.session, s.acl_generation, r.last_acked_id, r.mention_count, w.position,
                       CASE WHEN g.body IS NOT NULL THEN json_object(
@@ -90,20 +96,26 @@ const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.nam
                             THEN g.body->'$.message_snapshots[0].message.mentions' ELSE g.body->'mentions' END),
                         'sticker_items',json(CASE WHEN json_type(g.body,'$.message_snapshots[0].message')='object'
                             THEN g.body->'$.message_snapshots[0].message.sticker_items' ELSE g.body->'sticker_items' END)) END,
-                      s.muted AND (s.mute_until IS NULL OR s.mute_until>?3) AS muted_now, r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1) AS pins_unread, s.metadata
+                      s.muted AND (s.mute_until IS NULL OR s.mute_until>?3) AS muted_now, r.flags,r.last_viewed,s.pin>coalesce(r.pin,-1) AS pins_unread,
+                      CASE WHEN notice.body IS NULL THEN s.metadata ELSE json_set(coalesce(s.metadata,'{}'),'$.latest_reaction_notification',json(notice.body)) END, b.save_data
                     FROM wanted w CROSS JOIN scope s ON s.channel_id=w.channel_id
                     LEFT JOIN read_state r ON r.channel_id=s.channel_id
+                    LEFT JOIN bookmark b ON ?8='saved_messages' AND b.channel_id=w.channel_id AND b.message_id=w.message_id
+                    LEFT JOIN latest_reaction_notice notice ON notice.channel_id=s.channel_id
+                      AND NOT EXISTS(SELECT 1 FROM excluded_author ex WHERE ex.user_id=notice.reactor_id)
                     LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
                           WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
                     WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND w.message_id IS NULL AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history
                       AND ((w.message_id IS NULL
-                          AND (?8!='unread_channels' OR (r.last_acked_id!='' AND s.last_message_id>r.last_acked_id) OR s.pin>coalesce(r.pin,-1)) AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND s.guild_id IS NULL)) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
-                        OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
+                          AND (?8!='unread_channels' OR (r.last_acked_id!='' AND s.last_message_id>r.last_acked_id) OR s.pin>coalesce(r.pin,-1)) AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND (s.guild_id IS NULL OR (coalesce(r.last_acked_id,'')='' AND r.mention_count IS NULL)))) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
+                        OR b.message_id IS NOT NULL
+                        OR (?8!='saved_messages' AND g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
                             AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))";
 
 fn inbox_row(row: &Row) -> Result<InboxRow> {
     Ok(InboxRow {
+        save_data: row[21].text().map(serde_json::from_str).transpose()?,
         position: usize::try_from(row[14].int())?,
         scope: ScopeRow {
             muted: row[16].bool(),
@@ -151,13 +163,13 @@ impl<B: Backend> Store<B> {
             let records=db.query(&sql,&args)?;
             let mut page=FirstPage{stored:None,required_action:None,outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
             for row in records {
-                page.revision=row[25].int();
-                if let Some(outages) = row[26].text() {
+                page.revision=row[26].int();
+                if let Some(outages) = row[27].text() {
                     page.outages = serde_json::from_str(outages)?;
-                    page.required_action = row[27].string();
+                    page.required_action = row[28].string();
                 }
-                if let Some(channel)=row[21].opt_id() {
-                    page.keys.push(ManifestKey{channel,message:row[22].opt_id(),activity:row[23].id(),kind:row[24].string().unwrap_or_default()});
+                if let Some(channel)=row[22].opt_id() {
+                    page.keys.push(ManifestKey{channel,message:row[23].opt_id(),activity:row[24].id(),kind:row[25].string().unwrap_or_default()});
                     if row[14]!=Arg::Null {page.rows.push(inbox_row(&row)?);}
                 }
             }
@@ -228,10 +240,10 @@ impl<B: Backend> Store<B> {
                 .map(|row| {
                     Ok((
                         ManifestKey {
-                            channel: row[21].id(),
-                            message: row[22].opt_id(),
-                            activity: row[23].id(),
-                            kind: row[24].string().unwrap_or_default(),
+                            channel: row[22].id(),
+                            message: row[23].opt_id(),
+                            activity: row[24].id(),
+                            kind: row[25].string().unwrap_or_default(),
                         },
                         inbox_row(row)?,
                     ))
@@ -442,6 +454,9 @@ pub(super) fn purge(db: &mut dyn Db, channel_id: u64) -> Result<()> {
         "read_state",
         "preload_job",
         "message_repair",
+        "latest_reaction_notice",
+        "notification_item",
+        "bookmark",
     ] {
         db.query(
             &format!("DELETE FROM {table} WHERE channel_id = ?1"),

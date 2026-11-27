@@ -105,6 +105,8 @@ impl State {
             ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
         }
         for guild in data["guilds"].items() {
+            let changed = self.guild_sessions(guild);
+            ops.extend(self.scopes(changed.iter().map(String::as_str), now));
             if let (Some(id), Some(states)) =
                 (guild["id"].as_str(), guild["voice_states"].as_array())
             {

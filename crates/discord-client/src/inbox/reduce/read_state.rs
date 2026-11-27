@@ -119,10 +119,38 @@ impl State {
 
     /// Account-level gaps alongside the readable channels. An absent or
     /// partial READY marker baseline cannot establish a clear inbox.
-    pub fn unread_coverage(&self) -> crate::inbox::model::UnreadCoverage {
+    pub fn unread_coverage(
+        &self,
+        include_muted: bool,
+        now: u64,
+    ) -> crate::inbox::model::UnreadCoverage {
         let mut unavailable_guild_ids: Vec<_> = self.unavailable.iter().cloned().collect();
         unavailable_guild_ids.sort_unstable();
+        let mut missing_read_marker_channel_ids: Vec<_> = self
+            .channels
+            .iter()
+            .filter_map(|(id, channel)| {
+                if channel.last_message_id == 0
+                    || self
+                        .read_states
+                        .get(id)
+                        .and_then(|r| r.last_acked_id)
+                        .is_some()
+                {
+                    return None;
+                }
+                let scope = self.scope(id, now)?;
+                let mentions = self.read_states.get(id).and_then(|r| r.mention_count);
+                (scope.inbox_visible
+                    && scope.access.is_some_and(|g| g.view && g.history)
+                    && (include_muted || !scope.muted || mentions.is_some_and(|n| n > 0))
+                    && (!scope.mentions_only || mentions != Some(0)))
+                .then(|| id.clone())
+            })
+            .collect();
+        missing_read_marker_channel_ids.sort_unstable();
         crate::inbox::model::UnreadCoverage {
+            missing_read_marker_channel_ids,
             read_states_complete: self.read_markers_complete,
             unavailable_guild_ids,
         }

@@ -564,3 +564,38 @@ fn replayed_job_completion_cannot_advance_the_next_page_twice() {
         .unwrap();
     assert!(store.pending_job_deadline().unwrap().is_none());
 }
+
+#[test]
+fn message_update_repairs_a_partial_body_and_preserves_nested_identity() {
+    let store = memory();
+    let session = baseline(&store);
+    let patch = |fields| Op::MessagePatch {
+        channel_id: 100,
+        message_id: 601,
+        fields,
+    };
+    store
+        .apply(
+            session,
+            &[patch(json!({"content":"edited","member":{"nick":"first"}}))],
+        )
+        .unwrap();
+    let job = store.claim_job(session, 10, "repair").unwrap().unwrap();
+    assert_eq!((job.channel, job.target), (100, Some(601)));
+    let rest = json!({"id":"601","channel_id":"100","content":"original","author":{"id":"2","username":"bob","global_name":"Bob"},
+        "mentions":[{"id":"3","username":"cat","member":{"nick":"c"}}],"embeds":[{"title":"old"}]});
+    store.finish_job(&job, &[rest], None, None, None).unwrap();
+    store.apply(session,&[patch(json!({"author":{"global_name":null},"member":{"roles":["77"]},"mentions":[{"id":"3","username":"kitten"}],"embeds":[]}))]).unwrap();
+    let body = store.message(100, 601).unwrap().unwrap();
+    assert_eq!(body["content"], "edited");
+    assert_eq!(
+        body["author"],
+        json!({"id":"2","username":"bob","global_name":null})
+    );
+    assert_eq!(body["member"], json!({"nick":"first","roles":["77"]}));
+    assert_eq!(
+        body["mentions"],
+        json!([{"id":"3","username":"kitten","member":{"nick":"c"}}])
+    );
+    assert_eq!(body["embeds"], json!([]));
+}

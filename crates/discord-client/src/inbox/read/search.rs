@@ -141,6 +141,7 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
         };
         let retry = raw.retry_seconds().or((raw.status == 202).then_some(5.0));
         return Ok(Page {
+            notification_items: Vec::new(),
             feature_read_states: Vec::new(),
             items: cached
                 .iter()
@@ -211,6 +212,7 @@ pub async fn search<H: Host>(host: &H, query: &SearchQuery) -> Result<Page<Searc
         _ => None,
     };
     Ok(Page {
+        notification_items: Vec::new(),
         feature_read_states: Vec::new(),
         items,
         next_cursor,
