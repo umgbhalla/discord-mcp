@@ -135,13 +135,4 @@ impl State {
         };
         (only, visible)
     }
-
-    pub(super) fn on_notifications(&mut self, data: &Value, now: u64) -> Vec<super::Op> {
-        if let Some(flags) = data["flags"].as_u64() {
-            self.notification_flags = flags;
-            self.scopes(self.channels.keys().map(String::as_str), now)
-        } else {
-            Vec::new()
-        }
-    }
 }

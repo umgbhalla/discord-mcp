@@ -1,5 +1,5 @@
 use super::KnownUser;
-use super::{Op, State};
+use super::State;
 use crate::json::ValueExt;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -17,16 +17,6 @@ pub struct FoundUser {
 }
 
 impl State {
-    pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        if data["user"]["id"].as_str() != Some(&self.my_id) {
-            return Vec::new();
-        }
-        let guild_id = data["guild_id"].string();
-        let roles = data["roles"].items().map(ValueExt::string).collect();
-        self.my_roles.insert(guild_id.clone(), roles);
-        self.guild_scopes(&guild_id, now)
-    }
-
     /// Users whose username or display name contains `query`: friends, DM
     /// partners and authors seen since connecting.
     pub fn find_known_users(&self, query: &str) -> Vec<FoundUser> {

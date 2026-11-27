@@ -4,6 +4,16 @@ use crate::json::ValueExt;
 use serde_json::Value;
 
 impl State {
+    pub(super) fn on_member_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        if data["user"]["id"].as_str() != Some(&self.my_id) {
+            return Vec::new();
+        }
+        let guild_id = data["guild_id"].string();
+        let roles = data["roles"].items().map(ValueExt::string).collect();
+        self.my_roles.insert(guild_id.clone(), roles);
+        self.guild_scopes(&guild_id, now)
+    }
+
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
         self.add_guild(data);
         let guild = data["id"].string();
