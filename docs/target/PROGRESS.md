@@ -68,7 +68,7 @@ the stated share of it, and exits on one check.
 | ID | Step | Phase share | Depends | Status | Exit check |
 |---|---|---|---|---|---|
 | S1 | Phase A: A1–A12 done (A12 was already in the tree when the replan landed) | A ≈ 90% | — | done | gate PASS; tests 178 + 15; journeys 4/6 (`e929b7d`) |
-| S2 | Decision memo `docs/target/HOSTS.md` answering only Q1, Q3, Q6, Q12; Q2, Q4, Q5, Q7–Q11, Q13 listed as open | B ≈ 30% | S1 | todo | Memo committed; each answer names the C1 task it constrains |
+| S2 | Decision memo `docs/target/HOSTS.md` answering only Q1, Q3, Q6, Q12; Q2, Q4, Q5, Q7–Q11, Q13 listed as open | B ≈ 30% | S1 | done | Memo committed; each answer names the C1 task it constrains |
 | S3 | H0 baseline, then restart (H3/H4: Resume from the checkpoint, not Identify) and eviction (H7/H8: warm read, 0 upstream calls, no `syncing`) | C1 ≈ 40% | S2 | todo | Journeys 6/6; H0 fact table filled |
 | S4 | Deploy one isolated account (D1) and record cold time to first rows, warm p50, Discord calls per read (D2 subset) | C4 ≈ 20% | S3 | blocked: owner Cloudflare approval and secrets | Numbers in `docs/target/evidence/` |
 | S5 | Pantheon V1 only (a DM updates unread and mentions), native then hosted (E1, E2, E3 subset) | C5 ≈ 10% | S4 | blocked: owner bot and test account | V1 evidence file, native and hosted |
@@ -85,7 +85,7 @@ questions, each as a measured gap.
 ## Critical path
 
 ```text
-Slice    S1 ▶ S2 ▶ S3 ▶ S4 ▶ S5   (thin: one feature through every phase)       ◀ CURRENT: S2
+Slice    S1 ▶ S2 ▶ S3 ▶ S4 ▶ S5   (thin: one feature through every phase)       ◀ CURRENT: S3
 Phase A  crate infrastructure: discord-client as a host-agnostic engine        (slice level done)
           platform adapters (REST, Gateway socket, clock, SQLite, scheduling, secrets),
           portable sync engine, one MCP contract, Worker duplication removed
@@ -257,6 +257,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | S2 done: `HOSTS.md` decides Q1 (independent stores, one writer per account per host), Q3 (headless `serve`, drain with a resumable close, hosted checkpoint durable at ack), Q6 (key by installation and configured account; a verified credential digest serves warm reads with 0 upstream calls, which is the H7/H8 fix) and Q12 (on-demand hosted, always-on native, S4 numbers before tuning). A12 also landed (`5615fcc`). Next: S3. |
 | 2026-11-28 | Replanned as a thin vertical slice (S1–S5): one feature, the warm hosted inbox read, goes through every phase before any phase widens. Phase B shrinks to a Q1/Q3/Q6/Q12 memo for the slice; A12 is deferred. Reason: strict phase order left B and C at 0% while A11 kept growing, and nothing proved the hosted service end to end. |
 | 2026-11-28 | Correction: commits 98d31d5–65bf708 first switched `cloudflare/src/discord.rs::read`, which only serves the `discord_unread` snapshot fallback; the live hosted read path is `cloudflare/src/params.rs::read`. The live path now runs on the shared reads, and the dead duplicates in `discord.rs` are deleted. |
 | 2026-11-28 | A11 slice: hosted MCP negotiates any supported requested version (2026-07-28 included) and reports unknown tools and invalid arguments as JSON-RPC -32602 on both the legacy and modern dispatchers; journey `protocol` now PASS, journeys 4/6. |

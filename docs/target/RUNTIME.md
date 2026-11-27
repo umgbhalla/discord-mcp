@@ -18,6 +18,9 @@ Local MCP client --> stdio --> same Rust client/reducer --> native SQLite
 
 ## Service ownership and lifecycle
 
+Per-host decisions (writer, headless lifecycle, account resolution, sync
+policy) are in [HOSTS.md](HOSTS.md).
+
 | Component | Responsibility |
 |---|---|
 | Root executable | Startup, CLI, configuration, and native stdio. |
