@@ -77,6 +77,10 @@ impl DiscordServer {
     }
 
     /// Reuses a running QR login session, or starts a new one.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "QR creation and publication must hold the same lock to prevent duplicate sessions"
+    )]
     async fn login_session(&self) -> anyhow::Result<Arc<LoginSession>> {
         let mut slot = self.login.lock().await;
         if let Some(session) = slot.as_ref()
