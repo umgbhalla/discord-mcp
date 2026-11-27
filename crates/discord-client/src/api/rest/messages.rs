@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use wreq::Method;
 
 #[derive(Debug, Clone, Copy)]
@@ -63,23 +64,34 @@ pub struct PinPage {
     pub items: Vec<Pin>,
     pub has_more: bool,
     pub next_before: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct WirePins {
-    items: Vec<WirePin>,
-    has_more: bool,
-}
-
-#[derive(Deserialize)]
-struct WirePin {
-    pinned_at: String,
-    message: Value,
+    pub raw: Value,
 }
 
 impl PinPage {
-    fn decode(body: Value, before: Option<&str>) -> Result<Self> {
-        let WirePins { items, has_more } = decode(body)?;
+    fn decode(raw: Value, before: Option<&str>) -> Result<Self> {
+        let has_more = raw["has_more"]
+            .as_bool()
+            .context("Discord omitted pin pagination")?;
+        let items = raw["items"]
+            .as_array()
+            .context("Discord omitted pin items")?
+            .iter()
+            .map(|item| {
+                let pinned_at = item["pinned_at"]
+                    .as_str()
+                    .context("Discord omitted the pin timestamp")?
+                    .to_owned();
+                let model =
+                    Message::from_pin(item).context("Discord omitted the pinned message")?;
+                Ok(Pin {
+                    pinned_at,
+                    message: ReadObject {
+                        model,
+                        raw: item["message"].clone(),
+                    },
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let next_before = if has_more {
             let last = items
                 .last()
@@ -93,15 +105,10 @@ impl PinPage {
             None
         };
         Ok(Self {
-            items: items
-                .into_iter()
-                .map(|item| Pin {
-                    pinned_at: item.pinned_at,
-                    message: ReadObject::new(item.message),
-                })
-                .collect(),
+            items,
             has_more,
             next_before,
+            raw,
         })
     }
 }
@@ -158,22 +165,38 @@ impl Discord {
     }
 
     pub async fn pins(&self, channel_id: &str) -> Result<Vec<Message>> {
-        validate_id(channel_id)?;
-        let page = self
-            .rest()
-            .fetch_pin_page(channel_id, &PinQuery::default())
-            .await?;
-        Ok(page
-            .items
-            .into_iter()
-            .map(|pin| pin.message.model)
-            .collect())
+        let mut before = None;
+        let mut seen = HashSet::new();
+        let mut messages = Vec::new();
+        loop {
+            let page = self.pins_page(channel_id, None, before.as_deref()).await?;
+            messages.extend(page.items.into_iter().map(|pin| pin.message.model));
+            let Some(next) = page.next_before else {
+                return Ok(messages);
+            };
+            ensure!(seen.insert(next.clone()), "Discord repeated a pin cursor");
+            before = Some(next);
+        }
+    }
+
+    /// A single page of pins. Pass its `next_before` for the next page.
+    pub async fn pins_page(
+        &self,
+        channel_id: &str,
+        page_size: Option<u8>,
+        before: Option<&str>,
+    ) -> Result<PinPage> {
+        let query = PinQuery {
+            limit: page_size,
+            before: before.map(str::to_owned),
+        };
+        self.rest().fetch_pin_page(channel_id, &query).await
     }
 
     /// Messages that mentioned the user in the last 7 days, newest first.
     pub async fn recent_mentions(&self, query: &Query) -> Result<Vec<Message>> {
-        let messages = self.get("/users/@me/mentions", query).await?;
-        Ok(messages.items().map(Message::from).collect())
+        let messages = self.rest().fetch_mentions(query).await?;
+        Ok(messages.into_iter().map(|message| message.model).collect())
     }
 
     pub async fn send_message(
@@ -344,6 +367,7 @@ impl Rest<'_> {
     }
 
     async fn fetch_pin_page(&self, channel_id: &str, page: &PinQuery) -> Result<PinPage> {
+        validate_id(channel_id)?;
         let body = self
             .get(
                 &format!("/channels/{channel_id}/messages/pins"),
@@ -353,8 +377,20 @@ impl Rest<'_> {
         PinPage::decode(body, page.before.as_deref())
     }
 
+    /// The first 50 pins through Discord's deprecated pins route.
+    pub async fn legacy_pins(&self, channel_id: u64) -> Result<Vec<ReadObject<Message>>> {
+        objects(
+            self.get(&format!("/channels/{channel_id}/pins"), &Query::new())
+                .await?,
+        )
+    }
+
     pub async fn mention_page(&self, params: &MentionQuery) -> Result<Vec<ReadObject<Message>>> {
-        objects(self.get("/users/@me/mentions", &params.query()?).await?)
+        self.fetch_mentions(&params.query()?).await
+    }
+
+    async fn fetch_mentions(&self, query: &Query) -> Result<Vec<ReadObject<Message>>> {
+        objects(self.get("/users/@me/mentions", query).await?)
     }
 
     /// The newest message of each requested private channel, when available.
@@ -407,8 +443,7 @@ impl Rest<'_> {
         page: &UserPage,
     ) -> Result<Vec<ReadObject<User>>> {
         let path = format!("/channels/{channel_id}/polls/{message_id}/answers/{answer_id}");
-        let mut body = self.get(&path, &page.query()?).await?;
-        objects(body["users"].take())
+        decode_poll_voters(self.get(&path, &page.query()?).await?)
     }
 
     pub async fn message_interaction_data(
@@ -440,12 +475,20 @@ impl Rest<'_> {
     }
 }
 
+fn decode_poll_voters(body: Value) -> Result<Vec<ReadObject<User>>> {
+    #[derive(Deserialize)]
+    struct PollVoters {
+        users: Box<[Value]>,
+    }
+    let PollVoters { users } = decode(body)?;
+    Ok(users.into_iter().map(ReadObject::new).collect())
+}
+
 fn validate_message_cursor(query: &Query) -> Result<()> {
-    let mut cursors = query
-        .0
-        .iter()
-        .filter(|(key, _)| matches!(*key, "before" | "after" | "around"));
-    if let Some((_, value)) = cursors.next() {
+    let mut cursors = ["before", "after", "around"]
+        .into_iter()
+        .flat_map(|key| query.values(key));
+    if let Some(value) = cursors.next() {
         ensure!(
             cursors.next().is_none(),
             "Supply only one of before, after, or around"
@@ -499,7 +542,10 @@ mod tests {
             }
             .query()
             .unwrap();
-            assert_eq!(query.0, [("limit", "100".into()), (key, "101".into())]);
+            assert_eq!(
+                query.pairs(),
+                [("limit", "100".into()), (key, "101".into())]
+            );
         }
         assert!(
             MessagePage {
@@ -552,6 +598,19 @@ mod tests {
         let page = PinPage::decode(first.clone(), None).unwrap();
         assert!(page.has_more);
         assert_eq!(page.next_before.as_deref(), Some(boundary.as_str()));
+        assert_eq!(page.raw, first);
+        assert_eq!(
+            serde_json::to_value(&page.items[0].message.model).unwrap()["pinned_at"].as_str(),
+            Some(page.items[0].pinned_at.as_str())
+        );
+        let query = PinQuery {
+            limit: Some(2),
+            before: page.next_before,
+        }
+        .query()
+        .unwrap();
+        assert_eq!(query.value("limit"), Some("2"));
+        assert_eq!(query.value("before"), Some(boundary.as_str()));
         assert!(PinPage::decode(first, Some(&boundary)).is_err());
         let last = serde_json::from_str(include_str!(
             "../../../tests/fixtures/discord/rest/pins-last-page.json"
@@ -563,5 +622,55 @@ mod tests {
                 .next_before
                 .is_none()
         );
+    }
+
+    #[test]
+    fn recent_mentions_preserve_explicit_exclusions_and_cursor() {
+        let query = MentionQuery {
+            limit: Some(100),
+            before: Some(1_985_523_115_622_400_405),
+            guild_id: Some(123),
+            roles: Some(false),
+            everyone: Some(false),
+        }
+        .query()
+        .unwrap();
+        assert_eq!(query.value("limit"), Some("100"));
+        assert_eq!(query.value("before"), Some("1985523115622400405"));
+        assert_eq!(query.value("guild_id"), Some("123"));
+        assert_eq!(query.value("roles"), Some("false"));
+        assert_eq!(query.value("everyone"), Some("false"));
+        let mentions: Vec<ReadObject<Message>> = objects(
+            serde_json::from_str(include_str!(
+                "../../../tests/fixtures/discord/rest/recent-mentions.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(mentions.len(), 2);
+        assert_eq!(mentions[1].raw["mention_everyone"], true);
+    }
+
+    #[test]
+    fn reaction_and_poll_reads_keep_user_data_and_share_paging() {
+        let query = UserPage {
+            after: Some(10),
+            limit: Some(25),
+        }
+        .query()
+        .unwrap();
+        assert_eq!(query.value("after"), Some("10"));
+        assert_eq!(query.value("limit"), Some("25"));
+        assert_eq!(percent_encode("✨"), "%E2%9C%A8");
+        assert_eq!(percent_encode("favorite:123"), "favorite:123");
+        let reaction_fixture =
+            include_str!("../../../tests/fixtures/discord/rest/reaction-users.json");
+        let reactions = objects::<User>(serde_json::from_str(reaction_fixture).unwrap()).unwrap();
+        assert!(!reactions[0].model.id.is_empty());
+        let poll_fixture =
+            include_str!("../../../tests/fixtures/discord/rest/poll-answer-voters.json");
+        let voters = decode_poll_voters(serde_json::from_str(poll_fixture).unwrap()).unwrap();
+        assert!(!voters[0].model.id.is_empty());
+        assert!(decode_poll_voters(json!("invalid response")).is_err());
     }
 }

@@ -589,14 +589,14 @@ impl Discord {
             }
             (None, None) => bail!("search needs guild_id or channel_id"),
         };
-        let channels = query.0.iter().filter(|(key, _)| *key == "channel_id");
+        let channels = query.values("channel_id");
         let count = channels.clone().count();
         ensure!(
             guild_id.is_some() || count == 0,
             "channel filters require guild search"
         );
         bounded("channel_id", count, 500)?;
-        for (_, channel) in channels {
+        for channel in channels {
             validate_id(channel)?;
         }
         for (key, max) in [("limit", 25), ("offset", 9975), ("slop", 100)] {
@@ -712,7 +712,7 @@ mod tests {
         let client = wreq::Client::new();
         let request = client
             .get("https://fixture.invalid/")
-            .query(&query.0)
+            .query(query.pairs())
             .build()
             .unwrap();
         let pairs = request.uri().query().unwrap().split('&');
@@ -761,14 +761,7 @@ mod tests {
             ..SearchFilters::default()
         };
         let query = filters.query(None).unwrap();
-        assert_eq!(
-            query
-                .0
-                .iter()
-                .filter(|(key, _)| *key == "author_id")
-                .count(),
-            2
-        );
+        assert_eq!(query.values("author_id").count(), 2);
         let before = search_bound("2030-03-01").unwrap();
         for (key, value) in [
             ("limit", "1"),
@@ -792,7 +785,7 @@ mod tests {
         ] {
             assert_eq!(query.value(key), Some(value));
         }
-        assert!(query.0.contains(&("author_type", "-webhook".into())));
+        assert!(query.values("author_type").any(|kind| kind == "-webhook"));
         assert!(validate_scope(SearchScope::Guild(1), &[2; 500]).is_ok());
         assert!(validate_scope(SearchScope::Guild(1), &[2; 501]).is_err());
         assert!(validate_scope(SearchScope::PrivateChannel(1), &[2]).is_err());

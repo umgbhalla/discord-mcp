@@ -57,11 +57,19 @@ impl Query {
             .fold(self, |query, value| query.set(key, value))
     }
 
-    fn value(&self, key: &str) -> Option<&str> {
+    fn pairs(&self) -> &[(&'static str, String)] {
+        &self.0
+    }
+
+    fn values(&self, key: &'static str) -> impl Iterator<Item = &str> + Clone {
         self.0
             .iter()
-            .find(|(k, _)| *k == key)
+            .filter(move |(k, _)| *k == key)
             .map(|(_, value)| value.as_str())
+    }
+
+    fn value(&self, key: &'static str) -> Option<&str> {
+        self.values(key).next()
     }
 }
 
@@ -202,7 +210,7 @@ impl Discord {
         self.gateway.set_online(true);
         let result = self
             .transport
-            .call(method, path, &query.0, body, &token)
+            .call(method, path, query.pairs(), body, &token)
             .await;
         if matches!(
             result.as_ref().map_err(|e| e.downcast_ref()),
@@ -241,7 +249,7 @@ impl Rest<'_> {
         self.gateway.set_online(true);
         let raw = self
             .transport
-            .call_once(method, path, &query.0, body, &token)
+            .call_once(method, path, query.pairs(), body, &token)
             .await?;
         if rejected_credential(raw.status, &raw.body) {
             self.credentials.reject(&token);
