@@ -143,6 +143,21 @@ fi
 
 unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER
 
+# Optional memory admission: wait while free memory is below
+# DISCORD_MCP_BLAZE_MIN_FREE percent (default 20) so parallel builds cannot push
+# the machine into swap. Set it to 0 to disable.
+MIN_FREE=${DISCORD_MCP_BLAZE_MIN_FREE:-20}
+if [ "$MIN_FREE" -gt 0 ] && command -v memory_pressure >/dev/null 2>&1; then
+    waited=0
+    while :; do
+        free_pct=$(memory_pressure 2>/dev/null | awk -F': ' '/free percentage/ {gsub("%", "", $2); print $2}')
+        [ -n "$free_pct" ] && [ "$free_pct" -lt "$MIN_FREE" ] || break
+        [ "$waited" = 1 ] || printf 'blaze-build: free memory %s%% < %s%%, waiting\n' "$free_pct" "$MIN_FREE" >&2
+        waited=1
+        sleep 5
+    done
+fi
+
 fetch_pinned() {
     url=$1
     expected=$2
