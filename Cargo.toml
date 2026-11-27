@@ -21,7 +21,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 workspace = true
 
 [workspace]
-members = ["crates/discord-client", "crates/discord-mcp-server"]
+members = ["crates/discord-client", "crates/discord-e2e", "crates/discord-mcp-server"]
 resolver = "3"
 
 [workspace.metadata.blaze]
