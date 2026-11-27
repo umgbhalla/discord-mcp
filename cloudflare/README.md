@@ -123,19 +123,19 @@ calls per route after one warm-up call. Each sample includes local MCP, the
 
 | Emulated REST route | p50 | p95 |
 | --- | ---: | ---: |
-| Direct loopback | 12.0 ms | 21.6 ms |
-| Local service binding | 8.4 ms | 14.2 ms |
+| Direct loopback | 8.7 ms | 12.0 ms |
+| Local service binding | 6.9 ms | 8.1 ms |
 
 Slow direct REST headers and body, a slow bound REST response, and a slow
-Gateway upgrade each returned the deadline error in 5.01–5.02 seconds. The
-bound TCP reset returned in 13.2 ms, and the bound Gateway Resume exchange
-completed in 20.9 ms. The run passed all 28 scenarios. Hosted latency and
-live Discord behavior remain unverified.
+Gateway upgrade each returned the deadline error in 5.02–5.05 seconds. The
+bound TCP reset returned in 13.3 ms, and the bound regional Gateway Resume
+exchange completed in 19.3 ms. The run passed all 32 scenarios. Hosted
+latency and live Discord behavior remain unverified.
 
-A later direct-loopback smoke test of the release artifact on 2026-11-27
-measured 7.5 ms p50 and 11.6 ms p95 over 20 uncached calls after warm-up.
-When the rate-limit headers arrived at 4.75 seconds and the body stalled, the
-Worker returned HTTP 429 as an MCP tool error after 5.01 seconds.
+A separate release-artifact smoke test measured 7.5 ms p50 and 11.6 ms p95 on
+direct loopback, and 10.4 ms p50 and 20.3 ms p95 through the local binding.
+When the fixture sent HTTP 429 headers after 4.75 seconds and stalled the body,
+the Worker reported the upstream rate limit as an MCP tool error in 5.01 seconds.
 
 ## Protocol versions
 
