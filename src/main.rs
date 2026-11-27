@@ -86,14 +86,16 @@ async fn main() -> Result<()> {
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
+            let discord = Discord::for_keychain_login(profile)?;
             let token = prompt("Discord token", true)?;
-            let username = client()?.login_with_token(&token).await?;
+            let username = discord.login_with_token(&token).await?;
             println!("Logged in as {username}.");
         }
         ["login", "--password"] => {
+            let discord = Discord::for_keychain_login(profile)?;
             let login = prompt("Email or phone number", false)?;
             let password = prompt("Discord password", true)?;
-            let username = client()?
+            let username = discord
                 .login_with_password(&login, &password, prompt)
                 .await?;
             println!("Logged in as {username}.");
@@ -105,13 +107,15 @@ async fn main() -> Result<()> {
             println!("{}", client()?.create_login_handoff().await?);
         }
         ["login", "--handoff"] => {
+            let discord = Discord::for_keychain_login(profile)?;
             let handoff = prompt("Login handoff", true)?;
-            let username = client()?.login_with_handoff(&handoff).await?;
+            let username = discord.login_with_handoff(&handoff).await?;
             println!("Logged in as {username}.");
         }
         ["login", "--one-time"] => {
+            let discord = Discord::for_keychain_login(profile)?;
             let ticket = prompt("One-time login ticket", true)?;
-            let username = client()?.login_with_ticket(&ticket).await?;
+            let username = discord.login_with_ticket(&ticket).await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {

@@ -25,6 +25,13 @@ use crate::{
 };
 
 impl crate::Discord {
+    /// Open the destination profile before a CLI prompts for any secrets.
+    pub fn for_keychain_login(profile: Option<&str>) -> Result<Self> {
+        let client = Self::from_profile(profile)?;
+        client.credentials.begin_login()?;
+        Ok(client)
+    }
+
     /// Validates a supplied token and saves it to the selected profile.
     pub async fn login_with_token(&self, token: &str) -> Result<String> {
         let generation = self.credentials.begin_login()?;
