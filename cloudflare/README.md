@@ -79,11 +79,12 @@ opened by a Durable Object stays active until the session closes.
 
 The shared transport gives each REST exchange five seconds for headers and
 body. Successful JSON bodies are capped at 8 MiB. An HTTP 429 reports
-`Retry-After` or the JSON `retry_after` in seconds. HTTP 401 asks the operator
-to re-authenticate the Discord account. HTTP 5xx reports upstream
-unavailability. The transport makes one attempt, uses manual redirects, and
-gives Gateway upgrades their own five-second budget. Gateway faults after an
-upgrade belong to the session owner.
+`Retry-After` or the JSON `retry_after` in seconds. The delay remains unknown
+if the status body is missing or cannot be read within the budget. HTTP 401
+asks the operator to re-authenticate the Discord account. HTTP 5xx reports
+upstream unavailability. The transport makes one attempt, uses manual
+redirects, and gives Gateway upgrades their own five-second budget. The
+session owner handles Gateway faults after an upgrade.
 [Discord rate limits](https://docs.discord.food/topics/rate-limits) ·
 [Gateway close codes](https://docs.discord.food/gateway/opcodes-and-close-codes)
 
@@ -99,6 +100,14 @@ transport. Legacy `discord_unread` rejects the binding route pending its Gateway
 integration. The transport connector itself is exercised by an emulation-only
 Durable Object.
 [Workers HTTP service bindings](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/http/)
+
+Use a separate authenticated private origin if the installation needs one.
+A fixed Workers VPC Service can reach an origin through Cloudflare Tunnel.
+Use a proxy that supports WebSocket upgrades if Discord egress must also use
+that origin. A tailnet exit node advertised by a networking object provides
+egress for tailnet clients. The hosted Worker requires its own verified route.
+[Workers VPC Services](https://developers.cloudflare.com/workers-vpc/configuration/vpc-services/) ·
+[Runtime network paths](../docs/target/RUNTIME.md#network-paths-and-host-choice)
 
 Run `emulation/run.sh network` with Bun, Python 3, Node.js, and `worker-build`
 installed. The harness uses local Wrangler 4.168.0, isolated ports and storage,
