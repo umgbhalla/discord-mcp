@@ -1,4 +1,5 @@
 //! A short-lived gateway session supplies the read states that REST does not expose.
+use discord_client::gateway_protocol::Heartbeats;
 use futures::{
     FutureExt, StreamExt,
     future::{Either, select},
@@ -51,10 +52,39 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
     let mut events = ws.events().map_err(|e| e.to_string())?;
     ws.accept().map_err(|e| e.to_string())?;
     let mut last_seq: Option<u64> = None;
-    while let Some(event) = events.next().await {
-        let event = event.map_err(|e| e.to_string())?;
-        let WebsocketEvent::Message(message) = event else {
+    let mut started = Date::now().as_millis();
+    let elapsed = |start: u64| Duration::from_millis(Date::now().as_millis().saturating_sub(start));
+    let mut heartbeats: Option<Heartbeats> = None;
+    loop {
+        let next = if let Some(beats) = &mut heartbeats {
+            let timer = Delay::from(beats.deadline().saturating_sub(elapsed(started)));
+            let packet = events.next();
+            futures::pin_mut!(timer, packet);
+            match select(packet, timer).await {
+                Either::Left((event, _)) => event,
+                Either::Right(_) => {
+                    let now = elapsed(started);
+                    if beats.expired(now) {
+                        return Err("snapshot heartbeat not acknowledged".into());
+                    }
+                    ws.send(&json!({"op":1,"d":last_seq}))
+                        .map_err(|e| e.to_string())?;
+                    beats.sent(now, true);
+                    continue;
+                }
+            }
+        } else {
+            events.next().await
+        };
+        let Some(event) = next else {
             break;
+        };
+        let message = match event.map_err(|e| e.to_string())? {
+            WebsocketEvent::Message(message) => message,
+            WebsocketEvent::Close(close) if close.code() == 1000 => break,
+            WebsocketEvent::Close(close) => {
+                return Err(format!("Discord closed the gateway ({})", close.code()));
+            }
         };
         let Some(text) = message.text() else {
             return Err("Discord gateway returned an unexpected binary message".into());
@@ -63,15 +93,31 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
             serde_json::from_str(&text).map_err(|_| "Discord gateway returned invalid JSON")?;
         match packet["op"].as_u64() {
             Some(10) => {
+                let interval = packet["d"]["heartbeat_interval"]
+                    .as_u64()
+                    .filter(|v| *v > 0)
+                    .ok_or("invalid heartbeat interval")?;
+                started = Date::now().as_millis();
+                heartbeats =
+                    Heartbeats::new(Duration::from_millis(interval), js_sys::Math::random());
                 // Identify honestly as this client; do not impersonate a browser.
                 ws.send(&json!({"op": 2, "d": {"token": token, "capabilities": 1734653,
                     "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
                     "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
                     "compress": false, "client_state": {"guild_versions": {}}}})).map_err(|e| e.to_string())?;
             }
-            Some(1) => ws
-                .send(&json!({"op": 1, "d": last_seq}))
-                .map_err(|e| e.to_string())?,
+            Some(1) => {
+                ws.send(&json!({"op": 1, "d": last_seq}))
+                    .map_err(|e| e.to_string())?;
+                if let Some(beats) = &mut heartbeats {
+                    beats.sent(elapsed(started), false);
+                }
+            }
+            Some(11) => {
+                if let Some(beats) = &mut heartbeats {
+                    beats.acknowledge(elapsed(started));
+                }
+            }
             Some(0) => {
                 let seq = packet["s"].as_u64().ok_or("missing dispatch sequence")?;
                 if last_seq.is_some_and(|last| seq <= last) {

@@ -428,7 +428,7 @@ pub(super) fn change_cached(
     revision: i64,
 ) -> Result<()> {
     let rows = db.query(
-        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0",
+        "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0 AND partial=0",
         &[key(channel_id), key(message_id)],
     )?;
     let Some(mut body) = rows
