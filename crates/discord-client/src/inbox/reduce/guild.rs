@@ -11,7 +11,31 @@ impl State {
             .iter()
             .flat_map(|key| data[*key].items())
         {
-            ops.extend(self.on_head(update, now));
+            let Some(id) = update["id"].as_str() else {
+                continue;
+            };
+            let guild = data["guild_id"].as_str();
+            if let Some(channel) = self.channels.get(id) {
+                if guild.is_none() || channel.guild_id.as_deref() == guild {
+                    ops.extend(self.on_head(update, now));
+                }
+            } else if let Some(guild) =
+                guild.filter(|g| self.guilds.contains_key(*g) && !self.unavailable.contains(*g))
+            {
+                let entry = self
+                    .pending_activity
+                    .entry(id.to_owned())
+                    .or_insert_with(|| super::PendingActivity {
+                        guild: guild.to_owned(),
+                        ..super::PendingActivity::default()
+                    });
+                if entry.guild == guild {
+                    entry.head = entry.head.max(update["last_message_id"].snowflake());
+                    if let Some(pin) = update.get("last_pin_timestamp") {
+                        entry.pin = pin.as_str().and_then(crate::inbox::timestamp::micros);
+                    }
+                }
+            }
         }
         let guild = data["guild_id"].string();
         for field in ["updated_members", "members"] {
@@ -257,6 +281,8 @@ impl State {
         self.settings.remove(guild_id);
         self.unavailable.remove(guild_id);
         self.missing_deletes.remove(guild_id);
+        self.pending_activity
+            .retain(|_, entry| entry.guild != guild_id);
         for channel in gone {
             self.read_states.remove(&channel);
         }

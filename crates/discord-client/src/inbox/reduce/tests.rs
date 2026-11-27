@@ -462,3 +462,27 @@ fn advertise_only_versions_with_a_complete_base_and_merge_partial_feature_marker
     cold.apply("READY", &data, NOW);
     assert_eq!(cold.client_state(), json!({"guild_versions":{}}));
 }
+
+#[test]
+fn passive_heads_wait_for_verified_channel_details() {
+    let mut state = State::default();
+    let mut data = ready_with_roles();
+    data["read_state"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"105","last_message_id":"400","mention_count":1}));
+    state.apply("READY", &data, NOW);
+    state.apply(
+        "PASSIVE_UPDATE_V2",
+        &json!({"guild_id":"10","updated_channels":[{"id":"105","last_message_id":"701"}]}),
+        NOW,
+    );
+    assert!(state.scope("105", NOW).is_none());
+    let ops = state.apply(
+        "CHANNEL_CREATE",
+        &json!({"guild_id":"10","type":0,"id":"105","last_message_id":"500"}),
+        NOW,
+    );
+    assert_eq!(scope_of(&ops, 105).unwrap().last_message_id, 701);
+    assert_eq!(state.unread(true, NOW)[0].mentions, None);
+}

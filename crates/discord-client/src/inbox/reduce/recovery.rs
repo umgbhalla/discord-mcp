@@ -38,6 +38,9 @@ impl State {
             | "GUILD_MEMBERS_CHUNK"
             | "USER_UPDATE"
             | "DELETED_ENTITY_IDS"
+            | "CHANNEL_UNREAD_UPDATE"
+            | "PASSIVE_UPDATE_V1"
+            | "PASSIVE_UPDATE_V2"
             | "RELATIONSHIP_ADD"
             | "RELATIONSHIP_REMOVE"
             | "RELATIONSHIP_UPDATE" => true,

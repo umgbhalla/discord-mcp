@@ -165,16 +165,3 @@ impl State {
         unread.into_iter().map(|(_, u)| u).collect()
     }
 }
-
-impl super::ReadState {
-    pub(super) fn op(self, id: &str) -> Op {
-        Op::ReadState {
-            channel_id: id.parse().unwrap_or(0),
-            last_acked_id: self.last_acked_id,
-            mention_count: self.mention_count,
-            flags: self.flags,
-            last_viewed: self.last_viewed,
-            pin: self.pin,
-        }
-    }
-}

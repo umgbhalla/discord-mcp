@@ -22,7 +22,9 @@ impl State {
         let id = data["id"].string();
         let mut affected = vec![id.clone()];
         affected.extend(self.children_of(&id));
-        self.scopes(affected.iter().map(String::as_str), now)
+        let mut ops = self.scopes(affected.iter().map(String::as_str), now);
+        ops.extend(self.read_states.get(&id).map(|read| read.op(&id)));
+        ops
     }
 
     pub(super) fn on_channel_delete(&mut self, data: &Value, now: u64) -> Vec<Op> {
@@ -34,6 +36,7 @@ impl State {
                 .filter(|c| self.channels.get(c).is_some_and(|c| is_thread(c.kind))),
         );
         for channel in &gone {
+            self.pending_activity.remove(channel);
             self.channels.remove(channel);
             self.read_states.remove(channel);
         }
@@ -261,6 +264,10 @@ impl State {
         let Some(id) = channel["id"].opt_string() else {
             return; // N88-N90
         };
+        let pending = self
+            .pending_activity
+            .remove(&id)
+            .filter(|entry| Some(entry.guild.as_str()) == guild_id.as_deref());
         let previous = self.channels.get(&id);
         let guild_id = guild_id.or_else(|| previous.and_then(|c| c.guild_id.clone()));
         let name = match channel["name"].as_str().filter(|n| !n.is_empty()) {
@@ -277,7 +284,15 @@ impl State {
         // Updates may leave out the last message ID.
         let last_message_id = previous
             .map_or(0, |c| c.last_message_id)
-            .max(channel["last_message_id"].snowflake());
+            .max(channel["last_message_id"].snowflake())
+            .max(pending.as_ref().map_or(0, |p| p.head));
+        if let Some(pending) = &pending
+            && let Some(read) = self.read_states.get_mut(&id)
+            && pending.head > 0
+            && read.last_acked_id.is_none_or(|ack| pending.head > ack)
+        {
+            read.mention_count = None;
+        }
         let overwrites = if channel["permission_overwrites"].is_array() {
             Overwrite::parse_all(channel)
         } else {
@@ -351,7 +366,11 @@ impl State {
                 .as_u64()
                 .unwrap_or_else(|| previous.map_or(0, |c| c.kind)),
             pin: channel.get("last_pin_timestamp").map_or_else(
-                || previous.and_then(|c| c.pin),
+                || {
+                    previous
+                        .and_then(|c| c.pin)
+                        .or_else(|| pending.as_ref().and_then(|p| p.pin))
+                },
                 |v| v.as_str().and_then(crate::inbox::timestamp::micros),
             ),
             joined: channel

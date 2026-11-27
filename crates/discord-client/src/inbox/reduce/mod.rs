@@ -166,6 +166,8 @@ pub struct State {
     guild_names: HashMap<String, String>,
     guilds: HashMap<String, GuildAccess>,
     channels: HashMap<String, ChannelInfo>,
+    #[serde(default)]
+    pending_activity: HashMap<String, PendingActivity>,
     read_states: HashMap<String, ReadState>,
     read_version: Option<u64>,
     #[serde(default)]
@@ -195,6 +197,13 @@ pub struct State {
     users: HashMap<String, KnownUser>,
     /// Role ID -> name, across all guilds (snowflakes are globally unique).
     role_names: HashMap<String, String>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct PendingActivity {
+    guild: String,
+    head: u64,
+    pin: Option<i64>,
 }
 
 /// What a guild's permissions depend on besides channel overwrites.
@@ -436,3 +445,15 @@ impl State {
 
 #[cfg(test)]
 mod tests;
+impl ReadState {
+    fn op(self, id: &str) -> Op {
+        Op::ReadState {
+            channel_id: id.parse().unwrap_or(0),
+            last_acked_id: self.last_acked_id,
+            mention_count: self.mention_count,
+            flags: self.flags,
+            last_viewed: self.last_viewed,
+            pin: self.pin,
+        }
+    }
+}
