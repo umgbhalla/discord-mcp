@@ -1,0 +1,34 @@
+[
+  {
+    "id": "1",
+    "channel_id": "2",
+    "channel_type": 0,
+    "guild_id": "3",
+    "type": 19,
+    "flags": 1099511627776,
+    "content": "Hi <@4>",
+    "metadata": {"source": "fixture"},
+    "moderation_metadata": {"tag": "test"},
+    "nonce": 18446744073709551615,
+    "author": {
+      "id": "5",
+      "username": "writer",
+      "global_name": "Writer",
+      "display_name_styles": {"font_id": 1},
+      "future_decoration": {"value": 9}
+    },
+    "member": {"nick": "Guild writer", "roles": ["6"], "communication_disabled_until": null},
+    "mentions": [{"id": "4", "username": "reader", "global_name": "Reader", "member": {"nick": "Guild reader"}}],
+    "message_reference": {"type": 0, "channel_id": "2", "guild_id": "3", "message_id": "7"},
+    "referenced_message": null,
+    "potions": [{"type": 0, "used_by": "4", "emoji": [{"id": null, "name": "✨"}]}],
+    "shared_client_theme": {"colors": ["22D71D"], "gradient_angle": 180, "base_mix": 100, "base_theme": null},
+    "future_field": ["present", null]
+  },
+  {
+    "id": "8",
+    "type": 9876,
+    "message_reference": {"type": 1, "channel_id": "2", "message_id": "9"},
+    "content": "Outer"
+  }
+]
