@@ -33,6 +33,25 @@ impl State {
                 }
                 false
             }
+            "CHANNEL_INFO"
+            | "CHANNEL_STATUSES"
+            | "CHANNEL_MEMBER_COUNT_UPDATE"
+            | "VOICE_CHANNEL_STATUS_UPDATE"
+            | "VOICE_CHANNEL_START_TIME_UPDATE"
+            | "VOICE_STATE_UPDATE"
+            | "CALL_CREATE"
+            | "CALL_UPDATE"
+            | "CALL_DELETE" => {
+                for op in ops {
+                    if let Op::Scope(scope) = op {
+                        let id = scope.channel_id.to_string();
+                        if let Some(channel) = self.channels.get(&id) {
+                            entries.push(("channels".into(), id, serde_json::to_string(channel)?));
+                        }
+                    }
+                }
+                false
+            }
             "READY"
             | "READY_SUPPLEMENTAL"
             | "GUILD_MEMBERS_CHUNK"

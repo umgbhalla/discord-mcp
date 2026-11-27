@@ -45,11 +45,22 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             }
         }
         Op::Baseline { .. } => {
+            db.query("DELETE FROM account_notice", &[])?;
             db.query("DELETE FROM guild_outage", &[])?;
             db.query("DELETE FROM read_state", &[])?;
             db.query("DELETE FROM mention_roles", &[])?;
             db.query("DELETE FROM excluded_author", &[])?;
             return increment(db, "session");
+        }
+        Op::RequiredAction(action) => {
+            if let Some(action) = action {
+                db.query(
+                    "INSERT OR REPLACE INTO account_notice VALUES(1,?1,?2)",
+                    &[session.into(), action.as_str().into()],
+                )?;
+            } else {
+                db.query("DELETE FROM account_notice", &[])?;
+            }
         }
         Op::Scope(scope) => upsert_scope(db, session, revision, scope)?,
         Op::ScopeGone { channel_id } => {
@@ -252,7 +263,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             add,
             mine,
         } => {
-            change_cached(
+            change_or_queue(
                 db,
                 *channel_id,
                 *message_id,
@@ -264,7 +275,7 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             channel_id,
             message_id,
             change,
-        } => change_cached(
+        } => change_or_queue(
             db,
             *channel_id,
             *message_id,
@@ -276,6 +287,10 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
             message_ids,
         } => {
             for message_id in message_ids {
+                db.query(
+                    "DELETE FROM message_repair WHERE channel_id=?1 AND message_id=?2",
+                    &[key(*channel_id), key(*message_id)],
+                )?;
                 db.query(
                     "INSERT INTO message (channel_id, message_id, body, deleted, revision)
                      VALUES (?1, ?2, '{}', 1, ?3)
@@ -344,4 +359,17 @@ fn apply_vote(body: &mut serde_json::Value, answer: u64, add: bool, mine: bool) 
     } else if add {
         counts.push(serde_json::json!({"id":answer,"count":1,"me_voted":mine}));
     }
+}
+
+fn change_or_queue(
+    db: &mut dyn Db,
+    channel: u64,
+    message: u64,
+    change: impl FnOnce(&mut serde_json::Value),
+    revision: i64,
+) -> Result<()> {
+    if !change_cached(db, channel, message, change, revision)? {
+        super::jobs::repair::queue(db, channel, message, revision)?;
+    }
+    Ok(())
 }

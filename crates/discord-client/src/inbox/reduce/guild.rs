@@ -38,6 +38,20 @@ impl State {
             }
         }
         let guild = data["guild_id"].string();
+        if let Some(states) = data["voice_states"].as_array() {
+            let changed = self.voice_members(&guild, states, &Value::Null, true);
+            ops.extend(self.scopes(changed.iter().map(String::as_str), now));
+        } else {
+            let changed = self.voice_members(
+                &guild,
+                data["updated_voice_states"]
+                    .as_array()
+                    .map_or(&[], Vec::as_slice),
+                &data["removed_voice_states"],
+                false,
+            );
+            ops.extend(self.scopes(changed.iter().map(String::as_str), now));
+        }
         for field in ["updated_members", "members"] {
             ops.extend(self.members_changed(&guild, &data[field], now));
         }
@@ -81,7 +95,13 @@ impl State {
             );
         }
         let own = &mut self.guilds.entry(guild.to_owned()).or_default().own_member;
-        for key in ["communication_disabled_until", "pending", "flags", "nick"] {
+        for key in [
+            "communication_disabled_until",
+            "pending",
+            "flags",
+            "nick",
+            "joined_at",
+        ] {
             if let Some(value) = member.get(key) {
                 own[key] = value.clone();
             }
@@ -92,7 +112,7 @@ impl State {
     pub(super) fn on_guild_create(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild = data["id"].string();
         let mut ops = Vec::new();
-        if data["unavailable"] != true {
+        if !unavailable(data) {
             for field in ["channels", "threads"] {
                 let Some(present) = data[field].as_array() else {
                     continue;
@@ -159,6 +179,9 @@ impl State {
 
     pub(super) fn on_guild_update(&mut self, data: &Value, now: u64) -> Vec<Op> {
         let guild_id = data["id"].string();
+        if let Some(nsfw) = data["nsfw"].as_bool() {
+            self.guilds.entry(guild_id.clone()).or_default().nsfw = Some(nsfw);
+        }
         if let Some(level) = data["nsfw_level"].as_u64() {
             self.guilds.entry(guild_id.clone()).or_default().nsfw_level = Some(level);
         }
@@ -263,7 +286,7 @@ impl State {
 
     pub(super) fn on_guild_delete(&mut self, data: &Value) -> Vec<Op> {
         let guild_id = data["id"].string();
-        if data["unavailable"] == true || data["geo_restricted"] == true {
+        if unavailable(data) {
             self.unavailable.insert(guild_id.clone());
             return vec![
                 Op::ScopeUncertain {
@@ -306,7 +329,7 @@ impl State {
         let Some(guild_id) = guild["id"].opt_string() else {
             return; // N94-N96
         };
-        if guild["unavailable"] == true || guild["geo_restricted"] == true {
+        if unavailable(guild) {
             self.unavailable.insert(guild_id);
             return;
         }
@@ -332,6 +355,9 @@ impl State {
                 .or_default()
                 .default_notifications = Some(level);
         }
+        if let Some(nsfw) = properties["nsfw"].as_bool() {
+            self.guilds.entry(guild_id.clone()).or_default().nsfw = Some(nsfw);
+        }
         if let Some(level) = properties["nsfw_level"].as_u64() {
             self.guilds.entry(guild_id.clone()).or_default().nsfw_level = Some(level);
         }
@@ -344,6 +370,9 @@ impl State {
         self.set_roles(&guild_id, &guild["roles"]);
         for channel in guild["channels"].items().chain(guild["threads"].items()) {
             self.add_channel(channel, Some(guild_id.clone()));
+        }
+        if let Some(states) = guild["voice_states"].as_array() {
+            self.voice_members(&guild_id, states, &Value::Null, true);
         }
     }
 
@@ -363,21 +392,28 @@ impl State {
                 .roles
                 .insert(role["id"].string(), perms::bits(&role["permissions"]));
         }
+        if let Some(mine) = self.my_roles.get_mut(guild_id) {
+            mine.retain(|id| access.roles.contains_key(id));
+        }
     }
 }
 
 pub(super) fn availability(guild: &Value) -> Op {
     let restricted = guild["geo_restricted"] == true;
-    let report = (restricted || guild["unavailable"] == true).then(|| {
-        crate::inbox::model::UnavailableGuild {
-            guild_id: guild["id"].string(),
-            geo_restricted: restricted,
-            name: guild["name"].opt_string().filter(|_| restricted),
-            icon: guild["icon"].opt_string().filter(|_| restricted),
-        }
+    let report = unavailable(guild).then(|| crate::inbox::model::UnavailableGuild {
+        guild_id: guild["id"].string(),
+        geo_restricted: restricted,
+        name: guild["name"].opt_string().filter(|_| restricted),
+        icon: guild["icon"].opt_string().filter(|_| restricted),
     });
     Op::GuildAvailability {
         guild_id: guild["id"].snowflake(),
         report,
     }
+}
+
+fn unavailable(guild: &Value) -> bool {
+    guild["unavailable"] == true
+        || guild["geo_restricted"] == true
+        || guild["data_mode"] == "unavailable"
 }

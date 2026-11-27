@@ -31,8 +31,36 @@ pub enum PreviewLength {
     Full,
 }
 
+/// Select the rows to page while retaining the same channel access and mute rules.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxView {
+    /// Active DMs, unread channels, and individual mentions.
+    #[default]
+    Activity,
+    /// One row per channel or DM with confirmed unread activity.
+    UnreadChannels,
+    /// One row per eligible channel or DM, including empty and fully read scopes.
+    AllChannels,
+    /// Only individual unread mention rows.
+    Mentions,
+}
+
+impl InboxView {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Activity => "activity",
+            Self::UnreadChannels => "unread_channels",
+            Self::AllChannels => "all_channels",
+            Self::Mentions => "mentions",
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct InboxQuery {
+    #[serde(default)]
+    pub view: InboxView,
     /// Include muted servers and channels (muted ones with mentions are always shown).
     #[serde(default)]
     pub include_muted: bool,
@@ -179,6 +207,9 @@ pub struct Coverage {
     pub ranges: Vec<IdRange>,
     /// Known holes up to the latest message.
     pub gaps: Vec<IdRange>,
+    /// Discord's outstanding account action, when supplied on the first inbox page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_action: Option<String>,
     /// Current guild outages reported on the first page of an inbox snapshot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable_guilds: Vec<UnavailableGuild>,
@@ -192,6 +223,7 @@ impl Coverage {
             state: CoverageState::Unknown,
             ranges: Vec::new(),
             gaps: Vec::new(),
+            required_action: None,
             unavailable_guilds: Vec::new(),
         }
     }

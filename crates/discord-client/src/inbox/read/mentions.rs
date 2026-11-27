@@ -23,7 +23,43 @@ pub async fn preload<H: Host>(host: &H) -> Result<()> {
         let Some(job) = store.claim_job(view.session, host.now_ms(), &host.random_id())? else {
             break;
         };
-        let (bodies, interval, throttled, delay) = if job.channel == 0 {
+        let (bodies, interval, throttled, delay) = if let Some(target) = job.target {
+            let path = format!("/channels/{}/messages", job.channel);
+            let scope = store.scope(job.channel)?;
+            let Some(scope) =
+                scope.filter(|s| view.verified(s) && s.grants.view && s.grants.history)
+            else {
+                store.finish_job(&job, &[], None, None, None)?;
+                continue;
+            };
+            let raw = host
+                .fetch(
+                    &path,
+                    vec![("limit", "1".into()), ("around", target.to_string())],
+                )
+                .await?;
+            if matches!(raw.status, 403 | 404) && view.matches(&host.view()) {
+                store.deny_history(&scope)?;
+            }
+            let bodies = if raw.status == 200 {
+                raw.body
+                    .items()
+                    .filter(|body| {
+                        body["id"].snowflake() == target
+                            && body["channel_id"].snowflake() == job.channel
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            (
+                bodies,
+                None,
+                raw.status == 429,
+                raw.retry_seconds().map(seconds_to_ms),
+            )
+        } else if job.channel == 0 {
             let mut query = vec![
                 ("limit", "25".to_owned()),
                 ("roles", "true".to_owned()),

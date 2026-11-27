@@ -1,4 +1,5 @@
 use super::Store;
+use crate::inbox::model::InboxQuery;
 
 use crate::inbox::reduce::{Grants, ScopeRecord};
 use crate::inbox::sql::{Arg, Backend, Db, Row, count, key, opt_key};
@@ -53,6 +54,7 @@ pub(crate) struct StoredManifest {
 
 pub(crate) struct FirstPage {
     pub stored: Option<StoredManifest>,
+    pub required_action: Option<String>,
     pub outages: Vec<crate::inbox::model::UnavailableGuild>,
     pub keys: Vec<ManifestKey>,
     pub rows: Vec<InboxRow>,
@@ -63,9 +65,10 @@ const CANDIDATES:&str="channels AS (
                     SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
                            CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history AND (s.last_message_id>?5 OR s.pin IS NOT NULL)
-                      AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id OR s.pin>coalesce(r.pin,-1))
-                      AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL)
+                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history AND ?8!='mentions' AND (?8='all_channels' OR s.last_message_id>?5 OR s.pin IS NOT NULL)
+                      AND (?8='all_channels' OR (?8='activity' AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id=''))
+                           OR (r.last_acked_id!='' AND s.last_message_id>r.last_acked_id) OR s.pin>coalesce(r.pin,-1))
+                      AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND s.guild_id IS NULL))
                       AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0)
                     ORDER BY activity DESC, rank, s.channel_id LIMIT ?4
                 ), mentions AS (
@@ -73,7 +76,7 @@ const CANDIDATES:&str="channels AS (
                     FROM mention m JOIN scope s USING(channel_id)
                     JOIN message g USING(channel_id,message_id)
                     LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
+                    WHERE ?8 IN ('activity','mentions') AND s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
                       AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?4
                 ), candidates AS (SELECT * FROM channels UNION ALL SELECT * FROM mentions
@@ -94,7 +97,8 @@ const HYDRATE:&str="SELECT s.channel_id, s.guild_id, s.guild_name, s.kind, s.nam
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
                           WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
                     WHERE s.session=?1 AND s.session=(SELECT value FROM meta WHERE key='session') AND (s.inbox_visible OR (?7 AND w.message_id IS NULL AND s.kind IN ('message_request','spam_request'))) AND s.visible AND s.history
-                      AND ((w.message_id IS NULL AND (NOT s.mentions_only OR r.mention_count>0 OR s.guild_id IS NULL) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
+                      AND ((w.message_id IS NULL
+                          AND (?8!='unread_channels' OR (r.last_acked_id!='' AND s.last_message_id>r.last_acked_id) OR s.pin>coalesce(r.pin,-1)) AND (?8='all_channels' OR NOT s.mentions_only OR r.mention_count>0 OR (?8='activity' AND s.guild_id IS NULL)) AND (?2 OR NOT s.muted OR s.mute_until<=?3 OR r.mention_count>0))
                         OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
                             AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))";
 
@@ -124,9 +128,8 @@ impl<B: Backend> Store<B> {
     pub(crate) fn first_page(
         &self,
         session: i64,
-        muted: bool,
+        query: &InboxQuery,
         now: u64,
-        include_requests: bool,
         page_limit: usize,
         expires_at: i64,
     ) -> Result<FirstPage> {
@@ -139,16 +142,19 @@ impl<B: Backend> Store<B> {
                 wanted AS (SELECT * FROM ordered WHERE position<?6), hydrated AS MATERIALIZED ({HYDRATE})
                 SELECT h.*, o.channel_id,o.message_id,o.activity,o.kind,meta.value,
                     CASE WHEN coalesce(o.position,0)=0 THEN
-                    (SELECT json_group_array(json(body) ORDER BY guild_id) FROM guild_outage WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session')) END
+                    (SELECT json_group_array(json(body) ORDER BY guild_id) FROM guild_outage WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session')) END,
+                    CASE WHEN coalesce(o.position,0)=0 THEN (SELECT required_action FROM account_notice WHERE session=?1 AND session=(SELECT value FROM meta WHERE key='session')) END
                 FROM meta LEFT JOIN ordered o ON 1 LEFT JOIN hydrated h ON h.position=o.position
                 WHERE meta.key='revision' ORDER BY o.position");
-            let mut args = [session.into(),muted.into(),key(now),count(INLINE_ROWS + 1),key(0),count(page_limit),include_requests.into()];
+            let view = query.view.key();
+            let mut args = [session.into(),query.include_muted.into(),key(now),count(INLINE_ROWS + 1),key(0),count(page_limit),query.include_requests.into(),view.into()];
             let records=db.query(&sql,&args)?;
-            let mut page=FirstPage{stored:None,outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
+            let mut page=FirstPage{stored:None,required_action:None,outages:Vec::new(),keys:Vec::new(),rows:Vec::new(),revision:0};
             for row in records {
                 page.revision=row[25].int();
                 if let Some(outages) = row[26].text() {
                     page.outages = serde_json::from_str(outages)?;
+                    page.required_action = row[27].string();
                 }
                 if let Some(channel)=row[21].opt_id() {
                     page.keys.push(ManifestKey{channel,message:row[22].opt_id(),activity:row[23].id(),kind:row[24].string().unwrap_or_default()});
@@ -160,7 +166,7 @@ impl<B: Backend> Store<B> {
                 // All reads between two expirations can share this snapshot.
                 let boundary = db.query("SELECT max(mute_until) FROM scope WHERE session=?1 AND muted=1 AND mute_until<=?2",
                     &[session.into(),key(now)])?.first().and_then(|r|r[0].opt_id()).unwrap_or(0);
-                let id = format!("{session}/{}/{muted}/{include_requests}/{boundary}",page.revision);
+                let id = format!("{session}/{}/{}/{}/{boundary}/{view}",page.revision,query.include_muted,query.include_requests);
                 let prior = db.query("SELECT total FROM inbox_manifest WHERE id=?1", &[id.as_str().into()])?;
                 let total = if let Some(row) = prior.first() {
                     usize::try_from(row[0].int())?
@@ -173,7 +179,7 @@ impl<B: Backend> Store<B> {
                     params.push(id.as_str().into());
                     db.query(&format!("WITH {CANDIDATES}
                         INSERT INTO inbox_manifest_item(manifest,position,channel_id,message_id,activity,kind)
-                        SELECT ?8,row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1,
+                        SELECT ?9,row_number() OVER (ORDER BY activity DESC,rank,channel_id,message_id)-1,
                             channel_id,message_id,activity,kind FROM candidates"), &params)?;
                     let counts = db.query("SELECT count(*) FROM inbox_manifest_item WHERE manifest=?1", &[id.as_str().into()])?;
                     let total = counts[0][0].int();
@@ -190,7 +196,7 @@ impl<B: Backend> Store<B> {
     pub(crate) fn stored_inbox_page(
         &self,
         session: i64,
-        filter: (bool, bool),
+        query: &InboxQuery,
         now: u64,
         id: &str,
         offset: usize,
@@ -209,12 +215,13 @@ impl<B: Backend> Store<B> {
                 &sql,
                 &[
                     session.into(),
-                    filter.0.into(),
+                    query.include_muted.into(),
                     key(now),
                     id.into(),
                     count(offset),
                     count(limit),
-                    filter.1.into(),
+                    query.include_requests.into(),
+                    query.view.key().into(),
                 ],
             )?;
             rows.iter()
@@ -238,14 +245,13 @@ impl<B: Backend> Store<B> {
         &self,
         session: i64,
         keys: &[(String, Option<String>)],
-        include_requests: bool,
-        include_muted: bool,
+        query: &InboxQuery,
         now: u64,
     ) -> Result<Vec<InboxRow>> {
         self.tx(|db|{
             let sql=format!("WITH wanted AS (SELECT key AS position,value->>0 AS channel_id,value->>1 AS message_id FROM json_each(?4))
                 {HYDRATE} ORDER BY w.position");
-            db.query(&sql,&[session.into(),include_muted.into(),key(now),serde_json::to_string(keys)?.into(),Arg::Null,Arg::Null,include_requests.into()])?.iter().map(inbox_row).collect()
+            db.query(&sql,&[session.into(),query.include_muted.into(),key(now),serde_json::to_string(keys)?.into(),Arg::Null,Arg::Null,query.include_requests.into(),query.view.key().into()])?.iter().map(inbox_row).collect()
         })
     }
 
@@ -435,6 +441,7 @@ pub(super) fn purge(db: &mut dyn Db, channel_id: u64) -> Result<()> {
         "cursor",
         "read_state",
         "preload_job",
+        "message_repair",
     ] {
         db.query(
             &format!("DELETE FROM {table} WHERE channel_id = ?1"),

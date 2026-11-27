@@ -825,3 +825,171 @@ fn full_preview_projects_the_forwarded_text_with_mentions_and_author() {
     let expected = format!("B (@bob): {} @bob", "é".repeat(130));
     assert_eq!(full.items[0].preview.as_deref(), Some(expected.as_str()));
 }
+
+#[test]
+fn inbox_views_page_empty_scopes_unread_channels_and_mentions_separately() {
+    use crate::inbox::model::InboxView;
+    let (host, mut state) = connected();
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "CHANNEL_CREATE",
+            &json!({"id":"201","type":1,"recipient_ids":["2"]}),
+            NOW,
+        ),
+    );
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "MESSAGE_ACK",
+            &json!({"channel_id":"200","message_id":"700"}),
+            NOW,
+        ),
+    );
+    host.dispatch(Some(4), &state.apply("MESSAGE_CREATE", &json!({"id":"701","channel_id":"100","guild_id":"10","author":{"id":"2"},"mentions":[{"id":"1"}]}), NOW));
+    let rows = |view| {
+        inbox(
+            &host,
+            &InboxQuery {
+                view,
+                ..InboxQuery::default()
+            },
+        )
+        .unwrap()
+        .items
+    };
+    let unread = rows(InboxView::UnreadChannels);
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].channel_id, "100");
+    let mentions = rows(InboxView::Mentions);
+    assert_eq!(mentions.len(), 1);
+    assert_eq!(mentions[0].message_id.as_deref(), Some("701"));
+    let all = rows(InboxView::AllChannels);
+    assert_eq!(all.len(), 4);
+    let empty = all.iter().find(|row| row.channel_id == "201").unwrap();
+    assert_eq!((empty.unread, empty.mention_count), (None, None));
+    assert!(empty.latest_message_id.is_none());
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn incoming_call_updates_the_dm_without_opening_voice() {
+    let (host, mut state) = connected();
+    let mut seq = 1;
+    let mut dispatch = |event, data: Value| {
+        seq += 1;
+        host.dispatch(Some(seq), &state.apply(event, &data, NOW));
+    };
+    let metadata = || {
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|r| r.channel_id == "200")
+            .unwrap()
+            .channel_metadata
+    };
+    dispatch(
+        "CALL_CREATE",
+        json!({"channel_id":"200","message_id":"720","region":"india","ringing":["1"],
+        "voice_states":[{"user_id":"2","session_id":"private"}]}),
+    );
+    assert_eq!(
+        metadata()["call"],
+        json!({"message_id":"720","region":"india","ringing":["1"],"participant_ids":["2"]})
+    );
+    dispatch(
+        "CALL_UPDATE",
+        json!({"channel_id":"200","message_id":"720","region":"india","ringing":[]}),
+    );
+    assert_eq!(metadata()["call"]["ringing"], json!([]));
+    dispatch("CALL_DELETE", json!({"channel_id":"200"}));
+    assert!(metadata().get("call").is_none());
+    assert!(host.requests.borrow().is_empty());
+}
+
+#[test]
+fn required_action_is_visible_on_an_empty_inbox_and_clears() {
+    let host = Fixture::new();
+    let mut state = State::default();
+    let notice = || {
+        inbox(&host, &InboxQuery::default())
+            .unwrap()
+            .coverage
+            .required_action
+    };
+    host.dispatch(
+        Some(1),
+        &state.apply(
+            "READY",
+            &json!({"user":{"id":"1"},"required_action":"REQUIRE_VERIFIED_EMAIL"}),
+            NOW,
+        ),
+    );
+    assert_eq!(notice().as_deref(), Some("REQUIRE_VERIFIED_EMAIL"));
+    host.dispatch(
+        Some(2),
+        &state.apply(
+            "USER_REQUIRED_ACTION_UPDATE",
+            &json!({"required_action":"REQUIRE_VERIFIED_PHONE"}),
+            NOW,
+        ),
+    );
+    assert_eq!(notice().as_deref(), Some("REQUIRE_VERIFIED_PHONE"));
+    host.dispatch(
+        Some(3),
+        &state.apply(
+            "USER_REQUIRED_ACTION_UPDATE",
+            &json!({"required_action":null}),
+            NOW,
+        ),
+    );
+    assert_eq!(notice(), None);
+}
+
+#[test]
+fn uncached_reactions_repair_the_exact_message_once_and_leave_tombstones_alone() {
+    let (host, mut state) = connected();
+    let store = host.view().store.unwrap();
+    let delta = json!({"channel_id":"100","message_id":"444","guild_id":"10","user_id":"2","emoji":{"name":"👍"}});
+    host.dispatch(Some(2), &state.apply("MESSAGE_REACTION_ADD", &delta, NOW));
+    host.dispatch(
+        Some(3),
+        &state.apply("MESSAGE_REACTION_REMOVE", &delta, NOW),
+    );
+    host.respond(
+        200,
+        json!([{"id":"444","channel_id":"100","content":"target","reactions":[{"count":2}]},
+                            {"id":"445","channel_id":"100","content":"neighbor"}]),
+    );
+    for _ in 0..3 {
+        host.respond(200, json!([]));
+    }
+    block_on(preload(&host)).unwrap();
+    assert_eq!(
+        store.message(100, 444).unwrap().unwrap()["reactions"][0]["count"],
+        2
+    );
+    assert!(store.message(100, 445).unwrap().is_none());
+    let calls = host.requests.borrow().len();
+    assert_eq!(
+        host.requests
+            .borrow()
+            .iter()
+            .filter(|path| path.contains("around=444"))
+            .count(),
+        1
+    );
+    host.dispatch(
+        Some(4),
+        &state.apply(
+            "MESSAGE_DELETE",
+            &json!({"id":"444","channel_id":"100"}),
+            NOW,
+        ),
+    );
+    host.dispatch(Some(5), &state.apply("MESSAGE_REACTION_ADD", &delta, NOW));
+    block_on(preload(&host)).unwrap();
+    assert_eq!(host.requests.borrow().len(), calls);
+    assert!(store.message(100, 444).unwrap().is_none());
+}

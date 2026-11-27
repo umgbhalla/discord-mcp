@@ -1,3 +1,7 @@
+mod call;
+pub(super) mod observations;
+pub(super) mod voice;
+
 use super::{ChannelInfo, Grants, Op, ScopeRecord, State};
 use crate::json::ValueExt;
 use crate::{
@@ -67,6 +71,9 @@ impl State {
         }
         let (mentions_only, subscribed) = self.unread_policy(id, channel);
         let mut metadata = channel.metadata.clone();
+        if let Some(roster) = &channel.voice_members {
+            metadata["voice_members"] = serde_json::json!(roster);
+        }
         if channel.guild_id.is_none()
             && let [recipient] = channel.recipients.as_slice()
             && let Some(relationship) = self.relationship_details.get(recipient)
@@ -76,12 +83,13 @@ impl State {
         if let Some(settings) = self.settings.get(channel.guild_id.as_deref().unwrap_or("")) {
             settings.annotate(id, channel.parent_id.as_deref(), &mut metadata);
         }
-        if let Some(level) = channel
-            .guild_id
-            .as_ref()
-            .and_then(|g| self.guilds.get(g)?.nsfw_level)
-        {
-            metadata["guild_nsfw_level"] = level.into();
+        if let Some(guild) = channel.guild_id.as_ref().and_then(|id| self.guilds.get(id)) {
+            if let Some(level) = guild.nsfw_level {
+                metadata["guild_nsfw_level"] = level.into();
+            }
+            if let Some(nsfw) = guild.nsfw {
+                metadata["guild_nsfw"] = nsfw.into();
+            }
         }
         if let Some(guild) = channel.guild_id.as_deref() {
             let (everyone, roles) = self.suppression(id, guild);
@@ -238,7 +246,9 @@ impl State {
         let has = |bit| p & bit != 0;
         let age_restricted = channel.metadata["nsfw"] == true
             || target.metadata["nsfw"] == true
-            || matches!(guild.nsfw_level, Some(1 | 3));
+            || guild
+                .nsfw_level
+                .map_or(guild.nsfw == Some(true), |level| matches!(level, 1 | 3));
         if age_restricted && self.nsfw_allowed != Some(true) {
             return self.nsfw_allowed.map(|_| Grants::default());
         }
@@ -270,15 +280,19 @@ impl State {
             .filter(|entry| Some(entry.guild.as_str()) == guild_id.as_deref());
         let previous = self.channels.get(&id);
         let guild_id = guild_id.or_else(|| previous.and_then(|c| c.guild_id.clone()));
+        let recipients_changed =
+            channel.get("recipients").is_some() || channel.get("recipient_ids").is_some();
         let name = match channel["name"].as_str().filter(|n| !n.is_empty()) {
             Some(name) if guild_id.is_some() => format!("#{name}"),
             Some(name) => name.to_owned(),
-            None if channel.get("recipients").is_none()
-                && channel.get("recipient_ids").is_none()
-                && previous.is_some() =>
+            None if channel.get("name").is_none()
+                && previous.is_some_and(|c| c.explicit_name || !recipients_changed) =>
             {
                 previous.map(|c| c.name.clone()).unwrap_or_default()
             }
+            None if !recipients_changed && guild_id.is_none() => previous
+                .map(|c| self.recipient_names(c.recipients.iter().map(String::as_str)))
+                .unwrap_or_default(),
             None => self.dm_name(channel),
         };
         // Updates may leave out the last message ID.
@@ -334,6 +348,7 @@ impl State {
             }
         }
         let info = ChannelInfo {
+            voice_members: previous.and_then(|c| c.voice_members.clone()),
             observations: previous.map(|c| c.observations.clone()).unwrap_or_default(),
             metadata,
             name,
@@ -435,13 +450,22 @@ impl State {
 
     /// Names a DM after its recipients (`recipient_ids` in READY).
     fn dm_name(&self, channel: &Value) -> String {
-        let ids = channel["recipient_ids"] // N98-N108
+        let ids = channel["recipient_ids"]
             .items()
-            .map(ValueExt::string)
-            .chain(channel["recipients"].items().map(|u| u["id"].string()));
-        ids.map(|id| match self.users.get(&id) {
-            Some(user) => format!("@{}", user.username),
-            None => id,
+            .filter_map(Value::as_str)
+            .chain(
+                channel["recipients"]
+                    .items()
+                    .filter_map(|u| u["id"].as_str()),
+            );
+        self.recipient_names(ids)
+    }
+
+    fn recipient_names<'a>(&self, ids: impl Iterator<Item = &'a str>) -> String {
+        ids.map(|id| {
+            self.users
+                .get(id)
+                .map_or_else(|| id.to_owned(), |user| format!("@{}", user.username))
         })
         .collect::<Vec<_>>()
         .join(", ")

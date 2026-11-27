@@ -56,6 +56,10 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     let now = crate::snowflake::from_unix_ms(host.now_ms());
     let mut binding = format!("inbox|{}", query.include_muted);
     let full_preview = query.preview_length == crate::inbox::model::PreviewLength::Full;
+    if query.view != crate::inbox::model::InboxView::Activity {
+        binding.push('|');
+        binding.push_str(query.view.key());
+    }
     if full_preview {
         binding.push_str("|full_preview");
     }
@@ -67,6 +71,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     }
     let mut first_rows = None;
     let mut outages = Vec::new();
+    let mut required_action = None;
     let manifest = if let Some(cursor) = &query.cursor {
         let Some(state) = store.cursor(cursor, &binding, host.now_ms())? else {
             return Ok(expired("inbox", as_of));
@@ -75,14 +80,14 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     } else {
         let page = store.first_page(
             view.session,
-            query.include_muted,
+            query,
             now,
-            query.include_requests,
             limit,
             host.now_ms().saturating_add(super::CURSOR_TTL_MS),
         )?;
         first_rows = Some(page.rows);
         outages = page.outages;
+        required_action = page.required_action;
         let revision = page.revision;
         let keys = page.keys.into_iter().map(RowKey::from).collect();
         Manifest {
@@ -104,14 +109,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             .collect()
     } else if let Some(stored) = &manifest.stored {
         store
-            .stored_inbox_page(
-                view.session,
-                (query.include_muted, query.include_requests),
-                now,
-                &stored.id,
-                manifest.offset,
-                limit,
-            )?
+            .stored_inbox_page(view.session, query, now, &stored.id, manifest.offset, limit)?
             .into_iter()
             .map(|(key, row)| item(&RowKey::from(key), row, full_preview))
             .collect()
@@ -127,13 +125,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
             })
             .collect();
         store
-            .inbox_page(
-                view.session,
-                &wanted,
-                query.include_requests,
-                query.include_muted,
-                now,
-            )?
+            .inbox_page(view.session, &wanted, query, now)?
             .into_iter()
             .map(|row| item(&keys[row.position], row, full_preview))
             .collect()
@@ -174,6 +166,7 @@ pub fn inbox<H: Host>(host: &H, query: &InboxQuery) -> Result<Page<InboxItem>> {
     };
     let mut coverage = Coverage::unknown("inbox");
     coverage.state = CoverageState::Partial;
+    coverage.required_action = required_action;
     coverage.unavailable_guilds = outages;
     Ok(Page {
         items,

@@ -10,16 +10,17 @@ fn versioned(value: &Value) -> std::slice::Iter<'_, Value> {
 
 impl State {
     pub(super) fn on_ready(&mut self, data: &Value, now: u64) -> Vec<Op> {
-        let mut next = Self::from_ready(data);
+        // A stale delta cannot introduce a marker, even for a resource
+        // with no previous entry. Guild feature heads still come from READY.
+        let stale_reads = data["user"]["id"].as_str() == Some(&self.my_id)
+            && data["read_state"]["partial"] == true
+            && data["read_state"]["version"]
+                .as_u64()
+                .zip(self.read_version)
+                .is_some_and(|(new, old)| new < old);
+        let mut next = Self::from_ready(data, stale_reads);
         if self.my_id == next.my_id {
             if data["read_state"]["partial"] == true {
-                let stale = next
-                    .read_version
-                    .zip(self.read_version)
-                    .is_some_and(|(new, old)| new < old);
-                if stale {
-                    next.read_states.clear();
-                }
                 next.read_version = next.read_version.max(self.read_version);
                 next.read_markers_complete = self.read_markers_complete;
                 for (id, read) in std::mem::take(&mut self.read_states) {
@@ -37,7 +38,7 @@ impl State {
                     for (kind, mut saved) in states {
                         let entry = next.features.entry(id.clone()).or_default().entry(kind);
                         if let std::collections::btree_map::Entry::Occupied(mut current) = entry {
-                            if stale || !updated.contains(&(id.as_str(), kind)) {
+                            if stale_reads || !updated.contains(&(id.as_str(), kind)) {
                                 saved.latest_id =
                                     current.get().latest_id.clone().or(saved.latest_id);
                                 current.insert(saved);
@@ -67,6 +68,9 @@ impl State {
         let mut ops = vec![Op::Baseline {
             account_id: self.my_id.clone(),
         }];
+        if let Some(action) = data["required_action"].as_str() {
+            ops.push(Op::RequiredAction(Some(action.to_owned())));
+        }
         for guild in data["guilds"]
             .items()
             .filter(|g| self.unavailable.contains(&g["id"].string()))
@@ -100,6 +104,14 @@ impl State {
             ops.extend(self.scope(&id, now).map(Op::Scope));
             ops.extend(self.read_states.get(&id).map(|r| r.op(&id)));
         }
+        for guild in data["guilds"].items() {
+            if let (Some(id), Some(states)) =
+                (guild["id"].as_str(), guild["voice_states"].as_array())
+            {
+                let changed = self.voice_members(id, states, &Value::Null, true);
+                ops.extend(self.scopes(changed.iter().map(String::as_str), now));
+            }
+        }
         for (guild, members) in data["guilds"].items().zip(data["merged_members"].items()) {
             ops.extend(self.members_changed(&guild["id"].string(), members, now));
         }
@@ -130,7 +142,7 @@ impl State {
         state
     }
 
-    fn from_ready(ready: &Value) -> Self {
+    fn from_ready(ready: &Value, stale_reads: bool) -> Self {
         let mut state = Self {
             my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
             nsfw_allowed: ready["user"]["nsfw_allowed"].as_bool(),
@@ -170,7 +182,7 @@ impl State {
             }
             state.add_channel(channel, None);
         }
-        for read in versioned(&ready["read_state"]) {
+        for read in versioned(&ready["read_state"]).filter(|_| !stale_reads) {
             // Type 0 is channel messages; others track events, badges, etc.
             if read["read_state_type"].as_u64().unwrap_or(0) == 0 {
                 let read_state = ReadState {

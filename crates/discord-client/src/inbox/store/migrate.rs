@@ -24,6 +24,8 @@ const MIGRATIONS: &[(i64, &[&str])] = &[
     (15, schema::V15),
     (16, schema::V16),
     (17, schema::V17),
+    (18, schema::V18),
+    (19, schema::V19),
 ];
 
 pub(super) fn apply(db: &mut dyn Db) -> Result<()> {

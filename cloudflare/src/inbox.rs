@@ -563,6 +563,9 @@ impl Account {
             if out.new_session {
                 self.spawn_preload();
             }
+            if out.pending_backfill {
+                self.preload_if_due();
+            }
             if event == "RESUMED" {
                 self.tracker.resumed();
                 self.preload_if_due();
@@ -572,13 +575,30 @@ impl Account {
         match outcome {
             Ok(Sequence::Apply | Sequence::Duplicate) => Ok(()),
             Err(reason) => {
+                // The reducer advanced before SQLite rejected this event. Replay
+                // from the last committed projection, including for a no-op dispatch.
+                *session = GatewaySession::default();
                 self.reducer.replace(Reducer::default());
-                session.invalid_session(false);
+                if let Some((gateway, reducer)) = self
+                    .tracker
+                    .recover(credential, writer)
+                    .map_err(|e| format!("{reason}; checkpoint recovery failed: {e}"))?
+                {
+                    *session = gateway;
+                    self.reducer.replace(reducer);
+                }
                 Err(reason)
             }
-            Ok(Sequence::Gap | Sequence::Fenced) => {
+            Ok(Sequence::Gap) => {
                 session.invalid_session(false);
-                Err("Gateway sequence gap or stale writer".into())
+                if let Some(store) = self.tracker.view().store {
+                    store.invalidate_gateway().map_err(|e| e.to_string())?;
+                }
+                Err("Gateway sequence gap".into())
+            }
+            Ok(Sequence::Fenced) => {
+                self.terminal.set(true);
+                Err("Gateway writer was replaced".into())
             }
         }
     }

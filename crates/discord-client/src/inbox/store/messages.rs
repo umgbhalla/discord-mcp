@@ -426,7 +426,7 @@ pub(super) fn change_cached(
     message_id: u64,
     change: impl FnOnce(&mut Value),
     revision: i64,
-) -> Result<()> {
+) -> Result<bool> {
     let rows = db.query(
         "SELECT body FROM message WHERE channel_id = ?1 AND message_id = ?2 AND deleted = 0 AND partial=0",
         &[key(channel_id), key(message_id)],
@@ -436,7 +436,7 @@ pub(super) fn change_cached(
         .and_then(|r| r[0].text())
         .and_then(|t| serde_json::from_str::<Value>(t).ok())
     else {
-        return Ok(());
+        return Ok(false);
     };
     change(&mut body);
     db.query(
@@ -448,7 +448,7 @@ pub(super) fn change_cached(
             Arg::Int(revision),
         ],
     )?;
-    Ok(())
+    Ok(true)
 }
 
 fn edit_time(body: &Value) -> Option<i64> {

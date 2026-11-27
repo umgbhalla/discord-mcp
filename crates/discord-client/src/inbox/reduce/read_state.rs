@@ -74,7 +74,9 @@ impl State {
             read.mention_count = Some(mentions);
         }
         read.flags = data["flags"].as_u64().or(read.flags);
-        read.last_viewed = data["last_viewed"].as_u64().or(read.last_viewed);
+        if let Some(viewed) = data.get("last_viewed") {
+            read.last_viewed = viewed.as_u64();
+        }
         vec![read.op(&channel_id)]
     }
 
