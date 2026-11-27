@@ -2,6 +2,7 @@
 //! <https://docs.discord.food/authentication#login-account>
 
 use anyhow::{Context, Result, bail};
+use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 
 use crate::{Discord, credentials, transport::LoginHttp};
@@ -107,6 +108,64 @@ impl Discord {
             &self.credentials,
             generation,
             login_token(&response)?,
+        )
+        .await
+    }
+
+    /// Creates a single-use handoff for another native client on the same IP.
+    pub async fn create_login_handoff(&self) -> Result<String> {
+        let (generation, token) = self.credentials.snapshot();
+        let token = token.ok_or(crate::AuthError::NotLoggedIn)?;
+        let key = format!("{:016x}{:016x}", OsRng.next_u64(), OsRng.next_u64());
+        let reply = LoginHttp::new()?
+            .post_once("/auth/handoff", &json!({"key":key}), Some(&token), None)
+            .await?;
+        if crate::transport::rejected_credential(reply.status, &reply.body) {
+            self.credentials.reject(&token);
+            return Err(crate::AuthError::Rejected.into());
+        }
+        if !(200..300).contains(&reply.status) {
+            bail!(
+                "{}",
+                reply
+                    .message
+                    .unwrap_or_else(|| format!("Discord handoff failed (HTTP {})", reply.status))
+            );
+        }
+        let ticket = reply.body["handoff_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("Discord returned no handoff ticket")?;
+        self.credentials
+            .with_generation(generation, || {
+                json!({"key":key, "handoff_token":ticket}).to_string()
+            })
+            .context("login changed during the handoff")
+    }
+
+    pub async fn login_with_handoff(&self, handoff: &str) -> Result<String> {
+        let generation = self.credentials.begin_login()?;
+        let document: Value =
+            serde_json::from_str(handoff).context("expected a Discord login handoff")?;
+        let key = document["key"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing handoff key")?;
+        let ticket = document["handoff_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing handoff ticket")?;
+        let reply = LoginHttp::new()?
+            .post(
+                "/auth/handoff/exchange",
+                &json!({"key":key,"handoff_token":ticket}),
+            )
+            .await?;
+        super::finish(
+            &self.transport,
+            &self.credentials,
+            generation,
+            login_token(&reply)?,
         )
         .await
     }

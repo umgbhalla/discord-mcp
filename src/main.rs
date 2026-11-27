@@ -19,6 +19,8 @@ Usage:
   discord-mcp login           Log in by scanning a QR code with the Discord mobile app
   discord-mcp login --token   Log in with a token read from stdin
   discord-mcp login --password  Log in with email or phone, password, and MFA if requested
+  discord-mcp handoff         Write a single-use login handoff to a pipe
+  discord-mcp login --handoff   Read a same-IP login handoff from stdin
   discord-mcp login --one-time  Log in with a one-time ticket from Discord
   discord-mcp logout          Remove the stored token from the OS keychain
   discord-mcp logout --revoke Revoke the active Discord session and remove its saved token
@@ -84,6 +86,22 @@ async fn main() -> Result<()> {
             let password = prompt("Discord password", true)?;
             let username = Discord::from_saved_login()?
                 .login_with_password(&login, &password, prompt)
+                .await?;
+            println!("Logged in as {username}.");
+        }
+        ["handoff"] => {
+            if std::io::stdout().is_terminal() {
+                bail!("pipe the single-use handoff to the receiving client");
+            }
+            println!(
+                "{}",
+                Discord::from_saved_login()?.create_login_handoff().await?
+            );
+        }
+        ["login", "--handoff"] => {
+            let handoff = prompt("Login handoff", true)?;
+            let username = Discord::from_saved_login()?
+                .login_with_handoff(&handoff)
                 .await?;
             println!("Logged in as {username}.");
         }
