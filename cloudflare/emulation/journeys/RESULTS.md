@@ -66,7 +66,7 @@ report showed 23.49 GiB resident and a 15 GiB configured limit.
 
 ## 2026-11-28 Asia/Kolkata
 
-All seven journeys pass on `main`. Wrangler 4.168.0.
+All eight journeys pass on `main`. Wrangler 4.168.0.
 
 | Journey | Result | Duration | Observation |
 | --- | --- | ---: | --- |
@@ -76,6 +76,7 @@ All seven journeys pass on `main`. Wrangler 4.168.0.
 | Eviction | PASS | 2,730 ms | First read 22 ms, stale with rows withheld; first usable rows 73 ms after Resume; the only upstream call was the Gateway upgrade. |
 | Protocol | PASS | 1,041 ms | Negotiation, 16 stable read tools and parameter errors verified. |
 | Warm read | PASS | 2,255 ms | Twenty inbox reads with the history backfill held in flight: p50 5 ms, p95 9 ms, zero upstream calls. Added for BUILD.md order 2 ("verified warm reads make zero Discord calls while a backfill is queued"). |
+| Migration | PASS | 2,143 ms | The object's DO database, rebuilt offline as a populated schema-1 store from `schema.rs`, migrated to schema 22, kept its rows, and served a verified inbox. |
 | Revoked access | PASS | 1,093 ms | The permission update hid the channel, cached history, old cursor and cached search hit; the DM stayed readable. |
 
 Two harness corrections made the earlier restart and eviction failures go
