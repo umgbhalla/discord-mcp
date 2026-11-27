@@ -18,6 +18,7 @@ mod json;
 #[path = "session/local_inbox.rs"]
 pub mod local_inbox;
 mod model;
+pub mod platform;
 #[cfg(feature = "native")]
 mod session;
 mod snowflake;
