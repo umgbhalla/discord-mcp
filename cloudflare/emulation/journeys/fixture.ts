@@ -93,7 +93,9 @@ export function startDiscordProxy(upstream: URL) {
           if (!ready) await readyGate;
           dispatch(ws, 1, "READY", {
             session_id: session,
-            resume_gateway_url: `ws://127.0.0.1:${server.port}/gateway`,
+            // A real-shaped origin: the engine only saves a checkpoint for one, and the
+            // fixture route ignores it and reconnects to this server.
+            resume_gateway_url: "wss://gateway-us-east1-b.discord.gg",
             user: { id: "1", username: "me" },
             users: [{ id: "2", username: "bob" }],
             guilds: [{

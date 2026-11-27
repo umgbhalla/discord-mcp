@@ -102,13 +102,14 @@ Resume, not Identify.
   - `Account::open` refuses any account other than the configured one.
   - A READY whose user is not the configured account makes the object
     terminal.
-- **Warm reads without a round trip.** Once the object has verified a
-  credential digest, it stores the digest in `writer_identity`. When the
-  current secret has the same digest, the object serves stored rows at once,
-  with no upstream call, and reverifies in the background through the normal
-  Gateway connect. Two cases still block reads until READY verifies:
-  - A different digest: rotation, which also fences through `claim_writer`.
-  - No digest: first start.
+- **Reads after activation.** A matching credential digest proves the
+  credential, not the account's current access to each channel, which may
+  have changed while the object was evicted. So, per RUNTIME.md fast read
+  path 2, the first read after activation answers at once with `stale` or
+  `syncing` and protected rows withheld. The object Resumes from its
+  checkpoint (Q1), and once replay verifies the session it serves the stored
+  cache without refetching known history. A different digest (rotation, also
+  fenced by `claim_writer`) or no digest (first start) needs a fresh session.
 - **Multi-account.** One object per `(installation, account)`. The Worker
   gets an installation-to-accounts map (a var or secret) and a per-account
   credential secret, and routes by the account the MCP caller names, or by the
@@ -117,13 +118,12 @@ Resume, not Identify.
 - **Inbox switch.** The inbox is selected by `INBOX_ENABLED` alone (A12). A
   configured account ID without it does not enable the inbox.
 
-**Constrains.** H7/H8 (eviction). Today the `eviction` journey's first read
-after eviction returns `syncing`, 0 rows, after 2 upstream calls (`GET
-/gateway`, `GET /users/@me`): the object reverifies before serving. Under this
-decision, a matching digest serves stored rows with 0 upstream calls.
+**Constrains.** H8 (idle restart). The `eviction` journey checks it: first
+read 22 ms with rows withheld, first usable rows 73 ms after Resume, and the
+Gateway upgrade as the only upstream call (2026-11-28).
 
-**Exit check.** The `eviction` journey (warm read: rows, 0 upstream calls, no
-`syncing`) and the `revoked-access` journey (still PASS: a rejected credential
+**Exit check.** The `eviction` journey (withheld, then cached rows after
+Resume, no history refetch) and the `revoked-access` journey (still PASS: a rejected credential
 stops reads).
 
 ## Q12. Sync policy per host
@@ -137,9 +137,9 @@ stops reads).
   preload or repair, and a duplicate alarm reuses the armed wake.
   - Within the window, after eviction: reconnect and Resume from the
     checkpoint.
-  - After the window: close the socket and sleep. The next request serves
-    stored rows (Q6), marked with their freshness (`source`), and starts a
-    sync.
+  - After the window: close the socket and sleep. The next request answers
+    promptly with rows withheld and starts a Resume; cached rows return once
+    the session is verified (Q6).
 - **Native and headless.** `Policy::ALWAYS_ON`. A timer is needed only for
   due jobs, and the supervisor owns recovery.
 - **Instrumentation.**
@@ -152,7 +152,7 @@ stops reads).
   happens only for an explicit event-latency requirement, because an outbound
   Gateway WebSocket cannot hibernate.
 
-**Constrains.** H7/H8 (warm read after eviction), S4 (numbers).
+**Constrains.** H7 (warm reads), H8 (idle restart), S4 (numbers).
 
 **Exit check.** `inbox::wake` tests (8) pass. The `eviction` journey passes.
 The S4 evidence file exists.

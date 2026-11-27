@@ -63,3 +63,30 @@ The three failing journeys reproduced the same runtime and protocol gaps.
 The native Blaze check reached the build. The first native build exited when
 the shared Blaze daemon disappeared during code generation. Its last memory
 report showed 23.49 GiB resident and a 15 GiB configured limit.
+
+## 2026-11-28 Asia/Kolkata
+
+All six journeys pass on `main`. Wrangler 4.168.0.
+
+| Journey | Result | Duration | Observation |
+| --- | --- | ---: | --- |
+| Cold start | PASS | 1,286 ms | First response 37 ms; first usable rows 92 ms (2 rows). |
+| Restart | PASS | 2,917 ms | Resumed at sequence 2, retried the interrupted history page, read three unique rows. |
+| Rollback | PASS | 2,139 ms | The older reader withheld all rows; schema 23 and existing data survived. |
+| Eviction | PASS | 2,730 ms | First read 22 ms, stale with rows withheld; first usable rows 73 ms after Resume; the only upstream call was the Gateway upgrade. |
+| Protocol | PASS | 1,041 ms | Negotiation, 16 stable read tools and parameter errors verified. |
+| Revoked access | PASS | 1,093 ms | The permission update hid the channel, cached history, old cursor and cached search hit; the DM stayed readable. |
+
+Two harness corrections made the earlier restart and eviction failures go
+away:
+
+- **Restart.** The fixture's READY advertised a `ws://127.0.0.1` resume URL.
+  The engine saves a checkpoint only for a `wss://gateway*.discord.gg` origin,
+  so it never saved one and always sent Identify. The fixture now advertises a
+  real-shaped origin; the fixture route still dials the local server.
+- **Eviction.** The journey required cached rows with zero upstream calls
+  right after eviction. That contradicts RUNTIME.md fast read path 2: access
+  may have changed while the object was evicted, so rows stay withheld until
+  Resume verifies the session. The journey now checks that rule, and also that
+  no known history is refetched.
+

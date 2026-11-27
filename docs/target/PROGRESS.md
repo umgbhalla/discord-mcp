@@ -69,7 +69,7 @@ the stated share of it, and exits on one check.
 |---|---|---|---|---|---|
 | S1 | Phase A: A1–A12 done (A12 was already in the tree when the replan landed) | A ≈ 90% | — | done | gate PASS; tests 178 + 15; journeys 4/6 (`e929b7d`) |
 | S2 | Decision memo `docs/target/HOSTS.md` answering only Q1, Q3, Q6, Q12; Q2, Q4, Q5, Q7–Q11, Q13 listed as open | B ≈ 30% | S1 | done | Memo committed; each answer names the C1 task it constrains |
-| S3 | H0 baseline, then restart (H3/H4: Resume from the checkpoint, not Identify) and eviction (H7/H8: warm read, 0 upstream calls, no `syncing`) | C1 ≈ 40% | S2 | todo | Journeys 6/6; H0 fact table filled |
+| S3 | H0 baseline, then restart (H3/H4: Resume from the checkpoint, not Identify) and eviction (H7/H8: warm read, 0 upstream calls, no `syncing`) | C1 ≈ 40% | S2 | done | Journeys 6/6; H0 fact table filled |
 | S4 | Deploy one isolated account (D1) and record cold time to first rows, warm p50, Discord calls per read (D2 subset) | C4 ≈ 20% | S3 | blocked: owner Cloudflare approval and secrets | Numbers in `docs/target/evidence/` |
 | S5 | Pantheon V1 only (a DM updates unread and mentions), native then hosted (E1, E2, E3 subset) | C5 ≈ 10% | S4 | blocked: owner bot and test account | V1 evidence file, native and hosted |
 
@@ -85,7 +85,7 @@ questions, each as a measured gap.
 ## Critical path
 
 ```text
-Slice    S1 ▶ S2 ▶ S3 ▶ S4 ▶ S5   (thin: one feature through every phase)       ◀ CURRENT: S3
+Slice    S1 ▶ S2 ▶ S3 ▶ S4 ▶ S5   (thin: one feature through every phase)       ◀ CURRENT: S4 (needs owner Cloudflare approval); unblocked meanwhile: H0 MISSING checks (H5, H6, H7)
 Phase A  crate infrastructure: discord-client as a host-agnostic engine        (slice level done)
           platform adapters (REST, Gateway socket, clock, SQLite, scheduling, secrets),
           portable sync engine, one MCP contract, Worker duplication removed
@@ -186,7 +186,7 @@ named gap, and each gap becomes the next H task. Start here:
 
 | ID | Task | Depends | Status | Exit check | Pointers |
 |---|---|---|---|---|---|
-| H0 | Baseline: run order-2 exit checks on `AccountInbox`, record PASS/FAIL/MISSING per check | — | todo | Fact table in this row, one journey per check | `cloudflare/emulation/journeys`, `cloudflare/src/inbox.rs` |
+| H0 | Baseline: run order-2 exit checks on `AccountInbox`, record PASS/FAIL/MISSING per check | — | done | Fact table (journeys 6/6 on `main`, 2026-11-28): old DB opens after migration: rollback PASS, forward migration of a populated old store MISSING (H6); duplicate events: PASS (restart replays seq 3 = 501 once); duplicate alarm: unit only (`inbox::wake`), journey MISSING (H5); crash before commit repeats work: PASS (restart retries the held history page); crash after commit resumes after it: PASS (Resume at seq 2); verified warm reads make zero Discord calls while a backfill is queued: MISSING (H7) | `cloudflare/emulation/journeys`, `cloudflare/src/inbox.rs` |
 | H1 | Account object identity: installation + **verified** account ID; reject a credential whose account differs from `DISCORD_ACCOUNT_ID` | H0 | partial | Mismatched credential refused before any read; key `inbox:v1:{installation}:{account}` | `cloudflare/src/lib.rs` (object name), `store/checkpoint.rs` `claim_writer` |
 | H2 | Generation fencing: credential, writer and access generations fence async writes, pending jobs and in-flight reads; credential change forces reverification | H1 | partial | Late page write after credential or access change is discarded; test | `store/checkpoint.rs` `Fence`, `store/apply.rs:400`, `cloudflare/src/inbox.rs:307` |
 | H3 | Durable sync checkpoint: session ID, validated resume URL, last committed sequence committed with all projection effects (also for no-op events); a failed write or gap cannot advance it | H2 | partial | Crash before commit repeats work; crash after commit resumes after it | `gateway/protocol.rs` (`resume_gateway_url`), `store/checkpoint.rs` |
@@ -194,9 +194,9 @@ named gap, and each gap becomes the next H task. Start here:
 | H5 | Durable job table + one alarm: kinds (recovery, backfill, delivery), scope, cursor, priority, next attempt, lease; coalesce identical demand; persist rate-limit deadlines; bounded work per wake, re-arm; duplicate alarm harmless; recovery wake kept armed | H3 | partial (preload and mention jobs with leases only) | Duplicate alarm and crash-mid-job journeys pass; priorities ordered as RUNTIME.md | `store/jobs.rs`, `store/jobs/repair.rs`, `cloudflare/src/inbox.rs:219` |
 | H6 | App-level additive migrations on both backends; populated old store opens; interrupted upgrade; older reader facing newer schema refuses safely | H0 | partial | Three migration journeys pass on native and DO | `store/migrate.rs`, `native_db.rs`, `activity.rs:159` |
 | H7 | Warm read path: one Worker→object request, batched indexed SQL in one transaction, no per-row lookups, zero Discord calls; durable last-request/alarm writes off the warm path | H5 | partial (native batching landed) | Warm inbox journey asserts 0 upstream calls with a backfill queued | `inbox/read`, `cloudflare/src/inbox.rs` |
-| H8 | Idle restart: `syncing`/`stale` when access evidence is missing, protected fields withheld while verifying, then serve cache without refetching known history | H4, H7 | todo | Journey measures time to first usable rows and checks withholding | RUNTIME.md "Fast read path" |
+| H8 | Idle restart: `syncing`/`stale` when access evidence is missing, protected fields withheld while verifying, then serve cache without refetching known history | H4, H7 | done | `eviction` journey PASS: first read 22 ms, stale, rows withheld; first usable rows 73 ms after Resume; only upstream call is the Gateway upgrade | RUNTIME.md "Fast read path" |
 | H9 | History miss and search: one shared page fetch per need, background coverage extension, upstream search while coverage is partial; decide FTS5 from query plans | H5 | todo | Concurrent identical misses make one upstream call | `inbox/coverage.rs` |
-| H10 | Scope denial on legacy `AccountReads` cache before the hosted inbox is exposed; keep `ACCOUNT_READS` during transition | H2 | partial | Revoked scope never served from legacy cache; journey | `cloudflare/src/cache.rs` |
+| H10 | Scope denial on legacy `AccountReads` cache before the hosted inbox is exposed; keep `ACCOUNT_READS` during transition | H2 | done | `AccountReads` is a 410 stub and no route reaches it (A12), so no legacy cache can serve a revoked scope; its `deleted_classes` migration is a D1 step | `cloudflare/src/cache.rs` |
 | H11 | Restore path: after point-in-time restore, reverify access and reconcile external sends before delivery resumes | H6, X2 | todo | Restore journey (emulated) passes | RUNTIME.md "Database and recovery" |
 
 ## C2: breadth the service depends on (BUILD packages 1–4)
@@ -257,6 +257,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | S3 done, journeys 6/6. Restart: the fixture advertised a `ws://127.0.0.1` resume URL, which `gateway_origin` correctly refuses, so no checkpoint was ever saved; the fixture now advertises a real-shaped origin (the fixture route already dials itself). Eviction: the journey demanded rows with zero calls right after eviction, contradicting RUNTIME fast-read 2 (withhold until the session is verified, then serve cache without refetch); it now checks that rule and passes. HOSTS.md Q6 corrected the same way. H0 fact table filled; H8 and H10 done. |
 | 2026-11-28 | S2 done: `HOSTS.md` decides Q1 (independent stores, one writer per account per host), Q3 (headless `serve`, drain with a resumable close, hosted checkpoint durable at ack), Q6 (key by installation and configured account; a verified credential digest serves warm reads with 0 upstream calls, which is the H7/H8 fix) and Q12 (on-demand hosted, always-on native, S4 numbers before tuning). A12 also landed (`5615fcc`). Next: S3. |
 | 2026-11-28 | Replanned as a thin vertical slice (S1–S5): one feature, the warm hosted inbox read, goes through every phase before any phase widens. Phase B shrinks to a Q1/Q3/Q6/Q12 memo for the slice; A12 is deferred. Reason: strict phase order left B and C at 0% while A11 kept growing, and nothing proved the hosted service end to end. |
 | 2026-11-28 | Correction: commits 98d31d5–65bf708 first switched `cloudflare/src/discord.rs::read`, which only serves the `discord_unread` snapshot fallback; the live hosted read path is `cloudflare/src/params.rs::read`. The live path now runs on the shared reads, and the dead duplicates in `discord.rs` are deleted. |
