@@ -4,8 +4,9 @@ use discord_client::{Channel, Guild, Message, Thread, inbox::read::search_hits};
 use discord_mcp_server::{
     contract,
     params::{
-        Channels, ChannelsParams, GetMessage, GuildPage, Guilds, MentionsParams, Messages, PinPage,
-        PinsParams, SearchPage, SearchParams, Threads, ThreadsParams,
+        ChannelDetails, ChannelParams, Channels, ChannelsParams, GetMessage, GuildPage, Guilds,
+        MentionsParams, Messages, PinPage, PinsParams, SearchPage, SearchParams, Threads,
+        ThreadsParams,
     },
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -25,6 +26,7 @@ pub(crate) async fn read(
     if !matches!(
         name,
         contract::GET_MESSAGE
+            | contract::GET_CHANNEL
             | "discord_list_guilds"
             | "discord_list_channels"
             | "discord_search_messages"
@@ -40,6 +42,7 @@ pub(crate) async fn read(
     };
     let response = match name {
         contract::GET_MESSAGE => client.exact_message(&parse(args)?).await,
+        contract::GET_CHANNEL => client.channel(&parse(args)?).await,
         "discord_list_guilds" => client.guilds(&parse(args)?).await,
         "discord_list_channels" => client.channels(&parse(args)?).await,
         "discord_search_messages" => client.search(&parse(args)?).await,
@@ -101,6 +104,12 @@ impl ReadClient<'_> {
             )
             .cloned()
             .ok_or_else(|| "Discord could not find that message in the requested channel".into())
+    }
+
+    async fn channel(&self, args: &ChannelParams) -> Result<Value> {
+        let id = contract::discord_id(&args.channel_id, "channel_id")?;
+        let raw = self.get(&format!("/channels/{id}"), &[]).await?;
+        serialize(ChannelDetails::from(raw))
     }
 
     async fn guilds(&self, args: &GuildPage) -> Result<Value> {

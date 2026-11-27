@@ -117,3 +117,16 @@ pub fn tool_result(result: Result<Value, String>) -> Value {
 pub fn error_response(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_errors_do_not_use_success_schema() {
+        let result = tool_result(Err("rate limited".into()));
+        assert_eq!(result["isError"], true);
+        assert!(result.get("structuredContent").is_none());
+        assert_eq!(result["content"][0]["type"], "text");
+    }
+}

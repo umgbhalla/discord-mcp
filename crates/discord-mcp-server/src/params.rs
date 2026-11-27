@@ -546,6 +546,25 @@ pub struct Channels {
 }
 
 #[derive(Serialize, JsonSchema)]
+pub struct ChannelDetails {
+    #[serde(flatten)]
+    channel: discord::Channel,
+    /// Discord's channel object, including account-specific and unknown fields.
+    raw: Value,
+}
+
+impl From<Value> for ChannelDetails {
+    fn from(raw: Value) -> Self {
+        let mut channel = discord::Channel::from(&raw);
+        channel.topic = raw["topic"]
+            .as_str()
+            .filter(|topic| !topic.is_empty())
+            .map(str::to_owned);
+        Self { channel, raw }
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct Dms {
     pub dms: Vec<discord::Dm>,
 }
@@ -623,6 +642,21 @@ pub struct GetMessage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NoArguments {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LoginParams {
+    /// Start QR sign-in even when a stored credential is present, without first checking it on Discord.
+    #[serde(default)]
+    #[cfg_attr(
+        not(feature = "native"),
+        expect(
+            dead_code,
+            reason = "native login argument used to generate the shared schema"
+        )
+    )]
+    pub relogin: bool,
+}
 
 impl GetMessage {
     pub fn matches(&self, channel_id: &str, message_id: &str) -> bool {

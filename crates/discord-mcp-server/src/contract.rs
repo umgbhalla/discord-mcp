@@ -10,10 +10,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::params::{
-    ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams, FindUserParams,
-    GetMessage, GuildPage, Guilds, MentionsParams, MessageParams, Messages, NoArguments, PinPage,
-    PinsParams, ReactParams, ReadParams, SearchPage, SearchParams, SendParams, Threads,
-    ThreadsParams, UnreadChannels, UnreadParams, Users,
+    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
+    FindUserParams, GetMessage, GuildPage, Guilds, LoginParams, MentionsParams, MessageParams,
+    Messages, NoArguments, PinPage, PinsParams, ReactParams, ReadParams, SearchPage, SearchParams,
+    SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -22,6 +22,7 @@ pub const SUPPORTED_VERSIONS: [&str; 3] = [LEGACY_VERSIONS[0], LEGACY_VERSIONS[1
 
 pub const GET_ACCOUNT: &str = "discord_get_account";
 pub const GET_MESSAGE: &str = "discord_get_message";
+pub const GET_CHANNEL: &str = "discord_get_channel";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -112,6 +113,7 @@ impl ToolContract {
         };
         let mut definition = json!({
             "name": self.name,
+            "title": self.title,
             "description": self.description,
             "inputSchema": input,
             "annotations": {
@@ -297,6 +299,15 @@ pub const TOOLS: &[ToolContract] = &[
         Some(message_schema)
     ),
     route!(
+        GET_CHANNEL,
+        "Get Discord channel",
+        "Read one channel, thread or conversation by ID, including its full topic and channel settings when Discord supplies them.",
+        Read,
+        READ_HINTS,
+        ChannelParams,
+        Some(schema::<ChannelDetails>)
+    ),
+    route!(
         "discord_list_guilds",
         "List Discord servers",
         "List the Discord servers (guilds) the user is a member of. Pass the last guild ID as after for the next page.",
@@ -425,10 +436,10 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_login",
         "Log in to Discord",
-        "Sign in to the user's Discord account with a QR code, or report who is signed in.",
+        "Sign in to the user's Discord account with a QR code, or report who is signed in. Set relogin to start sign-in without first checking a stored credential.",
         Native,
         READ_HINTS,
-        NoArguments,
+        LoginParams,
         None
     ),
     route!(
@@ -492,15 +503,24 @@ mod tests {
 
     #[test]
     fn hosted_surface_excludes_writes_and_respects_the_inbox_flag() {
-        assert_eq!(hosted_tools(false).count(), 12);
-        assert_eq!(
-            hosted_tools(true).filter(|tool| tool.uses_inbox()).count(),
-            3
-        );
-        assert!(hosted_tools(true).all(|tool| tool.read_only));
+        for inbox in [false, true] {
+            assert_eq!(
+                hosted_tools(inbox)
+                    .map(|tool| tool.name)
+                    .collect::<Vec<_>>(),
+                TOOLS
+                    .iter()
+                    .filter(|tool| tool.native(inbox, true) && tool.read_only)
+                    .map(|tool| tool.name)
+                    .collect::<Vec<_>>(),
+            );
+        }
         assert!(!tool(REPLY).unwrap().native(false, true));
         assert!(tool(REPLY).unwrap().native(true, true));
         for tool in TOOLS {
+            let definition = tool.definition(false);
+            assert_eq!(definition["title"], tool.title);
+            assert_eq!(definition["annotations"]["title"], tool.title);
             assert_eq!((tool.input_schema)()["type"], "object", "{}", tool.name);
             if let Some(schema) = tool.output_schema {
                 assert_eq!(schema()["type"], "object", "{}", tool.name);
