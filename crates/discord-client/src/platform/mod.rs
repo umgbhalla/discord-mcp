@@ -133,6 +133,42 @@ pub trait CredentialSource {
     fn current(&self) -> Result<Option<Credential>>;
 }
 
+/// What changed since the last observation of the credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialChange {
+    /// The first credential seen.
+    First,
+    Unchanged,
+    /// A different token: the host must fence pending work
+    /// (`Store::claim_writer` with the new digest) and drop live sessions.
+    Rotated,
+    /// No credential is available.
+    Missing,
+}
+
+/// Remembers the credential digest a host is running with, so a rotation is
+/// noticed on the next request or wake instead of after a restart.
+#[derive(Debug, Default)]
+pub struct CredentialWatch {
+    digest: Option<String>,
+}
+
+impl CredentialWatch {
+    pub fn observe(&mut self, current: Option<&Credential>) -> CredentialChange {
+        let Some(current) = current else {
+            self.digest = None;
+            return CredentialChange::Missing;
+        };
+        let change = match &self.digest {
+            None => CredentialChange::First,
+            Some(digest) if *digest == current.digest => return CredentialChange::Unchanged,
+            Some(_) => CredentialChange::Rotated,
+        };
+        self.digest = Some(current.digest.clone());
+        change
+    }
+}
+
 /// Everything one host supplies to the engine.
 pub trait Platform {
     type Http: Http;
@@ -276,5 +312,35 @@ mod tests {
             "debug output redacts the token"
         );
         assert_eq!(fake.now_ms(), 1_000);
+    }
+
+    #[test]
+    fn credential_watch_reports_first_unchanged_rotated_and_missing() {
+        let credential = |token: &str| Credential {
+            token: token.into(),
+            digest: token_digest(token),
+        };
+        let mut watch = CredentialWatch::default();
+        assert_eq!(
+            watch.observe(Some(&credential("a"))),
+            CredentialChange::First
+        );
+        assert_eq!(
+            watch.observe(Some(&credential("a"))),
+            CredentialChange::Unchanged
+        );
+        assert_eq!(
+            watch.observe(Some(&credential("b"))),
+            CredentialChange::Rotated
+        );
+        assert_eq!(
+            watch.observe(Some(&credential("b"))),
+            CredentialChange::Unchanged
+        );
+        assert_eq!(watch.observe(None), CredentialChange::Missing);
+        assert_eq!(
+            watch.observe(Some(&credential("b"))),
+            CredentialChange::First
+        );
     }
 }

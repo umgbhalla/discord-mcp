@@ -599,3 +599,39 @@ fn message_update_repairs_a_partial_body_and_preserves_nested_identity() {
     );
     assert_eq!(body["embeds"], json!([]));
 }
+
+#[test]
+fn credential_rotation_bumps_generations_wipes_resume_and_rejects_late_pages() {
+    let mut store = memory();
+    let (cred_a, writer_a) = store.claim_writer("digest-a").unwrap();
+    let session = baseline(&store);
+    let late = fence_now(&store, session);
+    let checkpoint: crate::gateway_protocol::SessionCheckpoint = serde_json::from_value(json!({
+        "account_id": 1, "credential_generation": cred_a, "writer_generation": writer_a,
+        "session_id": "s", "resume_gateway_url": "wss://gateway.discord.gg", "sequence": 3,
+    }))
+    .unwrap();
+    store
+        .commit(session, &[], Some(3), Some(&checkpoint))
+        .unwrap();
+    assert!(store.gateway_checkpoint().unwrap().is_some());
+
+    // Same digest: a new writer, same credential generation, resume kept.
+    let (cred_same, writer_same) = store.claim_writer("digest-a").unwrap();
+    assert_eq!(cred_same, cred_a);
+    assert!(writer_same > writer_a);
+
+    // Rotated digest: new credential generation, resume and jobs wiped.
+    let (cred_b, writer_b) = store.claim_writer("digest-b").unwrap();
+    assert!(cred_b > cred_a, "rotation bumps the credential generation");
+    assert!(writer_b > writer_same);
+    assert!(
+        store.gateway_checkpoint().unwrap().is_none(),
+        "resume cursor is void"
+    );
+    let page = [json!({"id": "700", "content": "fetched before rotation"})];
+    assert!(
+        !store.merge_page(100, late, &page, None, false).unwrap(),
+        "a page fetched under the old credential is rejected"
+    );
+}

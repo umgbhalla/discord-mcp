@@ -25,6 +25,7 @@ use discord_client::{
         store::Store,
         tracker::{Tracker, View},
     },
+    platform::{Credential, CredentialChange, CredentialWatch, token_digest},
     snowflake_at,
 };
 use discord_mcp_server::contract;
@@ -177,6 +178,8 @@ pub struct AccountInbox {
     env: Env,
     state: State,
     account: RefCell<Option<Rc<Account>>>,
+    /// The credential digest the cached account runs with.
+    credential: RefCell<CredentialWatch>,
 }
 
 impl DurableObject for AccountInbox {
@@ -185,6 +188,7 @@ impl DurableObject for AccountInbox {
             env,
             state,
             account: RefCell::new(None),
+            credential: RefCell::default(),
         }
     }
 
@@ -249,14 +253,34 @@ impl DurableObject for AccountInbox {
 
 impl AccountInbox {
     fn account(&self) -> std::result::Result<Rc<Account>, String> {
-        if let Some(account) = self.account.borrow().as_ref() {
-            return Ok(account.clone());
-        }
+        // Re-read the secret on every call: a rotated credential must not keep
+        // serving from the account built for the old one.
         let token = self
             .env
             .secret("DISCORD_TOKEN")
-            .map_err(|_| "Discord credential unavailable")?
-            .to_string();
+            .map(|secret| secret.to_string())
+            .ok();
+        let credential = token.as_ref().map(|token| Credential {
+            digest: token_digest(token),
+            token: token.clone(),
+        });
+        match self.credential.borrow_mut().observe(credential.as_ref()) {
+            CredentialChange::Unchanged => {
+                if let Some(account) = self.account.borrow().as_ref() {
+                    return Ok(account.clone());
+                }
+            }
+            CredentialChange::Missing => {
+                self.account.replace(None);
+                return Err("Discord credential unavailable".into());
+            }
+            // A new account claims the writer with the new digest, which
+            // fences every late write from the old one (Store::claim_writer).
+            CredentialChange::First | CredentialChange::Rotated => {
+                self.account.replace(None);
+            }
+        }
+        let token = token.ok_or("Discord credential unavailable")?;
         let expected = self
             .env
             .var("DISCORD_ACCOUNT_ID")
@@ -297,7 +321,7 @@ impl AccountInbox {
             ready_waiters: RefCell::default(),
         });
         let mut store = account.open(expected).map_err(|e| e.to_string())?;
-        let digest = discord_client::platform::token_digest(&account.token);
+        let digest = token_digest(&account.token);
         let generations = store.claim_writer(&digest).map_err(|e| e.to_string())?;
         account.generations.set(generations);
         if let Some((gateway, reducer)) = account
