@@ -2,6 +2,8 @@
 //! Credential Manager, Secret Service on Linux). `DISCORD_TOKEN` overrides it,
 //! for CI or hosts without a keyring.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use anyhow::{Context, Result, bail};
 use keyring::{Entry, Error};
 use tokio::sync::watch;
@@ -15,12 +17,17 @@ fn entry() -> Result<Entry> {
     Entry::new(SERVICE, ACCOUNT).context("could not open the OS credential store")
 }
 
-fn load_saved_token() -> Result<Option<String>> {
-    if let Ok(token) = std::env::var(ENV_VAR)
-        && !token.trim().is_empty()
-    {
-        return clean(&token).map(Some);
+fn env_token() -> Result<Option<String>> {
+    match std::env::var(ENV_VAR) {
+        Ok(value) if !value.trim().is_empty() => {
+            clean(&value).map(Some).context("invalid DISCORD_TOKEN")
+        }
+        Err(std::env::VarError::NotUnicode(_)) => bail!("DISCORD_TOKEN is not valid Unicode"),
+        _ => Ok(None),
     }
+}
+
+fn load_saved_token() -> Result<Option<String>> {
     match entry()?.get_password() {
         Ok(token) => Ok(Some(token)),
         Err(Error::NoEntry) => Ok(None),
@@ -52,12 +59,22 @@ pub(crate) fn clean(token: &str) -> Result<String> {
 
 pub(crate) struct Credentials {
     token: watch::Sender<Option<String>>,
+    from_env: bool,
+    generation: Mutex<u64>,
 }
 
 impl Credentials {
     pub fn load() -> Result<Self> {
+        let supplied = env_token()?;
+        let from_env = supplied.is_some();
         Ok(Self {
-            token: watch::Sender::new(load_saved_token()?),
+            token: watch::Sender::new(if from_env {
+                supplied
+            } else {
+                load_saved_token()?
+            }),
+            from_env,
+            generation: Mutex::new(0),
         })
     }
 
@@ -73,35 +90,61 @@ impl Credentials {
         self.token.subscribe()
     }
 
-    pub fn save_login(&self, token: String) {
-        if let Err(e) = store(&token) {
-            tracing::warn!(target: "discord_mcp::login", "{e:#}; the login will only last until the server exits");
-        }
-        self.token.send_replace(Some(token));
+    fn generation(&self) -> MutexGuard<'_, u64> {
+        self.generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn refresh(&self, token: &str) {
-        if let Err(e) = store(token) {
-            tracing::warn!(target: "discord_mcp::gateway", "{e:#}");
+    pub fn allow_login(&self) -> Result<()> {
+        if self.from_env {
+            bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
+        }
+        Ok(())
+    }
+
+    pub fn save_login(&self, token: String) -> Result<()> {
+        self.allow_login()?;
+        let mut generation = self.generation();
+        store(&token)?;
+        *generation += 1;
+        self.token.send_replace(Some(token));
+        Ok(())
+    }
+
+    /// Only the socket using the current credential can rotate its token.
+    pub fn refresh(&self, previous: &str, token: &str) -> bool {
+        let _guard = self.generation();
+        if self.token.borrow().as_deref() != Some(previous) {
+            return false;
+        }
+        if !self.from_env
+            && let Err(e) = store(token)
+        {
+            tracing::warn!(target: "discord_mcp::gateway", "refreshed login is in memory only: {e:#}");
         }
         self.token.send_replace(Some(token.to_owned()));
+        true
     }
 
     /// Drops a rejected token only if it has not already been replaced.
     pub fn reject(&self, rejected: &str) {
-        let forgot = self.token.send_if_modified(|current| {
-            let is_rejected = current.as_deref() == Some(rejected);
-            if is_rejected {
-                *current = None;
+        let mut generation = self.generation();
+        if self.token.borrow().as_deref() == Some(rejected) {
+            *generation += 1;
+            self.token.send_replace(None);
+            if !self.from_env
+                && let Err(e) = remove_if_saved(rejected)
+            {
+                tracing::warn!(target: "discord_mcp::discord", "{e:#}");
             }
-            is_rejected
-        });
-        // An environment override says nothing about the stored login.
-        if forgot
-            && std::env::var_os(ENV_VAR).is_none()
-            && let Err(e) = clear_saved_login()
-        {
-            tracing::warn!(target: "discord_mcp::discord", "{e:#}");
         }
     }
+}
+
+pub(crate) fn remove_if_saved(token: &str) -> Result<()> {
+    if load_saved_token()?.as_deref() == Some(token) {
+        clear_saved_login()?;
+    }
+    Ok(())
 }

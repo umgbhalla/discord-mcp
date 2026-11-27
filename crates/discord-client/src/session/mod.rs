@@ -5,7 +5,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use qrcode::{QrCode, render::svg, render::unicode};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -26,6 +26,7 @@ pub(crate) async fn with_token(
     credentials: &Credentials,
     token: &str,
 ) -> Result<String> {
+    credentials.allow_login()?;
     let token = credentials::clean(token)?;
     finish(transport, credentials, token).await
 }
@@ -34,12 +35,13 @@ async fn finish(transport: &Transport, credentials: &Credentials, token: String)
     let username = transport
         .validate_token(&token)
         .await
-        .context("Discord rejected the new token")?;
-    credentials.save_login(token);
+        .context("could not verify the new token")?;
+    credentials.save_login(token)?;
     Ok(username)
 }
 
 pub(crate) async fn terminal(transport: &Transport, credentials: &Credentials) -> Result<String> {
+    credentials.allow_login()?;
     let token = remote_auth::login(transport, |step| match step {
         remote_auth::Step::Code(link) => {
             let qr = QrCode::new(&link).expect("short URL fits in a QR code");
@@ -85,6 +87,7 @@ impl LoginSession {
         transport: Arc<Transport>,
         credentials: Arc<Credentials>,
     ) -> Result<Self> {
+        credentials.allow_login()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}/", listener.local_addr()?);
         let (tx, rx) = watch::channel(LoginStatus::Starting);
@@ -210,4 +213,68 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+impl crate::Discord {
+    /// Revokes the active session. An environment override never changes the keyring.
+    pub async fn revoke_login(&self) -> Result<()> {
+        let token = self
+            .credentials
+            .current()
+            .ok_or(crate::AuthError::NotLoggedIn)?;
+        let response = self
+            .transport
+            .call_once(
+                wreq::Method::POST,
+                "/auth/logout",
+                &[],
+                Some(&serde_json::json!({})),
+                &token,
+            )
+            .await?;
+        if response.status != 401 && !(200..300).contains(&response.status) {
+            bail!(
+                "{}",
+                response
+                    .message
+                    .unwrap_or_else(|| format!("logout failed (HTTP {})", response.status))
+            );
+        }
+        if self.credentials.allow_login().is_ok() {
+            credentials::remove_if_saved(&token)?;
+        }
+        self.credentials.reject(&token);
+        Ok(())
+    }
+
+    pub async fn auth_sessions(&self) -> Result<String> {
+        let result = self.get("/auth/sessions", &crate::Query::new()).await?;
+        let sessions = result["user_sessions"]
+            .as_array()
+            .context("Discord returned no session list")?;
+        Ok(serde_json::to_string_pretty(sessions)?)
+    }
+
+    pub async fn revoke_sessions(&self, hashes: &[&str]) -> Result<()> {
+        if !(1..=64).contains(&hashes.len()) || hashes.iter().any(|s| s.trim().is_empty()) {
+            bail!("supply between 1 and 64 non-empty session hashes from discord-mcp sessions");
+        }
+        let response = self
+            .call_once(
+                wreq::Method::POST,
+                "/auth/sessions/logout",
+                &crate::Query::new(),
+                Some(&serde_json::json!({"session_id_hashes": hashes})),
+            )
+            .await?;
+        if response.status != 204 {
+            bail!(
+                "{}",
+                response
+                    .message
+                    .unwrap_or_else(|| format!("session logout failed (HTTP {})", response.status))
+            );
+        }
+        Ok(())
+    }
 }

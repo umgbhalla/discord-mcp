@@ -100,7 +100,11 @@ impl Transport {
         let retry_after = body["retry_after"].as_f64().or(retry_after);
         let message = (status >= 400).then(|| {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-            api_error(status, path, &body, &bytes)
+            if status == StatusCode::TOO_MANY_REQUESTS {
+                rate_limit_error(path, retry_after)
+            } else {
+                api_error(status, path, &body, &bytes)
+            }
         });
         Ok(Raw {
             status,
@@ -159,7 +163,7 @@ impl Transport {
         Ok(response.into_websocket().await?)
     }
 
-    /// Sends a request, retrying rate limits (429), resources still being
+    /// Sends a request, retrying reads for resources still being
     /// prepared such as a search index (202), and transient server errors.
     async fn send(
         &self,
@@ -200,9 +204,10 @@ impl Transport {
                 // Error codes 11xxxx: not available yet, retry_after 0 or
                 // missing means about 5s.
                 StatusCode::ACCEPTED
-                    if value["code"]
-                        .as_u64()
-                        .is_some_and(|c| (110_000..120_000).contains(&c)) =>
+                    if method == Method::GET
+                        && value["code"]
+                            .as_u64()
+                            .is_some_and(|c| (110_000..120_000).contains(&c)) =>
                 {
                     not_ready += 1;
                     value["retry_after"]
@@ -211,15 +216,16 @@ impl Transport {
                         .unwrap_or(5.0)
                 }
                 status if status.is_success() => return Ok(value),
-                // Cloudflare's 429s are HTML with only the header; without
-                // either, retrying is unwelcome.
                 StatusCode::TOO_MANY_REQUESTS => {
-                    match value["retry_after"].as_f64().or(retry_after_header) {
-                        Some(wait) => wait,
-                        None => bail!("Discord blocked requests to {path} (HTTP 429)"),
-                    }
+                    bail!(rate_limit_error(
+                        path,
+                        value["retry_after"].as_f64().or(retry_after_header)
+                    ));
                 }
-                status if RETRIED_SERVER_ERRORS.contains(&status.as_u16()) => {
+                status
+                    if method == Method::GET
+                        && RETRIED_SERVER_ERRORS.contains(&status.as_u16()) =>
+                {
                     server_errors += 1;
                     f64::from(1 + 2 * server_errors)
                 }
@@ -264,9 +270,30 @@ impl Transport {
     }
 }
 
+fn rate_limit_error(path: &str, retry_after: Option<f64>) -> String {
+    retry_after.map_or_else(
+        || format!("Discord rate limited {path} (HTTP 429, retry_after unknown)"),
+        |seconds| format!("Discord rate limited {path} (HTTP 429, retry_after {seconds}s)"),
+    )
+}
+
 /// Describes a failed request: Discord's message and error code, plus the
 /// per-field reasons of a form error.
 fn api_error(status: StatusCode, path: &str, value: &Value, body: &[u8]) -> String {
+    let action = if value.get("suspended_user_token").is_some() {
+        Some("Account suspended. Review account standing in Discord.")
+    } else {
+        match value["code"].as_u64() {
+            Some(70007) => Some("Verify the account phone number in Discord."),
+            Some(60003) => Some("This action needs multi-factor authentication in Discord."),
+            Some(20013) => Some("This Discord account is disabled."),
+            Some(20011) => Some("This Discord account is marked for deletion."),
+            _ => None,
+        }
+    };
+    if let Some(action) = action {
+        return format!("Discord API {} on {path}: {action}", status.as_u16());
+    }
     if let Some(reason) = value["captcha_key"].get(0).and_then(Value::as_str) {
         return format!(
             "Discord wants a captcha for {path} ({reason}), which this server can't solve; do it in the official client"

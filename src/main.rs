@@ -6,8 +6,8 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Result, bail};
-use discord_client::{Discord, clear_saved_login};
+use anyhow::{Context, Result, bail};
+use discord_client::{Discord, clear_saved_login, is_auth_error};
 use discord_mcp_server::{DiscordServer, InboxTools};
 use rmcp::{ServiceExt, transport::stdio};
 use tracing_subscriber::EnvFilter;
@@ -18,8 +18,13 @@ Usage:
   discord-mcp                 Run the MCP server on stdio
   discord-mcp login           Log in by scanning a QR code with the Discord mobile app
   discord-mcp login --token   Log in with a token read from stdin
-  discord-mcp logout          Remove the stored token
+  discord-mcp logout          Remove the stored token from the OS keychain
+  discord-mcp logout --revoke Revoke the active Discord session and remove its saved token
+  discord-mcp sessions        List active Discord authentication sessions
+  discord-mcp sessions logout HASH...  Revoke the listed sessions
   discord-mcp status          Show who is logged in
+  discord-mcp --version       Print the version
+  discord-mcp help            Show this help
 
 The token is kept in the OS keychain. DISCORD_TOKEN overrides it.
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
@@ -40,10 +45,10 @@ async fn main() -> Result<()> {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let discord = Arc::new(Discord::from_saved_login()?);
 
     match args.as_slice() {
         [] => {
+            let discord = Arc::new(Discord::from_saved_login()?);
             let inbox = InboxTools {
                 reads: env_flag("DISCORD_MCP_INBOX"),
                 reply: env_flag("DISCORD_MCP_INBOX_REPLY"),
@@ -60,23 +65,36 @@ async fn main() -> Result<()> {
                 .await?;
         }
         ["login"] => {
-            let username = discord.login_terminal().await?;
+            let username = Discord::from_saved_login()?.login_terminal().await?;
             println!("Logged in as {username}.");
         }
         ["login", "--token"] => {
             eprintln!("Paste the token and press Enter:");
             let mut line = String::new();
             std::io::stdin().lock().read_line(&mut line)?;
-            let username = discord.login_with_token(&line).await?;
+            let username = Discord::from_saved_login()?.login_with_token(&line).await?;
             println!("Logged in as {username}.");
         }
         ["logout"] => {
             clear_saved_login()?;
-            println!("Token removed.");
+            println!("Stored token removed. A DISCORD_TOKEN override stays active until unset.");
         }
-        ["status"] => match discord.whoami().await {
+        ["logout", "--revoke"] => {
+            Discord::from_saved_login()?.revoke_login().await?;
+            println!("Session revoked. Unset DISCORD_TOKEN if it supplied the credential.");
+        }
+        ["sessions"] => println!("{}", Discord::from_saved_login()?.auth_sessions().await?),
+        ["sessions", "logout", hashes @ ..] => {
+            Discord::from_saved_login()?.revoke_sessions(hashes).await?;
+            println!("Revoked {} sessions.", hashes.len());
+        }
+        ["-V" | "--version"] => println!("discord-mcp {}", env!("CARGO_PKG_VERSION")),
+        ["status"] => match Discord::from_saved_login()?.whoami().await {
             Ok(user) => println!("Logged in as {} (id {}).", user.username, user.id),
-            Err(e) => println!("Not logged in: {e}"),
+            Err(e) if is_auth_error(&e) => {
+                println!("Not logged in: {e}. Use discord-mcp login or replace DISCORD_TOKEN.")
+            }
+            Err(e) => return Err(e).context("could not verify Discord login status"),
         },
         ["-h" | "--help" | "help"] => println!("{USAGE}"),
         _ => bail!("unknown arguments\n\n{USAGE}"),

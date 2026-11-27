@@ -394,9 +394,10 @@ impl Connection<'_> {
         session.resume_url = ready["resume_gateway_url"].as_str().map(str::to_owned);
         tracing::info!(target: "discord_mcp::gateway", "gateway ready");
         // Discord may hand out a new token (AUTH_TOKEN_REFRESH capability).
-        if let Some(refreshed) = ready["auth_token"].as_str() {
+        if let Some(refreshed) = ready["auth_token"].as_str()
+            && self.credentials.refresh(&self.token, refreshed)
+        {
             refreshed.clone_into(&mut self.token);
-            self.credentials.refresh(&self.token);
         }
     }
 
