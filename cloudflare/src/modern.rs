@@ -177,8 +177,11 @@ where
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let outcome = protocol::call(name, arguments, inbox, read).await;
-            let mut result = tool_result(outcome);
+            let (name, args) = match protocol::prepare_call(name, arguments, inbox) {
+                Ok(call) => call,
+                Err(message) => return error(400, INVALID_PARAMS, &message, None),
+            };
+            let mut result = tool_result(read(name, args).await);
             result["resultType"] = json!("complete");
             result
         }

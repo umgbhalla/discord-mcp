@@ -225,6 +225,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | A11 slice: hosted MCP negotiates any supported requested version (2026-07-28 included) and reports unknown tools and invalid arguments as JSON-RPC -32602 on both the legacy and modern dispatchers; journey `protocol` now PASS, journeys 4/6. |
 | 2026-11-28 | Worker journeys had silently dropped to 0/6 after the d4 lane required `DISCORD_NETWORK_ROUTE=fixture` for endpoint overrides; the journey harness now selects it. Baseline restored to 3/6 (restart: Identify instead of Resume → C1 H3/H4; eviction: syncing + 2 upstream calls → C1 H7/H8; protocol: version negotiation and invalid params → A11). |
 | 2026-11-28 | Phases A (crate infrastructure) and B (hosted and local headless design) inserted before the hosted service, per owner direction; single-agent, one-build-at-a-time rule. Phase A tasks A1–A12 and design questions Q1–Q13 from a read-only recon (7 subsystem readers + synthesis, evidence at path:line). |
 | 2026-11-28 | Tracker created. Snapshot recorded. Entry point set to H0 after finding that the hosted core (fencing, checkpoint, jobs, migrations) exists in part but has never been run against delivery order 2's exit checks. |

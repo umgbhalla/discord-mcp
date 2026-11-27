@@ -62,15 +62,19 @@ where
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let result = call(name.unwrap_or_default(), arguments, inbox, read).await;
-            Some(tool_call_response(response_id, result))
+            match prepare_call(name.unwrap_or_default(), arguments, inbox) {
+                Err(message) => Some(error_response(response_id, INVALID_PARAMS, &message)),
+                Ok((name, args)) => Some(tool_call_response(response_id, read(name, args).await)),
+            }
         }
         _ => Some(error_response(response_id, -32601, "Method not found")),
     }
 }
 
+/// The requested version when this server supports it, else the latest
+/// legacy version (MCP version negotiation).
 fn legacy_version(params: &Value) -> &'static str {
-    contract::LEGACY_VERSIONS
+    contract::SUPPORTED_VERSIONS
         .into_iter()
         .find(|version| params["protocolVersion"] == *version)
         .unwrap_or(contract::LATEST_LEGACY_VERSION)
@@ -87,16 +91,17 @@ pub fn tool_definitions(inbox: bool) -> Vec<Value> {
         .collect()
 }
 
-pub async fn call<F, Fut>(name: &str, args: Value, inbox: bool, read: F) -> ToolResult<Value>
-where
-    F: Fn(String, Value) -> Fut,
-    Fut: Future<Output = ToolResult<Value>>,
-{
+/// JSON-RPC "Invalid params": MCP reports an unknown tool or arguments that
+/// fail the tool's schema as a protocol error, not as a tool result.
+pub const INVALID_PARAMS: i64 = -32602;
+
+/// Resolves a hosted tool and validates its arguments against the contract.
+pub fn prepare_call(name: &str, args: Value, inbox: bool) -> Result<(String, Value), String> {
     let tool = contract::tool(name)
         .filter(|tool| tool.hosted(inbox))
-        .ok_or_else(|| format!("Unknown read tool: {name}"))?;
+        .ok_or_else(|| format!("Unknown tool: {name}"))?;
     let args = tool.prepare(args)?;
-    read(tool.name.to_owned(), Value::Object(args)).await
+    Ok((tool.name.to_owned(), Value::Object(args)))
 }
 
 fn tool_call_response(id: Value, result: ToolResult<Value>) -> Value {
