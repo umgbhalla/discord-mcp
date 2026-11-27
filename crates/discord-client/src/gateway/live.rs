@@ -11,7 +11,9 @@ use std::{
 
 use anyhow::{Result, bail};
 use rsa::rand_core::{OsRng, RngCore};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub use crate::inbox::{FoundUser, Unread};
@@ -21,12 +23,12 @@ use crate::{
     snowflake,
 };
 
-/// Gateway opcode for Request Guild Members.
-const REQUEST_GUILD_MEMBERS: u8 = 8;
+use super::members::{self, MemberChunks, MemberFilter};
 
 struct PendingMemberSearch {
     until: Instant,
-    reply: oneshot::Sender<Value>,
+    chunks: MemberChunks,
+    reply: oneshot::Sender<Result<Vec<Value>>>,
 }
 
 #[derive(Clone)]
@@ -120,11 +122,18 @@ impl Live {
     /// implies.
     pub fn handle(&self, event: &str, data: &Value) -> Vec<Op> {
         if event == "GUILD_MEMBERS_CHUNK" {
-            let waiter = data["nonce"]
-                .as_str()
-                .and_then(|nonce| self.member_requests().remove(nonce));
-            if let Some(waiter) = waiter {
-                let _ = waiter.reply.send(data.clone());
+            if let Some(nonce) = data["nonce"].as_str() {
+                let mut requests = self.member_requests();
+                if let Some(request) = requests.get_mut(nonce) {
+                    let accepted = request.chunks.accept(data);
+                    if !matches!(accepted, Ok(false))
+                        && let Some(request) = requests.remove(nonce)
+                    {
+                        let _ = request
+                            .reply
+                            .send(accepted.map(|_| request.chunks.finish()));
+                    }
+                }
             }
             return Vec::new();
         }
@@ -153,11 +162,34 @@ impl Live {
     /// asked over the gateway as the client's member search does (the REST
     /// equivalent is closed to user accounts).
     pub async fn query_members(&self, guild_id: &str, query: &str) -> Result<Vec<FoundUser>> {
-        if query.trim().is_empty() {
-            bail!("member search needs a non-empty prefix");
-        }
+        let chunks = self
+            .member_chunks(
+                &[guild_id],
+                MemberFilter::Prefix { query, limit: 10 },
+                false,
+            )
+            .await?;
+        Ok(chunks
+            .iter()
+            .flat_map(|c| c["members"].items())
+            .map(|member| FoundUser {
+                id: member["user"]["id"].string(),
+                username: member["user"]["username"].string(),
+                display_name: member["user"]["global_name"].opt_string(),
+                nick: member["nick"].opt_string(),
+            })
+            .collect())
+    }
+
+    pub async fn member_chunks(
+        &self,
+        guilds: &[&str],
+        filter: MemberFilter<'_>,
+        presences: bool,
+    ) -> Result<Vec<Value>> {
         let timeout = Duration::from_secs(10);
         let nonce = format!("{:x}", OsRng.next_u64());
+        let command = members::request(guilds, filter, presences, &nonce)?;
         let (reply_tx, reply_rx) = oneshot::channel();
         {
             let mut pending = self.member_requests();
@@ -171,29 +203,22 @@ impl Live {
                 PendingMemberSearch {
                     until: Instant::now() + timeout,
                     reply: reply_tx,
+                    chunks: MemberChunks::new(guilds),
                 },
             );
         }
-        let command = json!({ "op": REQUEST_GUILD_MEMBERS, "d": {
-            "guild_id": [guild_id], "query": query, "limit": 10, "presences": false, "nonce": nonce,
-        }});
         if self.commands.try_send(command).is_err() {
             self.member_requests().remove(&nonce);
             bail!("Discord gateway command queue is unavailable");
         }
-        let Ok(Ok(chunk)) = tokio::time::timeout(timeout, reply_rx).await else {
-            self.member_requests().remove(&nonce);
-            bail!("Discord didn't answer the member search in time");
-        };
-        Ok(chunk["members"]
-            .items()
-            .map(|member| FoundUser {
-                id: member["user"]["id"].string(),
-                username: member["user"]["username"].string(),
-                display_name: member["user"]["global_name"].opt_string(),
-                nick: member["nick"].opt_string(),
-            })
-            .collect())
+        match tokio::time::timeout(timeout, reply_rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => bail!("Discord gateway disconnected during the member request"),
+            Err(_) => {
+                self.member_requests().remove(&nonce);
+                bail!("Discord didn't answer the member search in time");
+            }
+        }
     }
 
     fn member_requests(&self) -> MutexGuard<'_, HashMap<String, PendingMemberSearch>> {

@@ -5,6 +5,8 @@
 
 mod compression;
 mod live;
+mod members;
+pub use members::MemberFilter;
 mod writer;
 
 use std::{
@@ -247,6 +249,29 @@ impl Gateway {
                 _ = wants.online.changed() => (),
             }
         }
+    }
+}
+
+impl crate::Discord {
+    /// Returns nonce-matched Guild Members Chunk objects, including presences
+    /// and missing IDs when Discord supplies them.
+    pub async fn request_guild_members(
+        &self,
+        guilds: &[&str],
+        filter: MemberFilter<'_>,
+        presences: bool,
+    ) -> Result<Vec<Value>> {
+        let (generation, _) = self.credentials.snapshot();
+        self.connect_gateway()?;
+        self.gateway.live.wait_ready(READY_TIMEOUT).await?;
+        let chunks = self
+            .gateway
+            .live
+            .member_chunks(guilds, filter, presences)
+            .await?;
+        self.credentials
+            .with_generation(generation, || chunks)
+            .context("login changed during the member request")
     }
 }
 

@@ -31,6 +31,8 @@ use anyhow::Result;
 pub use api::Query;
 #[cfg(feature = "native")]
 pub use credentials::clear_saved_login;
+#[cfg(feature = "native")]
+pub use gateway::MemberFilter;
 pub use inbox::{FoundUser, Unread};
 pub use json::ValueExt;
 pub use model::{Channel, Dm, Guild, Message, SearchResult, Thread, User, sidebar_order};
