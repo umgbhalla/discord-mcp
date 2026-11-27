@@ -62,6 +62,17 @@ fn ready_timeout() -> Result<Duration> {
     )))
 }
 
+fn large_threshold(value: Option<&str>) -> Result<Option<u8>> {
+    value
+        .map(|text| {
+            text.parse::<u8>()
+                .ok()
+                .filter(|n| (25..=250).contains(n))
+                .context("DISCORD_MCP_GATEWAY_LARGE_THRESHOLD expects 25 to 250 members")
+        })
+        .transpose()
+}
+
 mod op {
     pub const DISPATCH: u64 = 0;
     pub const HEARTBEAT: u64 = 1;
@@ -358,6 +369,18 @@ async fn connect(
         Ok(mode) => mode,
         Err(e) => return Ok(End::Halt(e.to_string())),
     };
+    let threshold = match std::env::var("DISCORD_MCP_GATEWAY_LARGE_THRESHOLD") {
+        Ok(value) => match large_threshold(Some(&value)) {
+            Ok(value) => value,
+            Err(e) => return Ok(End::Halt(e.to_string())),
+        },
+        Err(std::env::VarError::NotPresent) => None,
+        Err(_) => {
+            return Ok(End::Halt(
+                "invalid DISCORD_MCP_GATEWAY_LARGE_THRESHOLD".into(),
+            ));
+        }
+    };
     let open = async {
         let origin = match session.resume_origin() {
             Some(origin) => origin,
@@ -383,6 +406,7 @@ async fn connect(
         token: token.to_owned(),
         generation: key.0,
         timeout,
+        threshold,
         sent: VecDeque::new(),
     };
     let interval = tokio::select! {
@@ -430,6 +454,7 @@ struct Connection<'a, S> {
     token: String,
     generation: u64,
     timeout: Duration,
+    threshold: Option<u8>,
     sent: VecDeque<Instant>,
 }
 
@@ -459,7 +484,7 @@ impl<S: GatewaySocket> Connection<'_, S> {
             return self.send(op::RESUME, data).await;
         }
         *session = GatewaySession::default();
-        let identify = json!({
+        let mut identify = json!({
             "token": self.token,
             "capabilities": CAPABILITIES,
             "properties": self.transport.gateway_properties().await,
@@ -468,6 +493,9 @@ impl<S: GatewaySocket> Connection<'_, S> {
             "compress": self.compression == CompressionMode::Payload,
             "client_state": { "guild_versions": {} },
         });
+        if let Some(threshold) = self.threshold {
+            identify["large_threshold"] = json!(threshold);
+        }
         self.send(op::IDENTIFY, identify).await
     }
 
@@ -567,7 +595,8 @@ impl<S: GatewaySocket> Connection<'_, S> {
                             // Allow a long replay while contiguous dispatches keep arriving.
                             handshake_deadline = Instant::now() + self.timeout;
                         }
-                        _ => (),
+                        Some(code) => tracing::debug!(target: "discord_mcp::gateway", opcode = code, "unhandled Gateway opcode"),
+                        None => return Err(anyhow::anyhow!("Gateway packet needs a numeric opcode").context(Malformed)),
                     }
                 }
             }
@@ -734,6 +763,14 @@ mod tests {
     use super::*;
     use crate::gateway_protocol::SessionCheckpoint;
 
+    #[test]
+    fn threshold_uses_the_protocol_range() {
+        assert_eq!(large_threshold(None).unwrap(), None);
+        assert_eq!(large_threshold(Some("25")).unwrap(), Some(25));
+        assert_eq!(large_threshold(Some("250")).unwrap(), Some(250));
+        assert!(large_threshold(Some("251")).is_err());
+    }
+
     #[derive(Default)]
     struct FixtureSocket {
         events: VecDeque<Value>,
@@ -782,6 +819,7 @@ mod tests {
             token: "fixture".to_owned(),
             generation: 0,
             timeout: Duration::from_secs(20),
+            threshold: None,
             sent: VecDeque::new(),
         };
         let mut session = GatewaySession::default();

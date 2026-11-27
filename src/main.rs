@@ -35,6 +35,7 @@ DISCORD_MCP_PROFILE selects a named keychain login (default: default).
 DISCORD_MCP_GATEWAY_COMPRESSION selects zlib-stream (default), zlib-payload or none.
 DISCORD_MCP_GATEWAY_TIMEOUT_SECS sets the handshake and READY wait (default 20).
 DISCORD_MCP_MENTION_WAIT_SECS sets the mention resolution wait (default 5).
+DISCORD_MCP_GATEWAY_LARGE_THRESHOLD sets the large guild cutoff (25 to 250 members).
 DISCORD_MCP_GATEWAY_MAX_BACKOFF_SECS caps reconnect backoff (default 60).
 Logs go to stderr; set RUST_LOG (e.g. discord_mcp=info) for more.
 
