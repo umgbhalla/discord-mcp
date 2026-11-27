@@ -41,3 +41,25 @@ outside this run.
 The TypeScript strict check and ShellCheck passed. Native `blaze-build check`
 and `blaze-build` both stopped while opening the generated workspace's patched
 `btls/Cargo.toml`, which was present through the cache symlink.
+
+## Integration gate follow-up
+
+The reported gate ran against the integration snapshot. The local lane HEAD
+was `5c056c9`; comparison against main at `b4b9587` found the same Rust
+sources at every reported Clippy location. This lane contributes only journey
+files.
+
+| Gate | Result | Owner evidence |
+| --- | --- | --- |
+| Native Clippy | FAIL (integration log) | `crates/discord-client/src/inbox/reduce.rs:1040` assigns `my_id` after `State::default()` in a test. |
+| Worker Wasm Clippy | FAIL (reproduced) | 11 dead-code diagnostics in `cloudflare/src/params.rs`. Three `collapsible_if` diagnostics in `cloudflare/src/cache.rs:76`, `cloudflare/src/unread.rs:144`, and `cloudflare/src/lib.rs:112`. |
+| Portable libraries Wasm Clippy | PASS | Both portable libraries passed with `--no-default-features --target wasm32-unknown-unknown --locked -- -D warnings`. |
+| Worker Wasm release build | PASS | `worker-build --release --locked` built and optimized the Worker. |
+| Architecture | PASS | `deslop-please --allow .deslop-please.allow` reported `ok`. The integration log lists this command without a cycle or field-leak diagnostic. |
+
+A local rerun on the rebuilt Worker again reported `JOURNEYS 3/6 PASS`.
+The three failing journeys reproduced the same runtime and protocol gaps.
+
+The native Blaze check reached the build. The first native build exited when
+the shared Blaze daemon disappeared during code generation. Its last memory
+report showed 23.49 GiB resident and a 15 GiB configured limit.
