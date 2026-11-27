@@ -1,10 +1,14 @@
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json::ValueExt;
 
-use super::{attachment, embed, reaction, sticker, truncate, user::User};
+use super::{
+    attachment, embed, reaction, sticker, truncate,
+    user::User,
+    wire::{MessageData, MessageFlags, MessageType, ReferenceType},
+};
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Message {
@@ -37,15 +41,38 @@ pub struct Message {
     /// "emoji count" for each reaction.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reactions: Vec<String>, // M252-M265: emoji name and count only.
+    /// Original Discord fields with structured values and unrecognized additions preserved.
+    pub details: MessageData,
 }
 
 impl From<&Value> for Message {
     fn from(v: &Value) -> Self {
+        let details: MessageData = MessageData::deserialize(v).unwrap_or_default();
         let author = User::from(&v["author"]); // M165; M1-M75, M165-M313: every field listed in 01-message-metadata.md but absent here is dropped.
         // A forward carries its content in a snapshot of the original message. // M26, M33-M43: forward snapshot handling.
         let snapshot = &v["message_snapshots"][0]["message"];
-        let forwarded = snapshot.is_object();
-        let body = if forwarded { snapshot } else { v };
+        let reference_kind = details
+            .message_reference
+            .value()
+            .and_then(|reference| reference.kind.value());
+        let forwarded = match reference_kind {
+            Some(kind) => *kind == ReferenceType::Forward,
+            None => snapshot.is_object(),
+        };
+        let body = if forwarded && snapshot.is_object() {
+            snapshot
+        } else {
+            v
+        };
+        let reply = match details.kind.value() {
+            Some(MessageType::Reply | MessageType::ContextMenuCommand) => true,
+            None => !v["type"].is_number(),
+            _ => false,
+        } && !forwarded
+            && !details
+                .flags
+                .value()
+                .is_some_and(|flags| flags.contains(MessageFlags::IS_CROSSPOST));
         let referenced = &v["referenced_message"];
         Self {
             id: v["id"].string(),
@@ -61,8 +88,8 @@ impl From<&Value> for Message {
             edited: v["edited_timestamp"].opt_string(), // M73
             reply_to: v["message_reference"]["message_id"] // M23-M26: only message_id, and never for a forward.
                 .opt_string()
-                .filter(|_| !forwarded),
-            reply_preview: referenced.is_object().then(|| {
+                .filter(|_| reply),
+            reply_preview: (reply && referenced.is_object()).then(|| {
                 let text = truncate(&readable_content(referenced), 200); // M27-M32: null referenced_message is indistinguishable from absent.
                 format!("{}: {text}", referenced["author"]["username"].string())
             }),
@@ -71,6 +98,7 @@ impl From<&Value> for Message {
             attachments: attachment::urls(&body["attachments"]), // M178-M201
             embeds: body["embeds"].items().filter_map(embed::summary).collect(), // M202-M221
             reactions: reaction::summaries(&v["reactions"]), // M252-M265
+            details,
         }
     }
 }
@@ -98,7 +126,52 @@ pub struct SearchResult {
 mod tests {
     use serde_json::json;
 
+    use super::super::wire::Field;
     use super::*;
+
+    const FIXTURE: &str =
+        include_str!("../../tests/fixtures/discord/rest/d3a-message-metadata.json");
+
+    fn assert_details_round_trip(fixture: &str) -> Vec<Message> {
+        let bodies: Vec<Value> = serde_json::from_str(fixture).unwrap();
+        bodies
+            .iter()
+            .map(|body| {
+                let output = Message::from(body);
+                let serialized = serde_json::to_value(&output).unwrap();
+                assert_eq!(&serialized["details"], body);
+                output
+            })
+            .collect()
+    }
+
+    #[test]
+    fn metadata_references_and_unknowns_round_trip() {
+        let messages = assert_details_round_trip(FIXTURE);
+        let reply = &messages[0];
+        assert!(matches!(reply.details.referenced_message, Field::Null));
+        assert_eq!(reply.details.kind.value(), Some(&MessageType::Reply));
+        assert_eq!(reply.reply_to.as_deref(), Some("7"));
+
+        let forward = &messages[1];
+        assert!(matches!(forward.details.referenced_message, Field::Missing));
+        assert_eq!(
+            forward.details.kind.value(),
+            Some(&MessageType::Unknown(9876))
+        );
+        assert!(forward.forwarded && forward.reply_to.is_none());
+
+        for fixture in [
+            include_str!("../../tests/fixtures/discord/rest/message-references.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-forward-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-types-local-compatible.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-flags.json"),
+            include_str!("../../tests/fixtures/discord/rest/message-unknown-type-flag.json"),
+        ] {
+            assert_details_round_trip(fixture);
+        }
+    }
 
     #[test]
     fn messages_resolve_mentions_replies_and_forwards() {

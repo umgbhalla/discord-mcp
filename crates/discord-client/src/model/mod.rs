@@ -9,6 +9,7 @@ mod message;
 mod reaction;
 mod sticker;
 mod user;
+mod wire;
 
 pub(crate) use channel::channel_kind;
 pub use channel::{Channel, Dm, Thread, sidebar_order};
