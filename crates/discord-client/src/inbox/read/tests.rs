@@ -1,0 +1,367 @@
+use std::{cell::RefCell, collections::VecDeque, future::Future};
+
+use anyhow::Result;
+use serde_json::{Value, json};
+
+use super::{Host, Raw, history, inbox, preload, search};
+use crate::inbox::{
+    State,
+    model::{
+        CoverageState, ErrorCode, Freshness, HistoryItem, HistoryQuery, InboxItem, InboxKind,
+        InboxQuery, Page, SearchQuery, Source, Upstream,
+    },
+    native_db::NativeDb,
+    store::Store,
+    tracker::{Tracker, View},
+};
+
+const NOW: u64 = 1 << 60;
+
+/// A host with scripted Discord responses that records every request.
+struct Fixture {
+    tracker: Tracker<NativeDb>,
+    responses: RefCell<VecDeque<Raw>>,
+    requests: RefCell<Vec<String>>,
+    ids: RefCell<u64>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self {
+            tracker: Tracker::new(),
+            responses: RefCell::default(),
+            requests: RefCell::default(),
+            ids: RefCell::new(0),
+        }
+    }
+
+    fn dispatch(&self, seq: Option<u64>, ops: &[crate::inbox::Op]) {
+        let open = |account| Store::new(NativeDb::in_memory()?, account);
+        self.tracker.dispatch(seq, ops, open);
+    }
+
+    fn respond(&self, status: u16, body: Value) {
+        self.responses.borrow_mut().push_back(Raw {
+            status,
+            body,
+            retry_after: None,
+            message: None,
+        });
+    }
+}
+
+#[expect(
+    clippy::unused_async_trait_impl,
+    reason = "the fixture answers at once; real hosts await the network"
+)]
+impl Host for Fixture {
+    type Backend = NativeDb;
+
+    fn view(&self) -> View<NativeDb> {
+        self.tracker.view()
+    }
+
+    fn now_ms(&self) -> i64 {
+        1_800_000_000_000
+    }
+
+    fn random_id(&self) -> String {
+        *self.ids.borrow_mut() += 1;
+        format!("c{}", self.ids.borrow())
+    }
+
+    async fn fetch(&self, path: &str, query: Vec<(&'static str, String)>) -> Result<Raw> {
+        let query: Vec<String> = query.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        self.requests
+            .borrow_mut()
+            .push(format!("GET {path}?{}", query.join("&")));
+        self.responses
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| anyhow::anyhow!("unexpected request"))
+    }
+
+    async fn guild_of(&self, _channel_id: u64) -> Result<Option<u64>> {
+        Ok(Some(10))
+    }
+
+    async fn pause(&self) {}
+
+    fn set_preloaded(&self, session: i64) {
+        self.tracker.set_preloaded(session);
+    }
+}
+
+fn ready() -> Value {
+    json!({
+        "user": {"id": "1"},
+        "users": [{"id": "2", "username": "bob"}],
+        "guilds": [{"id": "10", "properties": {"name": "G", "owner_id": "9"},
+            "roles": [{"id": "10", "permissions": "68608"}],
+            "channels": [
+                {"id": "100", "name": "general", "type": 0, "last_message_id": "500"},
+                {"id": "101", "name": "read", "type": 0, "last_message_id": "300"},
+            ]}],
+        "private_channels": [{"id": "200", "type": 1, "recipient_ids": ["2"], "last_message_id": "700"}],
+        "read_state": {"entries": [
+            {"id": "100", "last_message_id": "400", "mention_count": 1},
+            {"id": "101", "last_message_id": "300"},
+            {"id": "200", "last_message_id": "650"},
+        ]},
+    })
+}
+
+fn connected() -> (Fixture, State) {
+    let host = Fixture::new();
+    let mut state = State::default();
+    host.dispatch(Some(1), &state.apply("READY", &ready(), NOW));
+    (host, state)
+}
+
+fn page_of(ids: std::ops::RangeInclusive<u64>) -> Value {
+    Value::Array(
+        ids.rev()
+            .map(|id| json!({"id": id.to_string(), "channel_id": "100", "content": format!("m{id}"), "author": {"id": "2", "username": "bob"}}))
+            .collect(),
+    )
+}
+
+fn ids(page: &Page<HistoryItem>) -> Vec<&str> {
+    page.items.iter().map(|i| i.message.id.as_str()).collect()
+}
+
+fn names(page: &Page<InboxItem>) -> Vec<(InboxKind, &str)> {
+    page.items
+        .iter()
+        .map(|i| (i.kind, i.channel_id.as_str()))
+        .collect()
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+#[test]
+fn cold_warm_stale_and_resumed_inbox_with_zero_requests() {
+    let host = Fixture::new();
+    let query = InboxQuery::default();
+    let cold = inbox(&host, &query).unwrap();
+    assert_eq!((cold.freshness, cold.items.len()), (Freshness::Syncing, 0));
+    assert_eq!(cold.coverage.state, CoverageState::Unknown);
+
+    let mut state = State::default();
+    host.dispatch(Some(1), &state.apply("READY", &ready(), NOW));
+    let warm = inbox(&host, &query).unwrap();
+    assert_eq!(warm.freshness, Freshness::Current);
+    // Newest activity first; the fully read channel is left out.
+    assert_eq!(
+        names(&warm),
+        [(InboxKind::Dm, "200"), (InboxKind::Channel, "100")]
+    );
+    assert_eq!(warm.items[1].mention_count, Some(1));
+    assert_eq!(warm.items[0].unread, Some(true));
+
+    let message = json!({"id": "800", "channel_id": "200", "author": {"id": "2", "username": "bob"}, "content": "lunch?"});
+    host.dispatch(Some(2), &state.apply("MESSAGE_CREATE", &message, NOW));
+    let warm = inbox(&host, &query).unwrap();
+    assert_eq!(
+        warm.items[0].kind,
+        InboxKind::Mention,
+        "the DM message counts as a mention"
+    );
+    assert_eq!(warm.items[1].preview.as_deref(), Some("bob: lunch?"));
+
+    host.tracker.disconnected();
+    let withheld = inbox(&host, &query).unwrap();
+    assert_eq!(
+        (withheld.freshness, withheld.items.len()),
+        (Freshness::Stale, 0)
+    );
+    host.tracker.resumed();
+    assert_eq!(inbox(&host, &query).unwrap().items.len(), 3);
+
+    // A skipped sequence makes the session untrustworthy until READY.
+    host.dispatch(Some(9), &[]);
+    assert_eq!(inbox(&host, &query).unwrap().freshness, Freshness::Stale);
+    assert!(
+        host.requests.borrow().is_empty(),
+        "inbox reads never reach Discord"
+    );
+}
+
+#[test]
+fn manifest_pages_keep_order_and_drop_revoked_rows() {
+    let (host, mut state) = connected();
+    let first = inbox(
+        &host,
+        &InboxQuery {
+            limit: Some(1),
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(names(&first), [(InboxKind::Dm, "200")]);
+    let cursor = first.next_cursor.clone().unwrap();
+    let revoke = json!({"id": "100", "guild_id": "10", "name": "general", "type": 0,
+        "permission_overwrites": [{"id": "10", "type": 0, "allow": "0", "deny": "1024"}]});
+    host.dispatch(Some(2), &state.apply("CHANNEL_UPDATE", &revoke, NOW));
+    let next = inbox(
+        &host,
+        &InboxQuery {
+            limit: Some(1),
+            cursor: Some(cursor),
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        next.items.is_empty(),
+        "revoked rows are not released from an older manifest"
+    );
+    let expired = inbox(
+        &host,
+        &InboxQuery {
+            cursor: Some("nope".into()),
+            ..InboxQuery::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        expired.error.map(|e| e.code),
+        Some(ErrorCode::CursorExpired)
+    );
+}
+
+#[test]
+fn history_fetches_recent_first_then_resumes_from_cache_and_cursor() {
+    let (host, _) = connected();
+    let first_query = HistoryQuery {
+        channel_id: "100".into(),
+        limit: Some(3),
+        cursor: None,
+    };
+    host.respond(200, page_of(498..=500));
+    let first = block_on(history(&host, &first_query)).unwrap();
+    assert_eq!(ids(&first), ["500", "499", "498"]);
+    assert_eq!(first.source, Source::DiscordHistory);
+    assert_eq!(first.coverage.state, CoverageState::Partial);
+
+    // The same page again comes from the store with no request.
+    let again = block_on(history(&host, &first_query)).unwrap();
+    assert_eq!(
+        (again.source, ids(&again)),
+        (Source::Cache, vec!["500", "499", "498"])
+    );
+    assert_eq!(host.requests.borrow().len(), 1);
+
+    // Older pages continue below the oldest examined ID, exclusive; a
+    // short page with confirmed history access marks the start.
+    host.respond(200, page_of(496..=497));
+    let older = HistoryQuery {
+        cursor: first.next_cursor.clone(),
+        ..first_query
+    };
+    let older_page = block_on(history(&host, &older)).unwrap();
+    assert_eq!(ids(&older_page), ["497", "496"]);
+    assert!(host.requests.borrow()[1].contains("before=498"));
+    assert!(older_page.next_cursor.is_none());
+    assert_eq!(older_page.coverage.state, CoverageState::Complete);
+
+    // Replaying the first page's cursor after an interruption is served
+    // from the committed range, without duplicates or a request.
+    let replay = block_on(history(&host, &older)).unwrap();
+    assert_eq!(
+        (replay.source, ids(&replay)),
+        (Source::Cache, vec!["497", "496"])
+    );
+    assert_eq!(host.requests.borrow().len(), 2);
+    assert!(host.requests.borrow().iter().all(|r| !r.contains("/ack")));
+}
+
+#[test]
+fn history_of_a_revoked_or_missing_channel_is_inaccessible() {
+    let (host, mut state) = connected();
+    let revoke = json!({"id": "100", "guild_id": "10", "name": "general", "type": 0,
+        "permission_overwrites": [{"id": "10", "type": 0, "allow": "0", "deny": "1024"}]});
+    host.dispatch(Some(2), &state.apply("CHANNEL_UPDATE", &revoke, NOW));
+    let page = block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "100".into(),
+            ..HistoryQuery::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(page.error.map(|e| e.code), Some(ErrorCode::Inaccessible));
+    assert!(host.requests.borrow().is_empty());
+
+    host.respond(404, Value::Null);
+    let page = block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "999".into(),
+            ..HistoryQuery::default()
+        },
+    ))
+    .unwrap();
+    assert_eq!(page.freshness, Freshness::Inaccessible);
+}
+
+#[test]
+fn search_reports_indexing_with_cached_matches_then_marked_hits() {
+    let (host, mut state) = connected();
+    let create = json!({"id": "600", "channel_id": "100", "guild_id": "10", "content": "deploy plan", "author": {"id": "2", "username": "bob"}});
+    host.dispatch(Some(2), &state.apply("MESSAGE_CREATE", &create, NOW));
+    let query = SearchQuery {
+        guild_id: Some("10".into()),
+        content: Some("deploy".into()),
+        ..SearchQuery::default()
+    };
+
+    host.respond(202, json!({"code": 110_000, "retry_after": 2}));
+    let indexing = block_on(search(&host, &query)).unwrap();
+    assert_eq!(indexing.upstream, Some(Upstream::Indexing));
+    assert_eq!(indexing.retry_after_ms, Some(2_000));
+    assert_eq!((indexing.source, indexing.items.len()), (Source::Cache, 1));
+    assert_eq!(indexing.coverage.state, CoverageState::Partial);
+
+    host.respond(429, json!({"retry_after": 1.5}));
+    let throttled = block_on(search(&host, &query)).unwrap();
+    assert_eq!(
+        (throttled.upstream, throttled.retry_after_ms),
+        (Some(Upstream::Throttled), Some(1_500))
+    );
+
+    host.respond(
+        200,
+        json!({"total_results": 1, "messages": [[
+            {"id": "599", "channel_id": "100", "content": "before"},
+            {"id": "600", "channel_id": "100", "content": "deploy plan", "hit": true},
+        ]]}),
+    );
+    let found = block_on(search(&host, &query)).unwrap();
+    assert_eq!(found.items[0].message.id, "600");
+    assert_eq!(found.items[0].context[0].id, "599");
+    assert_eq!(found.source, Source::DiscordSearch);
+}
+
+#[test]
+fn preload_records_mentions_and_recent_pages() {
+    let (host, _) = connected();
+    host.respond(200, json!([{"id": "450", "channel_id": "100", "guild_id": "10", "content": "@you", "author": {"id": "2", "username": "bob"}}]));
+    // Newest page of the unread DM, then of the channel with a mention.
+    host.respond(200, json!([{"id": "700", "channel_id": "200", "content": "hey", "author": {"id": "2", "username": "bob"}}]));
+    host.respond(200, page_of(499..=500));
+    block_on(preload(&host)).unwrap();
+    assert!(host.requests.borrow()[1].starts_with("GET /channels/200/messages"));
+    let page = inbox(&host, &InboxQuery::default()).unwrap();
+    assert_eq!(page.coverage.state, CoverageState::Complete);
+    assert!(
+        page.items
+            .iter()
+            .any(|i| i.kind == InboxKind::Mention && i.message_id.as_deref() == Some("450"))
+    );
+}
