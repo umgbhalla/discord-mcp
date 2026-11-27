@@ -142,10 +142,6 @@ impl Credentials {
         (*generation == expected).then(apply)
     }
 
-    pub fn from_environment(&self) -> bool {
-        self.from_env
-    }
-
     pub fn allow_login(&self) -> Result<()> {
         if self.from_env {
             bail!("DISCORD_TOKEN supplies this login. Replace or unset it before logging in.");
@@ -180,36 +176,60 @@ impl Credentials {
 
     /// Drops a rejected token only if it has not already been replaced.
     pub fn reject(&self, rejected: &str) {
-        let mut generation = self.generation();
-        if self.token.borrow().as_deref() == Some(rejected) {
-            self.forget(&mut generation, rejected);
+        if let Err(e) = self.revoke(rejected) {
+            tracing::warn!(target: "discord_mcp::discord", "{e:#}");
         }
+    }
+
+    pub fn revoke(&self, token: &str) -> Result<()> {
+        let mut generation = self.generation();
+        if self.token.borrow().as_deref() == Some(token) {
+            self.forget(&mut generation, token)?;
+        }
+        Ok(())
     }
 
     pub fn reject_generation(&self, rejected: u64) {
         let mut generation = self.generation();
         if *generation == rejected
             && let Some(token) = self.current()
-        {
-            self.forget(&mut generation, &token);
-        }
-    }
-
-    fn forget(&self, generation: &mut u64, token: &str) {
-        *generation += 1;
-        (self.invalidate_gateway)();
-        self.token.send_replace(None);
-        if !self.from_env
-            && let Err(e) = remove_if_saved(token)
+            && let Err(e) = self.forget(&mut generation, &token)
         {
             tracing::warn!(target: "discord_mcp::discord", "{e:#}");
         }
     }
+
+    fn forget(&self, generation: &mut u64, token: &str) -> Result<()> {
+        *generation += 1;
+        (self.invalidate_gateway)();
+        self.token.send_replace(None);
+        if !self.from_env {
+            remove_if_saved(token)?;
+        }
+        Ok(())
+    }
 }
 
-pub(crate) fn remove_if_saved(token: &str) -> Result<()> {
+fn remove_if_saved(token: &str) -> Result<()> {
     if load_saved_token()?.as_deref() == Some(token) {
         clear_saved_login()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_env_token_fences_the_old_socket_and_leaves_keychain_alone() {
+        let creds = Credentials::fixture("old");
+        assert!(creds.refresh(0, "old", "rotated"));
+        creds.reject("old");
+        assert_eq!(creds.current().as_deref(), Some("rotated"));
+        creds.reject_generation(0);
+        assert_eq!(creds.snapshot(), (1, None));
+        assert!(!creds.refresh(0, "rotated", "stale"));
+        assert!(creds.with_generation(0, || ()).is_none());
+    }
 }

@@ -114,11 +114,16 @@ impl GatewaySession {
         }
     }
 
-    pub fn commit(&mut self, next: u64) {
+    pub fn commit(&mut self, next: u64) -> Sequence {
+        let disposition = self.classify(next);
+        if disposition != Sequence::Apply {
+            return disposition;
+        }
         self.sequence = Some(next);
         if let Some(checkpoint) = &mut self.checkpoint {
             checkpoint.sequence = next;
         }
+        Sequence::Apply
     }
 
     pub fn invalid_session(&mut self, resumable: bool) {
@@ -226,6 +231,23 @@ mod tests {
         ] {
             assert!(gateway_origin(url).is_none());
         }
+    }
+
+    #[test]
+    fn close_codes_choose_the_next_handshake() {
+        for code in [1005, 1006, 4000, 4001, 4002, 4005] {
+            assert_eq!(close_action(code), CloseAction::Resume);
+        }
+        for code in [1000, 1001, 4003, 4007, 4009] {
+            assert_eq!(close_action(code), CloseAction::Identify);
+        }
+        for code in [4008, 4015] {
+            assert_eq!(close_action(code), CloseAction::Throttle);
+        }
+        for code in [4010, 4011, 4012, 4013, 4014, 4016] {
+            assert_eq!(close_action(code), CloseAction::Stop);
+        }
+        assert_eq!(close_action(4004), CloseAction::RejectCredential);
     }
 
     #[test]

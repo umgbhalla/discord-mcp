@@ -254,11 +254,9 @@ impl crate::Discord {
                     .unwrap_or_else(|| format!("logout failed (HTTP {})", response.status))
             );
         }
-        if !self.credentials.from_environment() {
-            credentials::remove_if_saved(&token)?;
-        }
-        self.credentials.reject(&token);
-        Ok(())
+        self.credentials
+            .revoke(&token)
+            .context("Discord session revoked, but the stored token could not be removed")
     }
 
     pub async fn auth_sessions(&self) -> Result<String> {
