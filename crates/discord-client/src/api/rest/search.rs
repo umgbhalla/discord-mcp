@@ -2,9 +2,7 @@ use super::Rest;
 use std::collections::BTreeMap;
 
 use super::{Query, ReadObject, bounded, decode, ids, limit, validate_id};
-#[cfg(feature = "native")]
-use anyhow::bail;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -495,6 +493,21 @@ impl Discord {
         channel_id: Option<&str>,
         query: &Query,
     ) -> Result<MessageSearchPage> {
+        self.rest()
+            .message_search_page(guild_id, channel_id, query)
+            .await
+    }
+}
+
+impl<H: crate::platform::Http> Rest<'_, H> {
+    /// Searches a guild or private channel, keeping any context and page metadata.
+    /// Guild channel constraints go in the query as repeated `channel_id` values.
+    pub async fn message_search_page(
+        &self,
+        guild_id: Option<&str>,
+        channel_id: Option<&str>,
+        query: &Query,
+    ) -> Result<MessageSearchPage> {
         let path = match (guild_id, channel_id) {
             (Some(guild), _) => {
                 validate_id(guild)?;
@@ -530,9 +543,7 @@ impl Discord {
         }
         MessageSearchPage::decode(self.get(&path, query).await?)
     }
-}
 
-impl<H: crate::platform::Http> Rest<'_, H> {
     pub async fn search_messages(
         &self,
         scope: SearchScope,

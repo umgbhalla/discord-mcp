@@ -5,7 +5,7 @@ use crate::params::{
     SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
     found_user,
 };
-use discord_client::{self as discord, Query};
+use discord_client as discord;
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
 
 #[tool_router(router = read_router, vis = "pub(super)")]
@@ -89,37 +89,15 @@ impl DiscordServer {
         &self, // T40-T57
         Parameters(p): Parameters<SearchParams>,
     ) -> ToolResult<Json<SearchPage>> {
-        let mut pairs = p.query()?;
-        if pairs
-            .iter()
-            .any(|(key, value)| *key == "mentions" && value == "me")
-        {
-            let user = self.discord.whoami().await.map_err(|e| tool_error(&e))?;
-            for (key, value) in &mut pairs {
-                if *key == "mentions" && value == "me" {
-                    value.clone_from(&user.id);
-                }
-            }
-        }
-        let guild_id = match (p.guild_id, p.channel_id.as_deref()) {
-            (None, Some(channel)) => self
-                .discord
-                .guild_of(channel)
-                .await
-                .map_err(|e| tool_error(&e))?,
-            (guild_id, _) => guild_id,
-        };
-        let channel_filter = guild_id.as_ref().and(p.channel_id.as_deref());
-        let query = native_query(pairs).set_opt("channel_id", channel_filter);
-        let result = self
-            .discord
-            .search(guild_id.as_deref(), p.channel_id.as_deref(), &query)
-            .await
-            .map_err(|e| tool_error(&e))?;
+        let discord = &self.discord;
+        let page = crate::reads::search_messages(&discord.rest(), &p, async |channel| {
+            discord.guild_of(channel).await
+        })
+        .await
+        .map_err(|e| tool_error(&e))?;
         Ok(Json(SearchPage {
-            messages: self.readable(result.messages).await.messages,
-            total_results: result.total_results,
-            context: std::collections::BTreeMap::new(),
+            messages: self.readable(page.messages).await.messages,
+            ..page
         }))
     }
 
@@ -226,10 +204,4 @@ impl DiscordServer {
         let texts = messages.flat_map(discord::Message::texts_mut);
         self.discord.resolve_mentions(texts.collect()).await;
     }
-}
-
-fn native_query(pairs: Vec<(&'static str, String)>) -> Query {
-    pairs
-        .into_iter()
-        .fold(Query::new(), |query, (key, value)| query.set(key, value))
 }

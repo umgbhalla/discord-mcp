@@ -828,8 +828,9 @@ impl PinPage {
 pub struct SearchPage {
     pub messages: Vec<discord::Message>,
     pub total_results: u64,
-    /// Surrounding messages keyed by their search hit's message ID.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    /// Surrounding messages keyed by their search hit's message ID. Omitted
+    /// when empty, so it is optional in the advertised schema (`default`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub context: std::collections::BTreeMap<String, Vec<discord::Message>>,
 }
 

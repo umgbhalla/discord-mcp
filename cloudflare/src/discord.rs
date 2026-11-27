@@ -16,7 +16,7 @@ use worker::{
 pub(crate) use discord_client as model;
 use discord_client::{ValueExt, rest::Rest};
 use discord_mcp_server::reads;
-use model::{Message, SearchResult, inbox::read::Raw};
+use model::inbox::read::Raw;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -379,7 +379,16 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
                 .await
                 .map_err(|e| rest_error(&e))?,
         ),
-        "discord_search_messages" => auth.search(args).await,
+        "discord_search_messages" => {
+            let rest = Rest::new(&auth);
+            serialize(
+                reads::search_messages(&rest, &params(args)?, async |channel| {
+                    reads::channel_guild(&rest, channel).await
+                })
+                .await
+                .map_err(|e| rest_error(&e))?,
+            )
+        }
         "discord_list_pins" => serialize(
             reads::list_pins(&Rest::new(&auth), &params(args)?)
                 .await
@@ -454,63 +463,6 @@ impl Discord<'_> {
             429 => Err(rate_limit(response.retry_after)),
             status => Err(status_message(status)),
         }
-    }
-
-    async fn search(&self, args: &Value) -> Result<Value> {
-        let channel = optional_id(args, "channel_id")?;
-        let mut guild = optional_id(args, "guild_id")?.map(str::to_owned);
-        if guild.is_none() {
-            let channel = channel.ok_or("Search needs guild_id or channel_id")?;
-            let result = self.get(&format!("/channels/{channel}"), &[]).await?;
-            guild = optional_id(&result, "guild_id")?.map(str::to_owned);
-        }
-        let mut query = vec![("limit", "25".into()), ("include_nsfw", "true".into())];
-        let path = if let Some(guild) = guild {
-            if let Some(channel) = channel {
-                query.push(("channel_id", channel.into()));
-            }
-            format!("/guilds/{guild}/messages/search")
-        } else {
-            format!(
-                "/channels/{}/messages/search",
-                channel.ok_or("Search needs channel_id")?
-            )
-        };
-        for key in ["content", "has"] {
-            if let Some(value) = optional_str(args, key)? {
-                query.push((key, value.into()));
-            }
-        }
-        if let Some(author) = optional_id(args, "author_id")? {
-            query.push(("author_id", author.into()));
-        }
-        if let Some(mentions) = optional_str(args, "mentions")? {
-            let id = if mentions == "me" {
-                required_id(&self.get("/users/@me", &[]).await?, "id")?.to_owned()
-            } else {
-                checked_id(mentions, "mentions")?.to_owned()
-            };
-            query.push(("mentions", id));
-        }
-        for (field, parameter) in [("before", "max_id"), ("after", "min_id")] {
-            if let Some(value) = optional_str(args, field)? {
-                query.push((parameter, date_or_id(value, field)?));
-            }
-        }
-        add_bool(&mut query, args, "pinned")?;
-        add_offset(&mut query, args)?;
-        let result = self.get(&path, &query).await?;
-        let total_results = result["total_results"]
-            .as_u64()
-            .ok_or("Discord returned an invalid search count")?;
-        let messages = array(&result["messages"])?
-            .iter()
-            .map(|hit| Message::from(hit.get(0).unwrap_or(hit)))
-            .collect();
-        serialize(SearchResult {
-            total_results,
-            messages,
-        })
     }
 
     async fn find_user(&self, args: &Value) -> Result<Value> {
@@ -613,42 +565,4 @@ fn optional_id<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>> {
     optional_str(args, key)?
         .map(|id| checked_id(id, key))
         .transpose()
-}
-
-fn required_id<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
-    optional_id(args, key)?.ok_or_else(|| format!("{key} is required"))
-}
-
-fn optional_integer(args: &Value, key: &str) -> Result<Option<u64>> {
-    if args[key].is_null() {
-        Ok(None)
-    } else {
-        args[key]
-            .as_u64()
-            .map(Some)
-            .ok_or_else(|| format!("{key} must be a non-negative integer"))
-    }
-}
-
-fn add_offset(query: &mut Vec<(&str, String)>, args: &Value) -> Result<()> {
-    if let Some(offset) = optional_integer(args, "offset")? {
-        let offset = u32::try_from(offset).map_err(|_| "offset is too large")?;
-        query.push(("offset", offset.to_string()));
-    }
-    Ok(())
-}
-
-fn add_bool<'a>(query: &mut Vec<(&'a str, String)>, args: &Value, key: &'a str) -> Result<()> {
-    if !args[key].is_null() {
-        let value = args[key]
-            .as_bool()
-            .ok_or_else(|| format!("{key} must be a boolean"))?;
-        query.push((key, value.to_string()));
-    }
-    Ok(())
-}
-
-fn date_or_id(value: &str, key: &str) -> Result<String> {
-    discord_client::search_bound(value)
-        .map_err(|_| format!("{key} must be a message ID, YYYY-MM-DD date, or RFC 3339 timestamp"))
 }

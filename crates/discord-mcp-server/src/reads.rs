@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, GetMessage,
     GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
-    Threads, ThreadsParams,
+    SearchPage, SearchParams, Threads, ThreadsParams,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -153,6 +153,50 @@ pub async fn list_threads<H: Http>(rest: &Rest<'_, H>, p: &ThreadsParams) -> Res
     })
 }
 
+/// `discord_search_messages`. `guild_of` resolves a channel's guild (the
+/// native host answers from its live cache; the hosted one asks Discord).
+pub async fn search_messages<H: Http>(
+    rest: &Rest<'_, H>,
+    p: &SearchParams,
+    guild_of: impl AsyncFnOnce(&str) -> Result<Option<String>>,
+) -> Result<SearchPage> {
+    let mut pairs = p.query().map_err(|e| anyhow!(e))?;
+    if pairs
+        .iter()
+        .any(|(key, value)| *key == "mentions" && value == "me")
+    {
+        let me = rest.current_user().await?.model.id;
+        for (key, value) in &mut pairs {
+            if *key == "mentions" && value == "me" {
+                value.clone_from(&me);
+            }
+        }
+    }
+    let guild_id = match (p.guild_id.clone(), p.channel_id.as_deref()) {
+        (None, Some(channel)) => guild_of(channel).await?,
+        (guild_id, _) => guild_id,
+    };
+    let channel_filter = guild_id.as_ref().and(p.channel_id.as_deref());
+    let query = query(pairs).set_opt("channel_id", channel_filter);
+    let page = rest
+        .message_search_page(guild_id.as_deref(), p.channel_id.as_deref(), &query)
+        .await?;
+    Ok(SearchPage {
+        messages: page.hits.into_iter().map(|hit| hit.message.model).collect(),
+        total_results: page.total_results,
+        context: std::collections::BTreeMap::new(),
+    })
+}
+
+/// A channel's guild from Discord, for hosts with no live cache.
+pub async fn channel_guild<H: Http>(
+    rest: &Rest<'_, H>,
+    channel_id: &str,
+) -> Result<Option<String>> {
+    let channel = rest.channel(id(channel_id, "channel_id")?).await?;
+    Ok(channel.raw["guild_id"].as_str().map(str::to_owned))
+}
+
 #[cfg(test)]
 mod tests {
     use std::future::Future;
@@ -202,6 +246,11 @@ mod tests {
             );
         }
         assert!(output.is_object(), "{tool} output must be an object");
+    }
+
+    fn message_hit() -> Value {
+        json!({"id": "11", "channel_id": "20", "content": "hi", "type": 0, "hit": true,
+            "author": {"id": "5", "username": "a"}, "timestamp": "2026-01-01T00:00:00Z"})
     }
 
     fn args<P: serde::de::DeserializeOwned>(value: Value) -> P {
@@ -270,6 +319,15 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_list_threads", &out);
+
+        let search = json!({"total_results": 1, "messages": [[message_hit()]]});
+        let out = ready(search_messages(
+            &Rest::new(&Fixture(search)),
+            &args(json!({"guild_id": "10", "content": "hi"})),
+            async |_| Ok(None),
+        ))
+        .unwrap();
+        matches_contract("discord_search_messages", &out);
 
         let pins = json!({"items": [], "has_more": false});
         let out = ready(list_pins(
