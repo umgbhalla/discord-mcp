@@ -175,7 +175,7 @@ fn messages_edits_and_deletes_become_ops() {
         }]
     );
     let gone = state.apply("GUILD_DELETE", &json!({"id": "10"}), NOW);
-    assert!(gone.contains(&Op::ScopeGone { channel_id: 101 }));
+    assert!(gone.contains(&Op::GuildGone { guild_id: 10 }));
     assert_eq!(
         state.apply(
             "GUILD_DELETE",
@@ -183,5 +183,47 @@ fn messages_edits_and_deletes_become_ops() {
             NOW
         ),
         [Op::ScopeUncertain { guild_id: 11 }]
+    );
+}
+
+#[test]
+fn private_thread_removal_and_guild_outage_withhold_unread() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let thread = json!({"id":"102","guild_id":"10","parent_id":"100","type":12,"member":{"user_id":"1"},"last_message_id":"500"});
+    state.apply("THREAD_CREATE", &thread, NOW);
+    state.apply(
+        "MESSAGE_ACK",
+        &json!({"channel_id":"102","message_id":"400"}),
+        NOW,
+    );
+    assert!(
+        state
+            .unread(false, NOW)
+            .iter()
+            .any(|r| r.channel_id == "102")
+    );
+    let ops = state.apply(
+        "THREAD_MEMBERS_UPDATE",
+        &json!({"id":"102","removed_member_ids":["1"]}),
+        NOW,
+    );
+    assert!(!scope_of(&ops, 102).unwrap().access.unwrap().view);
+    assert!(
+        !state
+            .unread(false, NOW)
+            .iter()
+            .any(|r| r.channel_id == "102")
+    );
+    state.apply("GUILD_DELETE", &json!({"id":"10","unavailable":true}), NOW);
+    assert!(state.unread(true, NOW).is_empty());
+    assert!(
+        state
+            .apply(
+                "GUILD_MEMBER_REMOVE",
+                &json!({"guild_id":"10","user":{"id":"1"}}),
+                NOW
+            )
+            .contains(&Op::GuildGone { guild_id: 10 })
     );
 }

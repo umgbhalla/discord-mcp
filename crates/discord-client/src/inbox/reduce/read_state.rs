@@ -50,6 +50,10 @@ impl State {
             .channels
             .iter()
             .filter_map(|(id, channel)| {
+                let scope = self.scope(id, now)?;
+                if !scope.inbox_visible || !scope.access.is_some_and(|g| g.view && g.history) {
+                    return None;
+                }
                 let read = self.read_states.get(id)?;
                 let visible =
                     include_muted || read.mention_count > 0 || !self.is_muted(id, channel, now);

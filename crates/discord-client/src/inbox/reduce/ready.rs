@@ -1,4 +1,4 @@
-use super::{Op, ReadState, Settings, State, relationship::BLOCKED};
+use super::{Op, ReadState, Settings, State};
 use crate::json::ValueExt;
 use serde_json::Value;
 
@@ -24,6 +24,31 @@ impl State {
         ops
     }
 
+    pub(super) fn on_supplemental(&mut self, data: &Value, now: u64) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for channel in data["lazy_private_channels"].items() {
+            for user in channel["recipients"].items() {
+                self.add_user(user);
+            }
+            self.add_channel(channel, None);
+            ops.extend(self.scope(&channel["id"].string(), now).map(Op::Scope));
+        }
+        for (guild, members) in data["guilds"].items().zip(data["merged_members"].items()) {
+            if let Some(me) = members.items().find(|m| {
+                m["user_id"].as_str().or_else(|| m["user"]["id"].as_str()) == Some(&self.my_id)
+            }) && me["roles"].is_array()
+            {
+                let id = guild["id"].string();
+                self.my_roles.insert(
+                    id.clone(),
+                    me["roles"].items().map(ValueExt::string).collect(),
+                );
+                ops.extend(self.guild_scopes(&id, now));
+            }
+        }
+        ops
+    }
+
     fn from_ready(ready: &Value) -> Self {
         let mut state = Self {
             my_id: ready["user"]["id"].string(), // N1-N20, N94-N97: READY read states and guild availability.
@@ -34,9 +59,7 @@ impl State {
         }
         for relationship in ready["relationships"].items() {
             state.add_user(&relationship["user"]);
-            if relationship["type"] == BLOCKED {
-                state.blocked.insert(relationship["id"].string());
-            }
+            state.on_relationship_add(relationship);
         }
         // merged_members has the user's own member object for each guild,
         // in the order of `guilds`.

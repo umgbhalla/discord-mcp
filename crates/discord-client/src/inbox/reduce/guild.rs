@@ -49,27 +49,49 @@ impl State {
     pub(super) fn on_guild_delete(&mut self, data: &Value) -> Vec<Op> {
         let guild_id = data["id"].string();
         if data["unavailable"] == true {
+            self.unavailable.insert(guild_id.clone());
             return vec![Op::ScopeUncertain {
                 guild_id: guild_id.parse().unwrap_or(0),
             }];
         }
         // Without `unavailable`, the user left or was removed.
-        let gone: Vec<String> = self.channels_of(&guild_id);
+        self.leave_guild(&guild_id)
+    }
+
+    pub(super) fn leave_guild(&mut self, guild_id: &str) -> Vec<Op> {
+        let gone = self.channels_of(guild_id);
+        self.settings.remove(guild_id);
+        self.unavailable.remove(guild_id);
+        for channel in gone {
+            self.read_states.remove(&channel);
+        }
         self.channels
-            .retain(|_, channel| channel.guild_id.as_deref() != Some(&guild_id));
-        self.guilds.remove(&guild_id);
-        self.my_roles.remove(&guild_id);
-        gone.iter()
-            .map(|id| Op::ScopeGone {
-                channel_id: id.parse().unwrap_or(0),
-            })
-            .collect()
+            .retain(|_, channel| channel.guild_id.as_deref() != Some(guild_id));
+        self.guilds.remove(guild_id);
+        self.my_roles.remove(guild_id);
+        vec![Op::GuildGone {
+            guild_id: guild_id.parse().unwrap_or(0),
+        }]
     }
 
     pub(super) fn add_guild(&mut self, guild: &Value) {
         let Some(guild_id) = guild["id"].opt_string() else {
             return; // N94-N96
         };
+        if guild["unavailable"] == true {
+            self.unavailable.insert(guild_id);
+            return;
+        }
+        self.unavailable.remove(&guild_id);
+        if let Some(me) = guild["members"]
+            .items()
+            .find(|m| m["user"]["id"].as_str() == Some(&self.my_id))
+        {
+            self.my_roles.insert(
+                guild_id.clone(),
+                me["roles"].items().map(ValueExt::string).collect(),
+            );
+        }
         // READY puts guild fields under `properties`; GUILD_CREATE may not.
         let properties = if guild["properties"].is_object() {
             &guild["properties"]
@@ -90,6 +112,10 @@ impl State {
 
     fn set_roles(&mut self, guild_id: &str, roles: &Value) {
         let access = self.guilds.entry(guild_id.to_owned()).or_default(); // N82
+        if !roles.is_array() {
+            return;
+        }
+        access.roles.clear();
         for role in roles.items() {
             self.role_names
                 .insert(role["id"].string(), role["name"].string());

@@ -9,9 +9,30 @@ use crate::inbox::sql::{Arg, Db, key};
 use anyhow::Result;
 
 pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) -> Result<i64> {
+    let protected = match op {
+        Op::ReadState { channel_id, .. }
+        | Op::Message { channel_id, .. }
+        | Op::MessagePatch { channel_id, .. }
+        | Op::MessageDelete { channel_id, .. }
+        | Op::Reaction { channel_id, .. } => Some(channel_id),
+        _ => None,
+    };
+    if let Some(channel) = protected
+        && db
+            .query(
+                "SELECT 1 FROM scope WHERE channel_id=?1 AND visible AND history AND session=?2",
+                &[key(*channel), session.into()],
+            )?
+            .is_empty()
+    {
+        return Ok(session);
+    }
     let rev = Arg::Int(revision);
     match op {
-        Op::Baseline { .. } => return increment(db, "session"),
+        Op::Baseline { .. } => {
+            db.query("DELETE FROM read_state", &[])?;
+            return increment(db, "session");
+        }
         Op::Scope(scope) => upsert_scope(db, session, revision, scope)?,
         Op::ScopeGone { channel_id } => {
             purge(db, *channel_id)?;
@@ -21,9 +42,24 @@ pub(super) fn apply_op(db: &mut dyn Db, session: i64, revision: i64, op: &Op) ->
                 &[key(*channel_id), Arg::Int(session), rev],
             )?;
         }
+        Op::GuildGone { guild_id } => {
+            for row in db.query(
+                "SELECT channel_id FROM scope WHERE guild_id=?1",
+                &[key(*guild_id)],
+            )? {
+                apply_op(
+                    db,
+                    session,
+                    revision,
+                    &Op::ScopeGone {
+                        channel_id: row[0].id(),
+                    },
+                )?;
+            }
+        }
         Op::ScopeUncertain { guild_id } => {
             db.query(
-                "UPDATE scope SET session = 0, revision = ?2 WHERE guild_id = ?1",
+                "UPDATE scope SET session = 0, acl_generation=acl_generation+1, revision = ?2 WHERE guild_id = ?1",
                 &[key(*guild_id), rev],
             )?;
         }

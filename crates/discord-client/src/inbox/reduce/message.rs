@@ -1,4 +1,4 @@
-use super::{ChannelInfo, Op, ReadState, State};
+use super::{Op, ReadState, State};
 use crate::json::ValueExt;
 use serde_json::Value;
 
@@ -69,14 +69,20 @@ impl State {
     fn counts_as_mention(&self, message: &Value, channel_id: &str, now: u64) -> bool {
         if message["author"]["id"] // N40-N55: mention counting automations.
             .as_str()
-            .is_some_and(|author| self.blocked.contains(author))
+            .is_some_and(|author| self.blocked.contains(author) || self.ignored.contains(author))
         {
             return false;
         }
         let mentions_me = message["mentions"]
             .items()
             .any(|u| u["id"].as_str() == Some(&self.my_id));
-        let Some(guild_id) = message["guild_id"].as_str() else {
+        let Some(channel) = self.channels.get(channel_id) else {
+            return false;
+        };
+        if channel.spam || channel.message_request {
+            return false;
+        }
+        let Some(guild_id) = channel.guild_id.as_deref() else {
             // Every DM message counts, unless the DM is muted.
             let muted = self
                 .channels
@@ -99,27 +105,15 @@ impl State {
         let channel_id = message["channel_id"].string(); // N40-N55
         let message_id = message["id"].snowflake();
         self.add_user(&message["author"]);
-        let known = self.channels.contains_key(&channel_id);
-        let channel = self.channels.entry(channel_id.clone()).or_insert_with(|| {
-            let guild_id = message["guild_id"].opt_string();
-            let name = if guild_id.is_some() {
-                channel_id.clone()
-            } else {
-                format!("@{}", message["author"]["username"].string())
-            };
-            ChannelInfo {
-                name,
-                guild_id,
-                parent_id: None,
-                last_message_id: 0,
-                kind: u64::from(message["guild_id"].is_null()),
-                overwrites: Vec::new(),
-            }
-        });
+        let Some(channel) = self.channels.get_mut(&channel_id) else {
+            // A message does not establish channel type, membership, or access.
+            return Vec::new();
+        };
+        let advances = message_id > channel.last_message_id;
         channel.last_message_id = channel.last_message_id.max(message_id);
 
         let from_me = message["author"]["id"].as_str() == Some(&self.my_id);
-        let mention = !from_me && self.counts_as_mention(message, &channel_id, now);
+        let mention = advances && !from_me && self.counts_as_mention(message, &channel_id, now);
         let read = self.read_states.entry(channel_id.clone()).or_default();
         if from_me {
             // Sending a message acknowledges the channel.
@@ -134,9 +128,7 @@ impl State {
 
         let numeric_channel = channel_id.parse().unwrap_or(0);
         let mut ops = Vec::with_capacity(3);
-        if !known {
-            ops.extend(self.scope(&channel_id, now).map(Op::Scope));
-        }
+
         ops.push(Op::Message {
             channel_id: numeric_channel,
             message_id,

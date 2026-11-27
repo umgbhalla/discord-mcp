@@ -2,19 +2,31 @@ use super::{Op, State};
 use crate::json::ValueExt;
 use serde_json::Value;
 
-/// Relationship type of a blocked user.
-pub(super) const BLOCKED: u64 = 2; // N40, N102: relationship type 2.
-
 impl State {
     pub(super) fn on_relationship_add(&mut self, data: &Value) -> Vec<Op> {
-        if data["type"] == BLOCKED {
-            self.blocked.insert(data["id"].string());
+        self.add_user(&data["user"]);
+        let id = data["id"].string();
+        if let Some(kind) = data["type"].as_u64() {
+            if kind == 2 {
+                self.blocked.insert(id.clone());
+            } else {
+                self.blocked.remove(&id);
+            }
+        }
+        if let Some(ignored) = data["user_ignored"].as_bool() {
+            if ignored {
+                self.ignored.insert(id);
+            } else {
+                self.ignored.remove(&id);
+            }
         }
         Vec::new()
     }
 
     pub(super) fn on_relationship_remove(&mut self, data: &Value) -> Vec<Op> {
-        self.blocked.remove(data["id"].as_str().unwrap_or_default());
+        let id = data["id"].string();
+        self.blocked.remove(&id);
+        self.ignored.remove(&id);
         Vec::new()
     }
 }

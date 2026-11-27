@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 const CATEGORY: u64 = 4; // N89: channel type 4.
 
-const fn is_thread(kind: u64) -> bool {
+pub(super) const fn is_thread(kind: u64) -> bool {
     matches!(kind, 10..=12) // N84-N87
 }
 
@@ -69,6 +69,9 @@ impl State {
             last_message_id: channel.last_message_id,
             access: self.access(channel),
             muted: self.is_muted(id, channel, now),
+            inbox_visible: !channel.message_request
+                && !channel.spam
+                && (!is_thread(channel.kind) || (channel.joined && !channel.archived)),
         })
     }
 
@@ -108,10 +111,13 @@ impl State {
             .collect()
     }
 
-    fn access(&self, channel: &ChannelInfo) -> Option<Grants> {
+    pub(super) fn access(&self, channel: &ChannelInfo) -> Option<Grants> {
         let Some(guild_id) = channel.guild_id.as_deref() else {
-            return Some(Grants::ALL); // N80-N97: VIEW_CHANNEL, history, thread membership and nsfw.
+            return matches!(channel.kind, 1 | 3 | 18).then_some(Grants::ALL); // N80-N97: VIEW_CHANNEL, history, thread membership and nsfw.
         };
+        if self.unavailable.contains(guild_id) {
+            return None;
+        }
         let guild = self.guilds.get(guild_id).filter(|g| !g.roles.is_empty())?;
         let none = HashSet::new();
         let my_roles = self.my_roles.get(guild_id).unwrap_or(&none);
@@ -135,17 +141,21 @@ impl State {
         };
         let p = perms::in_channel(base, &target.overwrites, guild_id, &self.my_id, my_roles);
         let has = |bit| p & bit != 0;
+        let may_view = has(perms::VIEW_CHANNEL)
+            && (channel.kind != 12 || channel.joined || has(perms::MANAGE_THREADS));
         let voice = matches!(target.kind, 2 | 13);
         Some(Grants {
-            view: has(perms::VIEW_CHANNEL) && (!voice || has(perms::CONNECT)),
-            history: has(perms::VIEW_CHANNEL)
+            view: may_view && (!voice || has(perms::CONNECT)),
+            history: may_view
                 && has(perms::READ_MESSAGE_HISTORY)
                 && (!voice || has(perms::CONNECT)),
-            send: has(if thread {
-                perms::SEND_MESSAGES_IN_THREADS
-            } else {
-                perms::SEND_MESSAGES
-            }),
+            send: may_view
+                && (!channel.locked || has(perms::MANAGE_THREADS))
+                && has(if thread {
+                    perms::SEND_MESSAGES_IN_THREADS
+                } else {
+                    perms::SEND_MESSAGES
+                }),
         })
     }
 
@@ -153,12 +163,19 @@ impl State {
         let Some(id) = channel["id"].opt_string() else {
             return; // N88-N90
         };
+        let previous = self.channels.get(&id);
+        let guild_id = guild_id.or_else(|| previous.and_then(|c| c.guild_id.clone()));
         let name = match channel["name"].as_str().filter(|n| !n.is_empty()) {
             Some(name) if guild_id.is_some() => format!("#{name}"),
             Some(name) => name.to_owned(),
+            None if channel.get("recipients").is_none()
+                && channel.get("recipient_ids").is_none()
+                && previous.is_some() =>
+            {
+                previous.map(|c| c.name.clone()).unwrap_or_default()
+            }
             None => self.dm_name(channel),
         };
-        let previous = self.channels.get(&id);
         // Updates may leave out the last message ID.
         let last_message_id = previous
             .map_or(0, |c| c.last_message_id)
@@ -171,9 +188,34 @@ impl State {
         let info = ChannelInfo {
             name,
             guild_id,
-            parent_id: channel["parent_id"].opt_string(),
+            parent_id: channel.get("parent_id").map_or_else(
+                || previous.and_then(|c| c.parent_id.clone()),
+                ValueExt::opt_string,
+            ),
             last_message_id,
-            kind: channel["type"].as_u64().unwrap_or(0),
+            kind: channel["type"]
+                .as_u64()
+                .unwrap_or_else(|| previous.map_or(0, |c| c.kind)),
+            joined: channel
+                .get("member")
+                .map_or_else(|| previous.is_some_and(|c| c.joined), Value::is_object),
+            member: channel
+                .get("member")
+                .cloned()
+                .or_else(|| previous.map(|c| c.member.clone()))
+                .unwrap_or_default(),
+            archived: channel["thread_metadata"]["archived"]
+                .as_bool()
+                .unwrap_or_else(|| previous.is_some_and(|c| c.archived)),
+            locked: channel["thread_metadata"]["locked"]
+                .as_bool()
+                .unwrap_or_else(|| previous.is_some_and(|c| c.locked)),
+            message_request: channel["is_message_request"]
+                .as_bool()
+                .unwrap_or_else(|| previous.is_some_and(|c| c.message_request)),
+            spam: channel["is_spam"]
+                .as_bool()
+                .unwrap_or_else(|| previous.is_some_and(|c| c.spam)),
             overwrites,
         };
         self.channels.insert(id, info);

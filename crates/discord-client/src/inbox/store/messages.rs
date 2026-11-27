@@ -62,6 +62,19 @@ impl<B: Backend> Store<B> {
         })
     }
 
+    pub(crate) fn recorded_page(
+        &self,
+        channel_id: u64,
+        fence: Fence,
+        ids: &[u64],
+    ) -> Result<Vec<Value>> {
+        let keys: Vec<_> = ids.iter().map(|id| format!("{id:020}")).collect();
+        self.tx(|db| Ok(bodies(&db.query("SELECT m.body FROM json_each(?1) j JOIN message m ON m.message_id=j.value
+            JOIN scope s ON s.channel_id=m.channel_id WHERE m.channel_id=?2 AND NOT m.partial AND NOT m.deleted
+            AND s.session=?3 AND s.visible AND s.history AND s.acl_generation=?4 ORDER BY j.key",
+            &[serde_json::to_string(&keys)?.into(), key(channel_id), fence.session.into(),fence.acl_generation.into()])?)))
+    }
+
     pub fn coverage(&self, channel_id: u64) -> Result<Vec<Interval>> {
         self.tx(|db| coverage_of(db, channel_id))
     }
@@ -116,7 +129,7 @@ impl<B: Backend> Store<B> {
     ) -> Result<bool> {
         self.tx(|db| {
             let current = db.query(
-                "SELECT session, acl_generation, visible FROM scope WHERE channel_id = ?1",
+                "SELECT session, acl_generation, visible AND history FROM scope WHERE channel_id = ?1 AND session=(SELECT value FROM meta WHERE key='session')",
                 &[key(channel_id)],
             )?;
             let matches = current.first().is_some_and(|r| {

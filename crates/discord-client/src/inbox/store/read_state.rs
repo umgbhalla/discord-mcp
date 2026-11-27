@@ -47,7 +47,7 @@ impl<B: Backend> Store<B> {
                     SELECT s.channel_id, NULL AS message_id, s.last_message_id AS activity, s.kind,
                            CASE s.kind WHEN 'dm' THEN 1 WHEN 'group_dm' THEN 2 ELSE 3 END AS rank
                     FROM scope s LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.visible AND s.history AND s.last_message_id>?4
+                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND s.last_message_id>?4
                       AND (s.guild_id IS NULL OR r.last_acked_id IS NULL OR r.last_acked_id='' OR s.last_message_id>r.last_acked_id)
                       AND (?2 OR NOT s.muted OR r.mention_count>0)
                     ORDER BY activity DESC, rank, s.channel_id LIMIT ?3
@@ -56,7 +56,7 @@ impl<B: Backend> Store<B> {
                     FROM mention m JOIN scope s USING(channel_id)
                     JOIN message g USING(channel_id,message_id)
                     LEFT JOIN read_state r USING(channel_id)
-                    WHERE s.session=?1 AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
+                    WHERE s.session=?1 AND s.inbox_visible AND s.visible AND s.history AND NOT g.partial AND NOT g.deleted
                       AND (r.last_acked_id IS NULL OR m.message_id>r.last_acked_id)
                     ORDER BY m.message_id DESC, m.channel_id LIMIT ?3
                 ) SELECT * FROM channels UNION ALL SELECT * FROM mentions
@@ -86,7 +86,7 @@ impl<B: Backend> Store<B> {
                     LEFT JOIN message g ON g.channel_id=s.channel_id AND NOT g.partial AND NOT g.deleted
                       AND g.message_id=COALESCE(w.message_id,(SELECT message_id FROM message
                           WHERE channel_id=s.channel_id AND partial=0 AND deleted=0 ORDER BY message_id DESC LIMIT 1))
-                    WHERE s.session=?2 AND s.visible AND s.history
+                    WHERE s.session=?2 AND s.inbox_visible AND s.visible AND s.history
                       AND ((w.message_id IS NULL AND (?3 OR NOT s.muted OR r.mention_count>0))
                         OR (g.message_id=w.message_id AND (r.last_acked_id IS NULL OR g.message_id>r.last_acked_id)
                             AND EXISTS (SELECT 1 FROM mention m WHERE m.channel_id=s.channel_id AND m.message_id=g.message_id)))
@@ -132,7 +132,7 @@ impl<B: Backend> Store<B> {
                 &format!(
                     "SELECT {SCOPE_COLUMNS}, r.last_acked_id, r.mention_count
                      FROM scope s LEFT JOIN read_state r ON r.channel_id = s.channel_id
-                     WHERE s.session = ?1 AND s.visible = 1 AND s.history=1 AND s.last_message_id > ?3
+                     WHERE s.session = ?1 AND s.inbox_visible AND s.visible = 1 AND s.history=1 AND s.last_message_id > ?3
                        AND (s.guild_id IS NULL OR s.last_message_id > r.last_acked_id)
                      ORDER BY s.last_message_id DESC LIMIT ?2"
                 ),
@@ -155,7 +155,7 @@ impl<B: Backend> Store<B> {
                 "SELECT m.channel_id, m.message_id FROM mention m
                  JOIN scope s ON s.channel_id = m.channel_id
                  JOIN message g ON g.channel_id = m.channel_id AND g.message_id = m.message_id
-                 WHERE s.session = ?1 AND s.visible = 1 AND s.history = 1 AND g.deleted = 0 AND g.partial=0
+                 WHERE s.session = ?1 AND s.inbox_visible AND s.visible = 1 AND s.history = 1 AND g.deleted = 0 AND g.partial=0
                    AND NOT EXISTS (SELECT 1 FROM read_state r WHERE r.channel_id=m.channel_id AND r.last_acked_id>=m.message_id)
                  ORDER BY m.message_id DESC LIMIT ?2",
                 &[Arg::Int(session), count(limit)],
@@ -213,22 +213,20 @@ pub(super) fn upsert_scope(
         Some(grants) => (session, grants),
         None => (0, Grants::default()),
     };
-    let lost =
-        |(view, history): (bool, bool)| (view && !access.view) || (history && !access.history);
     let changed =
         scope.access.is_some() && before.is_some_and(|b| b != (access.view, access.history));
-    if scope.access.is_some() && before.is_some_and(lost) {
+    if scope.access.is_some_and(|g| !g.view || !g.history) {
         purge(db, channel_id)?;
     }
     db.query(
         "INSERT INTO scope (channel_id, guild_id, guild_name, parent_id, kind, name, last_message_id,
-           visible, history, can_send, muted, session, acl_generation, revision)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)
+           visible, history, can_send, muted, session, acl_generation, revision, inbox_visible)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?15)
          ON CONFLICT (channel_id) DO UPDATE SET guild_id = excluded.guild_id,
            guild_name = excluded.guild_name, parent_id = excluded.parent_id, kind = excluded.kind,
            name = excluded.name, last_message_id = max(scope.last_message_id, excluded.last_message_id),
            visible = excluded.visible, history = excluded.history, can_send = excluded.can_send,
-           muted = excluded.muted, session = excluded.session,
+           inbox_visible=excluded.inbox_visible, muted = excluded.muted, session = excluded.session,
            acl_generation = scope.acl_generation + ?14, revision = excluded.revision",
         &[
             key(channel_id),
@@ -244,7 +242,7 @@ pub(super) fn upsert_scope(
             scope.muted.into(),
             Arg::Int(stated_in),
             Arg::Int(revision),
-            changed.into(),
+            changed.into(), scope.inbox_visible.into(),
         ],
     )?;
     Ok(())

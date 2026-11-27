@@ -142,19 +142,27 @@ pub async fn history<H: Host>(host: &H, query: &HistoryQuery) -> Result<Page<His
     if let (Some(store), Some(fence)) = (&store, fence) {
         if store.merge_page(channel_id, fence, &bodies, interval, false)? {
             // Serve what was recorded: newer edits and deletions win.
-            let current: Vec<Value> = ids
-                .iter()
-                .filter_map(|id| store.message(channel_id, *id).transpose())
-                .collect::<Result<_>>()?;
+            let current = store.recorded_page(channel_id, fence, &ids)?;
             items = HistoryItem::from_bodies(&current, Source::DiscordHistory);
             snapshot_id = format!("rev-{}", store.revision()?);
-            coverage =
-                coverage::describe(scope_name, &store.coverage(channel_id)?, head.max(through));
-        } else if !still_readable(host, channel_id)? {
+            coverage = coverage::describe(
+                scope_name.clone(),
+                &store.coverage(channel_id)?,
+                head.max(through),
+            );
+        } else {
             // Access changed while the page was in flight: whatever Discord
             // returned before that is not released.
             return Ok(inaccessible(scope_name, as_of));
         }
+    }
+    if (fence.is_some()
+        || store
+            .as_ref()
+            .is_some_and(|s| s.scope(channel_id).ok().flatten().is_some()))
+        && !still_readable(host, channel_id)?
+    {
+        return Ok(inaccessible(scope_name, as_of));
     }
     let next_cursor = match (&store, ids.iter().copied().min()) {
         (Some(store), Some(oldest)) if !exhausted && ids.len() == limit => {

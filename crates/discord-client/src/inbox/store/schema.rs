@@ -81,3 +81,6 @@ pub(super) const V2: &[&str] = &[
     "CREATE INDEX mention_activity ON mention(message_id DESC,channel_id)",
     "CREATE INDEX latest_message ON message(channel_id,message_id DESC) WHERE deleted=0 AND partial=0",
 ];
+
+pub(super) const V3: &[&str] =
+    &["ALTER TABLE scope ADD COLUMN inbox_visible INTEGER NOT NULL DEFAULT 1"];

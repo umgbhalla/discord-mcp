@@ -14,6 +14,7 @@ pub const VIEW_CHANNEL: u64 = 1 << 10;
 pub const SEND_MESSAGES: u64 = 1 << 11;
 pub const READ_MESSAGE_HISTORY: u64 = 1 << 16;
 pub const CONNECT: u64 = 1 << 20;
+pub const MANAGE_THREADS: u64 = 1 << 34;
 pub const SEND_MESSAGES_IN_THREADS: u64 = 1 << 38;
 const ALL: u64 = u64::MAX;
 

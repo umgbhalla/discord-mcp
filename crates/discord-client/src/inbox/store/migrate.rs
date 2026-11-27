@@ -6,7 +6,7 @@ use crate::inbox::sql::Db;
 use anyhow::{Result, bail};
 
 // Append migrations in version order. V1 also repairs missing tables and indexes on reopen.
-const MIGRATIONS: &[(i64, &[&str])] = &[(1, schema::V1), (2, schema::V2)];
+const MIGRATIONS: &[(i64, &[&str])] = &[(1, schema::V1), (2, schema::V2), (3, schema::V3)];
 
 pub(super) fn apply(db: &mut dyn Db) -> Result<()> {
     db.query(schema::META, &[])?;

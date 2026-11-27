@@ -20,6 +20,7 @@ use crate::inbox::perms::Overwrite;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+use crate::json::ValueExt;
 use settings::Settings;
 
 pub use member::FoundUser;
@@ -42,6 +43,9 @@ pub enum Op {
     },
     /// The guild is unavailable: its scopes' access is unknown.
     ScopeUncertain {
+        guild_id: u64,
+    },
+    GuildGone {
         guild_id: u64,
     },
     ReadState {
@@ -94,6 +98,7 @@ pub struct ScopeRecord {
     /// fails closed without claiming the scope is gone.
     pub access: Option<Grants>,
     pub muted: bool,
+    pub inbox_visible: bool,
 }
 
 /// What the account may do in a scope.
@@ -124,6 +129,8 @@ pub struct State {
     /// The user's own roles by guild ID.
     my_roles: HashMap<String, HashSet<String>>,
     blocked: HashSet<String>,
+    ignored: HashSet<String>,
+    unavailable: HashSet<String>,
     users: HashMap<String, KnownUser>,
     /// Role ID -> name, across all guilds (snowflakes are globally unique).
     role_names: HashMap<String, String>,
@@ -146,6 +153,12 @@ struct ChannelInfo {
     last_message_id: u64,
     kind: u64,
     overwrites: Vec<Overwrite>,
+    joined: bool,
+    archived: bool,
+    locked: bool,
+    message_request: bool,
+    spam: bool,
+    member: Value,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -163,7 +176,8 @@ impl State {
     /// Applies a gateway dispatch at instant `now` and returns what the
     /// inbox store has to change.
     pub fn apply(&mut self, event: &str, data: &Value, now: u64) -> Vec<Op> {
-        match event {
+        let ops = match event {
+            "READY_SUPPLEMENTAL" => self.on_supplemental(data, now),
             "READY" => self.on_ready(data, now),
             "GUILD_CREATE" => self.on_guild_create(data, now),
             "GUILD_UPDATE" => self.on_guild_update(data, now),
@@ -171,6 +185,12 @@ impl State {
             "GUILD_ROLE_DELETE" => self.on_role_delete(data, now),
             "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
                 self.on_channel_update(data, now)
+            }
+            "THREAD_MEMBER_UPDATE" | "THREAD_MEMBERS_UPDATE" => {
+                self.on_thread_members(event, data, now)
+            }
+            "GUILD_MEMBER_REMOVE" if data["user"]["id"].as_str() == Some(&self.my_id) => {
+                self.leave_guild(&data["guild_id"].string())
             }
             "THREAD_LIST_SYNC" => self.on_thread_list_sync(data, now),
             "CHANNEL_DELETE" | "THREAD_DELETE" => self.on_channel_delete(data),
@@ -180,7 +200,7 @@ impl State {
             "PASSIVE_UPDATE_V2" => self.on_passive_update(data),
             "USER_GUILD_SETTINGS_UPDATE" => self.on_settings_update(data, now),
             "GUILD_MEMBER_UPDATE" => self.on_member_update(data, now),
-            "RELATIONSHIP_ADD" => self.on_relationship_add(data),
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => self.on_relationship_add(data),
             "RELATIONSHIP_REMOVE" => self.on_relationship_remove(data),
             "MESSAGE_CREATE" => self.on_message(data, now),
             "MESSAGE_UPDATE" => Self::on_message_update(data),
@@ -192,7 +212,15 @@ impl State {
             | "MESSAGE_REACTION_REMOVE_ALL" => self.on_reaction(event, data),
             "MESSAGE_ACK" => self.on_ack(data),
             _ => Vec::new(),
+        };
+        for op in &ops {
+            if let Op::Scope(scope) = op
+                && scope.access.is_some_and(|g| !g.view || !g.history)
+            {
+                self.read_states.remove(&scope.channel_id.to_string());
+            }
         }
+        ops
     }
 
     pub fn my_id(&self) -> &str {
