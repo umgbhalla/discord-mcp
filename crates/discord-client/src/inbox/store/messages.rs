@@ -219,7 +219,7 @@ pub(super) fn merge_page(
             revision,
         )?;
         if mentions {
-            add_preloaded_mention(db, channel_id, message_id, body, revision)?;
+            index_mention(db, channel_id, message_id, Some(body), None, revision)?;
         }
     }
     if let Some(interval) = interval {
@@ -239,26 +239,50 @@ pub(super) fn merge_page(
     Ok(true)
 }
 
-/// Discord's mentions endpoint has already matched the account. Reapply
-/// current local suppression, role membership and read state before indexing.
-fn add_preloaded_mention(
+/// Re-evaluate the canonical stored body. A concurrent edit or tombstone can
+/// supersede the raw hit returned by the recent-mentions endpoint.
+pub(super) fn index_mention(
     db: &mut dyn Db,
     channel: u64,
     id: u64,
-    body: &Value,
+    endorsed: Option<&Value>,
+    now: Option<u64>,
     revision: i64,
 ) -> Result<()> {
-    const INSERT:&str="INSERT OR IGNORE INTO mention(channel_id,message_id,revision)
+    const INSERT: &str = "INSERT INTO mention(channel_id,message_id,revision)
         SELECT s.channel_id,?2,?3 FROM scope s LEFT JOIN read_state r USING(channel_id)
         LEFT JOIN mention_roles mr ON mr.guild_id=s.guild_id
         WHERE s.channel_id=?1 AND s.inbox_visible AND (r.last_acked_id IS NULL OR r.last_acked_id<?2)
           AND NOT EXISTS(SELECT 1 FROM dismissed_mention WHERE message_id=?2)
           AND NOT EXISTS(SELECT 1 FROM excluded_author WHERE user_id=?4)
+          AND NOT EXISTS(SELECT 1 FROM owner WHERE account_id=?4)
+          AND (s.guild_id IS NOT NULL OR coalesce(?5->>'type',0) != 2)
           AND (EXISTS(SELECT 1 FROM json_each(?5,'$.mentions') u JOIN owner o ON u.value->>'id'=ltrim(o.account_id,'0'))
-            OR (coalesce(?5->>'mention_everyone',0)=0 AND coalesce(json_array_length(?5,'$.mention_roles'),0)=0)
-            OR (?5->>'mention_everyone' AND NOT coalesce(s.metadata->>'suppress_everyone',0))
-            OR (NOT coalesce(s.metadata->>'suppress_roles',0) AND EXISTS
+            OR (?6 AND coalesce(?5->>'mention_everyone',0)=0 AND coalesce(json_array_length(?5,'$.mention_roles'),0)=0)
+            OR (s.guild_id IS NULL AND ?7 IS NOT NULL AND (NOT s.muted OR s.mute_until<=?7))
+            OR (s.guild_id IS NOT NULL AND ?5->>'mention_everyone' AND NOT coalesce(s.metadata->>'suppress_everyone',0))
+            OR (s.guild_id IS NOT NULL AND NOT coalesce(s.metadata->>'suppress_roles',0) AND EXISTS
                 (SELECT 1 FROM json_each(?5,'$.mention_roles') roles JOIN json_each(mr.roles) own ON own.value=roles.value)))";
+    let ids = [key(channel), key(id)];
+    db.query(
+        "DELETE FROM mention WHERE channel_id=?1 AND message_id=?2",
+        &ids,
+    )?;
+    let rows=db.query("SELECT body FROM message WHERE channel_id=?1 AND message_id=?2 AND NOT deleted AND NOT partial", &ids)?;
+    let Some(text) = rows.first().and_then(|r| r[0].text()) else {
+        return Ok(());
+    };
+    let body: Value = serde_json::from_str(text)?;
+    let endorsed = endorsed.is_some_and(|hit| {
+        [
+            "edited_timestamp",
+            "mentions",
+            "mention_roles",
+            "mention_everyone",
+        ]
+        .iter()
+        .all(|k| hit.get(*k) == body.get(*k))
+    });
     db.query(
         INSERT,
         &[
@@ -266,7 +290,9 @@ fn add_preloaded_mention(
             key(id),
             revision.into(),
             key(id_of(&body["author"]["id"])),
-            body.to_string().into(),
+            text.into(),
+            endorsed.into(),
+            now.map(key).into(),
         ],
     )?;
     Ok(())

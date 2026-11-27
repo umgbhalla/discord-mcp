@@ -93,10 +93,10 @@ pub enum Op {
         /// The nonce of a message the account itself sent.
         own_nonce: Option<String>,
     },
-    MentionChanged {
+    ReindexMention {
         channel_id: u64,
         message_id: u64,
-        present: bool,
+        now: u64,
     },
     DeletedHead {
         channel_id: u64,

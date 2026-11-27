@@ -92,6 +92,11 @@ impl State {
             }
             return ops;
         }
+        ops.push(Op::ReindexMention {
+            channel_id,
+            message_id: id,
+            now,
+        });
         let Some(mut seen) = self
             .channels
             .get(&channel)
@@ -111,25 +116,19 @@ impl State {
         }
         let old = seen.importance;
         self.update_observation(&channel, data, &mut seen, now);
-        if old != seen.importance {
-            ops.push(Op::MentionChanged {
-                channel_id,
-                message_id: id,
-                present: seen.ping(),
+        if old != seen.importance
+            && let Some(read) = self.read_states.get_mut(&channel)
+            && read.last_acked_id.is_none_or(|ack| id > ack)
+        {
+            read.mention_count = read.mention_count.map(|n| match (old, seen.counted()) {
+                (Importance::None, true) => n.saturating_add(1),
+                (_, false) => n.saturating_sub(1),
+                _ => n,
             });
-            if let Some(read) = self.read_states.get_mut(&channel)
-                && read.last_acked_id.is_none_or(|ack| id > ack)
-            {
-                read.mention_count = read.mention_count.map(|n| match (old, seen.counted()) {
-                    (Importance::None, true) => n.saturating_add(1),
-                    (_, false) => n.saturating_sub(1),
-                    _ => n,
-                });
-                if seen.ping() {
-                    read.flags = read.flags.map(|flags| flags & !4);
-                }
-                ops.push(read.op(&channel));
+            if seen.ping() {
+                read.flags = read.flags.map(|flags| flags & !4);
             }
+            ops.push(read.op(&channel));
         }
         if let Some(c) = self.channels.get_mut(&channel) {
             c.observations.insert(id, seen);

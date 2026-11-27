@@ -704,3 +704,38 @@ fn a_history_denial_purges_cached_pages_and_survives_passive_activity() {
     assert!(unread.iter().all(|r| r.channel_id != "100"));
     assert!(unread.iter().any(|r| r.channel_id == "200"));
 }
+
+#[test]
+fn edits_of_backfilled_messages_reindex_the_stored_body_without_guessing_the_count() {
+    let (host, mut state) = connected();
+    host.respond(200, page_of(450..=450));
+    block_on(history(
+        &host,
+        &HistoryQuery {
+            channel_id: "100".into(),
+            limit: Some(1),
+            cursor: None,
+        },
+    ))
+    .unwrap();
+    let view = host.view();
+    let store = view.live_store().unwrap();
+    for (seq, mentions, expected) in [(2, json!([{"id":"1"}]), true), (3, json!([]), false)] {
+        host.dispatch(
+            Some(seq),
+            &state.apply(
+                "MESSAGE_UPDATE",
+                &json!({"id":"450","channel_id":"100","mentions":mentions}),
+                NOW,
+            ),
+        );
+        assert_eq!(
+            store
+                .mentions(view.session, 5)
+                .unwrap()
+                .contains(&(100, 450)),
+            expected
+        );
+        assert_eq!(store.read_state(100).unwrap().unwrap().mention_count, None);
+    }
+}
