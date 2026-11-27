@@ -1,3 +1,4 @@
 # rust-analyzer's SCIP index attributes rmcp tool method bodies to the module
-# after macro expansion. The client is accessed within DiscordServer's impls.
+# after macro expansion. All four family routers access the client inside
+# DiscordServer's own annotated methods.
 field-leak discord_mcp_server::lib::tools::DiscordServer::discord
