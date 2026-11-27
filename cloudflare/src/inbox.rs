@@ -14,7 +14,7 @@ use std::{
 
 use crate::discord::DiscordNetwork;
 use discord_client::{
-    gateway_protocol::{GatewaySession, Sequence},
+    gateway_protocol::{GatewaySession, Sequence, identify_payload},
     inbox::{
         State as Reducer,
         model::{HistoryQuery, InboxQuery, SearchQuery},
@@ -759,11 +759,14 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                                 .map_err(|e| e.to_string())?;
                             continue;
                         }
-                        // Identify honestly as this client; do not impersonate a browser.
-                        ws.send(&json!({"op": 2, "d": {"token": account.token, "capabilities": 1_734_653,
-                            "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
-                            "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
-                            "compress": false, "client_state": account.reducer.borrow().client_state()}}))
+                        let identify = identify_payload(
+                            &account.token,
+                            &crate::unread::hosted_properties(),
+                            &account.reducer.borrow().client_state(),
+                            false,
+                            None,
+                        );
+                        ws.send(&json!({"op": 2, "d": identify}))
                             .map_err(|e| e.to_string())?;
                     }
                     Some(11) => {

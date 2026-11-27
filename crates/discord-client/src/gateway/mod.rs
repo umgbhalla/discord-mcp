@@ -44,9 +44,6 @@ use crate::{
     transport::{GatewayRateLimit, Transport},
 };
 
-/// Capability flags the web client identifies with (as yapfast and
-/// mautrix-discord use them).
-const CAPABILITIES: u64 = 1_734_653;
 fn configured_seconds(name: &str, default: u32) -> Result<std::num::NonZeroU32> {
     match std::env::var(name) {
         Ok(value) => value
@@ -535,18 +532,13 @@ impl<S: GatewaySocket> Connection<'_, S> {
             return self.send(op::RESUME, data).await;
         }
         *session = GatewaySession::default();
-        let mut identify = json!({
-            "token": self.token,
-            "capabilities": CAPABILITIES,
-            "properties": self.transport.gateway_properties().await,
-            // "unknown" lets Discord apply the user's saved status.
-            "presence": { "status": "unknown", "since": 0, "activities": [], "afk": false },
-            "compress": self.compression == CompressionMode::Payload,
-            "client_state": { "guild_versions": {} },
-        });
-        if let Some(threshold) = self.threshold {
-            identify["large_threshold"] = json!(threshold);
-        }
+        let identify = crate::gateway_protocol::identify_payload(
+            &self.token,
+            &self.transport.gateway_properties().await,
+            &json!({ "guild_versions": {} }),
+            self.compression == CompressionMode::Payload,
+            self.threshold,
+        );
         self.send(op::IDENTIFY, identify).await
     }
 

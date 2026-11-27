@@ -1,5 +1,5 @@
 //! A short-lived gateway session supplies the read states that REST does not expose.
-use discord_client::gateway_protocol::Heartbeats;
+use discord_client::gateway_protocol::{Heartbeats, identify_payload};
 use futures::{
     FutureExt, StreamExt,
     future::{Either, select},
@@ -106,11 +106,15 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
                 started = Date::now().as_millis();
                 heartbeats =
                     Heartbeats::new(Duration::from_millis(interval), js_sys::Math::random());
-                // Identify honestly as this client; do not impersonate a browser.
-                ws.send(&json!({"op": 2, "d": {"token": token, "capabilities": 1734653,
-                    "properties": {"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"},
-                    "presence": {"status": "unknown", "since": 0, "activities": [], "afk": false},
-                    "compress": false, "client_state": {"guild_versions": {}}}})).map_err(|e| e.to_string())?;
+                let identify = identify_payload(
+                    token,
+                    &hosted_properties(),
+                    &json!({"guild_versions": {}}),
+                    false,
+                    None,
+                );
+                ws.send(&json!({"op": 2, "d": identify}))
+                    .map_err(|e| e.to_string())?;
             }
             Some(1) => {
                 ws.send(&json!({"op": 1, "d": last_seq}))
@@ -152,4 +156,9 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
     } else {
         Ok(())
     }
+}
+
+/// Client properties the Worker identifies with: honestly as this client, not a browser.
+pub(crate) fn hosted_properties() -> serde_json::Value {
+    json!({"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"})
 }

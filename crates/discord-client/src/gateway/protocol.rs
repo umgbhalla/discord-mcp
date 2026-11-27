@@ -65,6 +65,35 @@ struct DispatchOwner {
     writer: u64,
 }
 
+/// Capability flags sent on IDENTIFY (as the web client, yapfast and
+/// mautrix-discord use them). Inventoried in `docs/target/00-identity-layer.md` (F11).
+pub const CAPABILITIES: u64 = 1_734_653;
+
+/// The IDENTIFY (op 2) `d` payload. Every host sends the same fields in the same
+/// order; each host supplies its own client `properties`. Presence "unknown"
+/// lets Discord apply the user's saved status.
+#[must_use]
+pub fn identify_payload(
+    token: &str,
+    properties: &Value,
+    client_state: &Value,
+    compress: bool,
+    large_threshold: Option<u8>,
+) -> Value {
+    let mut identify = json!({
+        "token": token,
+        "capabilities": CAPABILITIES,
+        "properties": properties,
+        "presence": { "status": "unknown", "since": 0, "activities": [], "afk": false },
+        "compress": compress,
+        "client_state": client_state,
+    });
+    if let Some(threshold) = large_threshold {
+        identify["large_threshold"] = json!(threshold);
+    }
+    identify
+}
+
 /// Tracks the last accepted sequence even when READY omitted the resume URL.
 #[derive(Default)]
 pub struct GatewaySession {
@@ -649,5 +678,33 @@ mod tests {
         assert!(!beats.expired(sec(15)));
         assert!(Heartbeats::new(Duration::ZERO, 0.0).is_none());
         assert_eq!(reconnect_delay(30, 0.999), sec(60));
+    }
+
+    #[test]
+    fn identify_payload_keeps_field_order_and_host_properties() {
+        let hosted = identify_payload(
+            "t",
+            &json!({"os": "Cloudflare Workers", "browser": "discord-mcp", "device": "discord-mcp"}),
+            &json!({"guild_versions": {}}),
+            false,
+            None,
+        );
+        assert_eq!(
+            hosted.to_string(),
+            r#"{"token":"t","capabilities":1734653,"properties":{"os":"Cloudflare Workers","browser":"discord-mcp","device":"discord-mcp"},"presence":{"status":"unknown","since":0,"activities":[],"afk":false},"compress":false,"client_state":{"guild_versions":{}}}"#
+        );
+        let native = identify_payload(
+            "t",
+            &json!({}),
+            &json!({"guild_versions": {}}),
+            true,
+            Some(100),
+        );
+        assert_eq!(native["compress"], true);
+        assert_eq!(native["large_threshold"], 100);
+        assert_eq!(
+            native.as_object().unwrap().keys().next_back().unwrap(),
+            "large_threshold"
+        );
     }
 }
