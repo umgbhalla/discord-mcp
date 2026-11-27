@@ -2,8 +2,10 @@
 
 use std::future::Future;
 
-use discord_mcp_server::contract;
+use discord_mcp_server::contract::{self, ToolFailure};
 use serde_json::{Value, json};
+
+pub(super) type ToolResult<T> = Result<T, ToolFailure>;
 
 /// Dispatch one JSON-RPC message. Notifications have no response and return `None`.
 /// The callback owns the tool invocation so this module has no client state.
@@ -12,7 +14,7 @@ use serde_json::{Value, json};
 pub async fn dispatch<F, Fut>(message: Value, inbox: bool, read: F) -> Option<Value>
 where
     F: Fn(String, Value) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    Fut: Future<Output = ToolResult<Value>>,
 {
     let object = match message.as_object() {
         Some(object) => object,
@@ -85,10 +87,10 @@ pub fn tool_definitions(inbox: bool) -> Vec<Value> {
         .collect()
 }
 
-pub async fn call<F, Fut>(name: &str, args: Value, inbox: bool, read: F) -> Result<Value, String>
+pub async fn call<F, Fut>(name: &str, args: Value, inbox: bool, read: F) -> ToolResult<Value>
 where
     F: Fn(String, Value) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    Fut: Future<Output = ToolResult<Value>>,
 {
     let tool = contract::tool(name)
         .filter(|tool| tool.hosted(inbox))
@@ -97,12 +99,12 @@ where
     read(tool.name.to_owned(), Value::Object(args)).await
 }
 
-fn tool_call_response(id: Value, result: Result<Value, String>) -> Value {
+fn tool_call_response(id: Value, result: ToolResult<Value>) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "result":tool_result(result)})
 }
 
 /// A `tools/call` result: structured content plus its text rendering.
-pub fn tool_result(result: Result<Value, String>) -> Value {
+pub fn tool_result(result: ToolResult<Value>) -> Value {
     match result {
         Ok(value) => json!({
             "content":[{"type":"text","text":value.to_string()}],
@@ -110,7 +112,7 @@ pub fn tool_result(result: Result<Value, String>) -> Value {
             "isError":false
         }),
         Err(error) => json!({
-            "content":[{"type":"text","text":contract::error_text(&error)}],
+            "content":[{"type":"text","text":json!(error).to_string()}],
             "isError":true
         }),
     }
@@ -130,5 +132,28 @@ mod tests {
         assert_eq!(result["isError"], true);
         assert!(result.get("structuredContent").is_none());
         assert_eq!(result["content"][0]["type"], "text");
+    }
+
+    #[test]
+    fn tool_errors_keep_upstream_status_and_available_delay() {
+        for (status, body, delay, expected) in [
+            (429, json!({"retry_after":0.125}), None, Some(0.125)),
+            (429, Value::Null, Some(1.5), Some(1.5)),
+            (429, Value::Null, None, None),
+            (
+                202,
+                json!({"code":110_000,"retry_after":0}),
+                None,
+                Some(0.0),
+            ),
+        ] {
+            let result = tool_result(Err(ToolFailure::upstream(status, &body, None, delay)));
+            let error: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(error["status"], status);
+            assert_eq!(error["code"], body["code"]);
+            assert_eq!(error["retry_after"].as_f64(), expected);
+            assert_eq!(error.get("retry_after").is_some(), expected.is_some());
+        }
     }
 }

@@ -6,7 +6,7 @@ use discord_client::inbox::model::{
     SearchQuery,
 };
 use schemars::{JsonSchema, schema_for};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::params::{
@@ -252,9 +252,68 @@ impl ToolContract {
 
 pub use crate::params::discord_id;
 
+/// Error details carried as JSON text in MCP tool error results.
+#[derive(Debug, Serialize)]
+pub struct ToolFailure {
+    #[serde(rename = "error")]
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<f64>,
+}
+
+impl ToolFailure {
+    /// Build the tool error from a Discord HTTP response. Delays are in seconds.
+    pub fn upstream(
+        status: u16,
+        body: &Value,
+        message: Option<String>,
+        retry_after: Option<f64>,
+    ) -> Self {
+        let retry_after = retry_after
+            .or_else(|| body["retry_after"].as_f64())
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
+        let message = match status {
+            202 => "Discord is still indexing these results (HTTP 202)".into(),
+            429 => "Discord rate limit exceeded (HTTP 429)".into(),
+            _ => message.unwrap_or_else(|| format!("Discord request failed (HTTP {status})")),
+        };
+        let message = match retry_after {
+            Some(seconds) => format!("{message}. Retry after {seconds} seconds."),
+            None => message,
+        };
+        Self {
+            message,
+            status: Some(status),
+            code: body["code"].as_u64(),
+            retry_after,
+        }
+    }
+}
+
+impl From<String> for ToolFailure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+            code: None,
+            retry_after: None,
+        }
+    }
+}
+
+impl From<&str> for ToolFailure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
 /// Encodes an error in the text-based MCP error envelope.
 pub fn error_text(message: &str) -> String {
-    json!({"error": message}).to_string()
+    json!(ToolFailure::from(message)).to_string()
 }
 
 /// The cached search verifies text and author. Other filters need upstream evidence.
@@ -503,7 +562,7 @@ pub const TOOLS: &[ToolContract] = &[
     route!(
         "discord_send_message",
         "Send a Discord message",
-        "Send a message as the user, optionally with local files. Only send what the user asked for and only attach files the user named.",
+        "Send a message as the user, optionally with local files. Only send what the user asked for and only attach files the user named. If delivery is ambiguous, check channel history before sending again.",
         Native,
         ADDITIVE,
         SendParams,

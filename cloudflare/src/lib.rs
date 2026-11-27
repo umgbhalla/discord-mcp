@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use worker::*;
 
-async fn read(env: &Env, name: String, mut args: Value) -> std::result::Result<Value, String> {
+async fn read(env: &Env, name: String, mut args: Value) -> protocol::ToolResult<Value> {
     use discord_mcp_server::{contract, params::UnreadParams};
 
     if contract::tool(&name).is_some_and(contract::ToolContract::uses_inbox) {
@@ -59,7 +59,7 @@ async fn read(env: &Env, name: String, mut args: Value) -> std::result::Result<V
 
     params::read(env, &token, &name, &args)
         .await?
-        .ok_or_else(|| format!("Unknown read tool: {name}"))
+        .ok_or_else(|| format!("Unknown read tool: {name}").into())
 }
 
 /// Inbox reads go to the object of this installation's configured account.

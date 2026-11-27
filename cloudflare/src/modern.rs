@@ -49,7 +49,7 @@ pub fn is_modern(body: &Value, headers: &Headers) -> bool {
 pub async fn dispatch<F, Fut>(body: Value, headers: &Headers, inbox: bool, read: F) -> Reply
 where
     F: Fn(String, Value) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
+    Fut: Future<Output = protocol::ToolResult<Value>>,
 {
     let id = body.get("id").cloned();
     let respond_id = id.clone().filter(protocol::valid_id).unwrap_or(Value::Null);

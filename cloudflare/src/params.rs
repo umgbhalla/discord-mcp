@@ -2,7 +2,7 @@
 
 use discord_client::{Message, Thread, User, inbox::read::search_hits};
 use discord_mcp_server::{
-    contract,
+    contract::{self, ToolFailure},
     params::{
         ChannelDetails, ChannelParams, ChannelsParams, Dms, DmsParams, FindUserParams, GetMessage,
         GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
@@ -13,9 +13,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use worker::Env;
 
-use crate::discord::DiscordNetwork;
-
-type Result<T> = std::result::Result<T, String>;
+use crate::{discord::DiscordNetwork, protocol::ToolResult as Result};
 
 pub(crate) async fn read(
     env: &Env,
@@ -70,27 +68,15 @@ struct ReadClient<'a> {
 impl ReadClient<'_> {
     async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<Value> {
         let response = self.network.get(self.token, path, query).await?;
-        match response.status {
-            200 => Ok(response.body),
-            status @ (202 | 429) => {
-                let message = if status == 429 {
-                    "Discord rate limit exceeded (HTTP 429)"
-                } else {
-                    "Discord is still indexing these results (HTTP 202)"
-                };
-                Err(response
-                    .retry_after
-                    .or_else(|| response.body["retry_after"].as_f64())
-                    .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                    .map_or_else(
-                        || message.to_owned(),
-                        |seconds| format!("{message}. Retry after {seconds} seconds."),
-                    ))
-            }
-            status => Err(response
-                .message
-                .unwrap_or_else(|| format!("Discord request failed (HTTP {status})"))),
+        if response.status == 200 {
+            return Ok(response.body);
         }
+        Err(ToolFailure::upstream(
+            response.status,
+            &response.body,
+            response.message,
+            response.retry_after,
+        ))
     }
 
     async fn exact_message(&self, args: &GetMessage) -> Result<Value> {
@@ -269,7 +255,7 @@ impl ReadClient<'_> {
 }
 
 fn parse<T: DeserializeOwned>(args: &Value) -> Result<T> {
-    T::deserialize(args).map_err(|error| error.to_string())
+    T::deserialize(args).map_err(|error| error.to_string().into())
 }
 
 fn search_page(result: &Value) -> Result<SearchPage> {
@@ -309,7 +295,7 @@ fn into_array(value: Value) -> Result<Vec<Value>> {
 }
 
 fn serialize(value: impl Serialize) -> Result<Value> {
-    serde_json::to_value(value).map_err(|error| error.to_string())
+    serde_json::to_value(value).map_err(|error| error.to_string().into())
 }
 
 #[cfg(test)]
