@@ -58,7 +58,7 @@ pub const HISTORY_DESCRIPTION: &str = "Messages of a channel, thread or DM, newe
 Pass `next_cursor` back as `cursor` to load older messages; it is absent at the start of the channel. `coverage` tells which ID ranges are known. Never marks anything as read.";
 
 pub const SEARCH_DESCRIPTION: &str = "Search an explicit server (guild_id) or channel/DM (channel_id) with Discord's search before any local history. Hits are the matching messages; `context` holds surrounding messages, not matches. \
-`upstream` reports indexing or throttling with `retry_after_ms`. Cached matches are labeled origin \"cache\" and coverage \"partial\" and are withheld when the cache cannot verify the requested filters. Never marks anything as read.";
+`upstream` reports indexing or throttling with `retry_after_ms`. Cached matches are labeled origin \"cache\" and coverage \"partial\" and are withheld when the cache cannot verify the requested filters. The has filter includes poll and snapshot. Never marks anything as read.";
 
 pub const REPLY_DESCRIPTION: &str = "Reply as the user to one specific message. Requires the parent message ID and a caller-chosen request_id: repeating the same request_id returns the recorded outcome and never sends twice. \
 \"ambiguous\" means delivery is unknown; it is not re-sent automatically. Only send what the user explicitly asked for.";
@@ -185,6 +185,13 @@ impl ToolContract {
             && args["query"].as_str().is_some_and(|q| q.trim().is_empty())
         {
             return Err("query must contain a name".into());
+        }
+        if self.name == SEARCH
+            && args["content"]
+                .as_str()
+                .is_some_and(|query| query.chars().count() > 1024)
+        {
+            return Err("content must contain at most 1024 characters".into());
         }
         if self.name == REPLY {
             let count = args["content"].as_str().unwrap_or_default().chars().count();

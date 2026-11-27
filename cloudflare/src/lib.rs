@@ -189,9 +189,12 @@ async fn main(mut req: Request, env: Env, _: Context) -> Result<Response> {
                 body,
             }
         }
-        // Unchanged from the legacy server, which answered 200.
         Err(_) => modern::Reply {
-            status: 200,
+            status: if modern::is_modern(&Value::Null, &headers) {
+                400
+            } else {
+                200
+            },
             body: Some(protocol::error_response(Value::Null, -32700, "Parse error")),
         },
     };
