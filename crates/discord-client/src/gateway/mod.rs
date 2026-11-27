@@ -1,8 +1,6 @@
-//! Keeps a gateway session open, as the web app does while it's open: zlib
-//! transport compression, the web app's capabilities, heartbeats, resume
-//! after drops, and a fresh identify when Discord ends the session. It
-//! connects on the first tool call and stays until `discord_disconnect`, a
-//! token change, or exit. Events feed [`live::Live`].
+//! Supervises the native account socket. Dispatches update live reads and the
+//! optional inbox. A credential change fences the previous writer and starts
+//! a separate session. A reconnect can replay from the last accepted sequence.
 //! <https://docs.discord.food/gateway/using-gateway>
 
 mod compression;
@@ -74,7 +72,7 @@ enum End {
     Throttled,
     /// The token changed or the user went offline: close without backoff.
     Stopped,
-    /// Discord rejected the token.
+    /// A close frame, including one received before HELLO.
     Closed(u16),
     Halt(String),
 }

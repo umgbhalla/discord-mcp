@@ -85,14 +85,9 @@ impl Inflater {
 fn inflate(zlib: &mut Decompress, mut input: &[u8], packet: bool) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut buffer = [0; 8192];
-    let flush = if packet {
-        FlushDecompress::Finish
-    } else {
-        FlushDecompress::Sync
-    };
     loop {
         let (before_in, before_out) = (zlib.total_in(), zlib.total_out());
-        let status = zlib.decompress(input, &mut buffer, flush)?;
+        let status = zlib.decompress(input, &mut buffer, FlushDecompress::Sync)?;
         let consumed = usize::try_from(zlib.total_in() - before_in)?;
         let produced = usize::try_from(zlib.total_out() - before_out)?;
         if produced > Inflater::MAX_DECOMPRESSED - out.len() {
@@ -142,7 +137,7 @@ mod tests {
     fn decodes_separate_zlib_packets_and_binary_json() {
         let mut decoder = Inflater::new();
         for seq in [1, 2] {
-            let bytes = format!(r#"{{"s":{seq}}}"#);
+            let bytes = serde_json::json!({"s":seq, "body": "x".repeat(20 * 1024)}).to_string();
             let mut frame = Vec::with_capacity(128);
             Compress::new(Compression::default(), true)
                 .compress_vec(bytes.as_bytes(), &mut frame, FlushCompress::Finish)
