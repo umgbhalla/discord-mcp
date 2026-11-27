@@ -305,17 +305,21 @@ impl Transport {
 
 /// Authentication secrets travel only to the fixed API origin. This client
 /// has no ambient credentials, cookie jar, redirect following or retry loop.
-pub(crate) struct LoginHttp(wreq::Client);
+pub(crate) struct LoginHttp {
+    http: wreq::Client,
+    api: String,
+}
 
 impl LoginHttp {
     pub fn new() -> Result<Self> {
-        Ok(Self(
-            wreq::Client::builder()
+        Ok(Self {
+            api: API.to_owned(),
+            http: wreq::Client::builder()
                 .redirect(wreq::redirect::Policy::none())
                 .retry(wreq::retry::Policy::never())
                 .timeout(Duration::from_secs(30))
                 .build()?,
-        ))
+        })
     }
 
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value> {
@@ -337,7 +341,7 @@ impl LoginHttp {
         credential: Option<&str>,
         mfa: Option<&str>,
     ) -> Result<Raw> {
-        let mut request = self.0.post(format!("{API}{path}")).json(body);
+        let mut request = self.http.post(format!("{}{path}", self.api)).json(body);
         if let Some(token) = credential {
             request = request.header(wreq::header::AUTHORIZATION, token);
         }
@@ -451,6 +455,58 @@ fn field_errors(errors: &Value, path: &str, out: &mut Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn login_posts_one_request_and_reports_the_rate_limit() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http = LoginHttp {
+            api: format!("http://{}", listener.local_addr().unwrap()),
+            ..LoginHttp::new().unwrap()
+        };
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut size = None;
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            assert!(line.starts_with("POST /auth/login HTTP/1.1"));
+            loop {
+                line.clear();
+                reader.read_line(&mut line).await.unwrap();
+                if line == "\r\n" {
+                    break;
+                }
+                let header = line.to_ascii_lowercase();
+                assert!(!header.starts_with("authorization:"));
+                if let Some(value) = header.strip_prefix("content-length:") {
+                    size = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; size.unwrap()];
+            reader.read_exact(&mut body).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&body).unwrap(),
+                json!({"login":"fixture","password":"fixture-password"})
+            );
+            reader.get_mut().write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1.25\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await.unwrap();
+        };
+        let body = json!({"login":"fixture","password":"fixture-password"});
+        let ((), result) = tokio::join!(server, http.post("/auth/login", &body));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("retry_after 1.25s")
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), listener.accept())
+                .await
+                .is_err()
+        );
+    }
 
     #[test]
     fn preserves_credentials_on_mfa_and_redacts_suspension_details() {
