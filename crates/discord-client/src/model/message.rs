@@ -346,6 +346,51 @@ mod tests {
         assert_eq!(loading.content, "[Bot response pending]");
     }
 
+    /// Register 1e–1j: every documented attachment, embed, component, poll
+    /// and reaction field reaches callers unchanged in `details`, including
+    /// ones no captured fixture carries.
+    #[test]
+    fn every_documented_media_field_reaches_callers() {
+        let body = json!({
+            "id": "10", "channel_id": "20", "type": 0, "content": "", "timestamp": "2030-01-01T00:00:00+00:00",
+            "author": {"id": "1", "username": "a"},
+            "attachments": [{
+                "id": "30", "filename": "voice.ogg", "uploaded_filename": "rec.ogg", "ephemeral": true,
+                "duration_secs": 2.5, "waveform": "AAAA", "flags": 15,
+                "clip_created_at": "2030-01-01T00:00:00+00:00", "clip_participant_ids": ["1"],
+                "url": "u", "proxy_url": "p", "size": 1
+            }],
+            "embeds": [{
+                "type": "article", "title": "t", "description": "d", "url": "u",
+                "footer": {"text": "f", "icon_url": "i", "proxy_icon_url": "pi"},
+                "thumbnail": {"url": "tu", "proxy_url": "tp", "height": 1, "width": 2},
+                "video": {"url": "vu", "proxy_url": "vp", "height": 3, "width": 4},
+                "provider": {"name": "pn", "url": "pu"},
+                "author": {"name": "an", "url": "au", "icon_url": "ai", "proxy_icon_url": "api"},
+                "fields": [{"name": "n", "value": "v", "inline": true}]
+            }],
+            "components": [
+                {"type": 1, "components": [{"type": 2, "style": 1, "label": "b", "custom_id": "c"}]},
+                {"type": 12, "items": [{"media": {"url": "m"}, "description": "md", "spoiler": false}]},
+                {"type": 16, "content_inventory_entry": {"id": "e"}},
+                {"type": 20, "id": 7}
+            ],
+            "poll": {
+                "question": {"text": "q"},
+                "answers": [{"answer_id": 1, "poll_media": {"text": "a", "emoji": {"id": "5", "name": "e"}}}],
+                "expiry": "2030-01-02T00:00:00+00:00", "allow_multiselect": false, "layout_type": 1,
+                "results": {"is_finalized": true, "answer_counts": [{"id": 1, "count": 3, "me_voted": true}]}
+            },
+            "reactions": [{
+                "emoji": {"id": "6", "name": "x", "animated": true},
+                "count": 2, "count_details": {"normal": 1, "burst": 1},
+                "me": true, "me_burst": false, "burst_colors": ["#fff"]
+            }]
+        });
+        let serialized = serde_json::to_value(Message::from(&body)).unwrap();
+        assert_eq!(serialized["details"], body);
+    }
+
     #[test]
     fn media_components_polls_reactions_and_stickers_round_trip() {
         for fixture in [

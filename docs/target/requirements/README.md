@@ -16,14 +16,14 @@ defines the hosted and native storage and execution model.
 
 ## Registers
 
-| Register | Requirements | No recorded gap | Open | Status |
+| Register | Requirements | Met | Open | Status |
 |---|---|---|---|---|
-| [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 3 | 323 | open |
-| [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 3 | 237 | open |
-| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 224 | 219 | open |
-| [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 5 | 148 | open |
-| [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 0 | 188 | open |
-| **Total** | **1350** | **235** | **1115** | **open** |
+| [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 243 | 83 | open |
+| [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 58 | 182 | open |
+| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 168 | 275 | open |
+| [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 118 | 35 | open |
+| [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 82 | 106 | open |
+| **Total** | **1350** | **669** | **681** | **open** |
 
 ## How a requirement closes
 
