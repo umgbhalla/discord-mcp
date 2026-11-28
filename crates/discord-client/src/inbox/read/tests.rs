@@ -251,11 +251,14 @@ fn history_fetches_recent_first_then_resumes_from_cache_and_cursor() {
         limit: Some(3),
         cursor: None,
     };
-    host.respond(200, page_of(498..=500));
+    // A miss fetches the shared page size (25), not the caller's limit, and
+    // returns only the newest `limit` messages.
+    host.respond(200, page_of(476..=500));
     let first = block_on(history(&host, &first_query)).unwrap();
     assert_eq!(ids(&first), ["500", "499", "498"]);
     assert_eq!(first.source, Source::DiscordHistory);
     assert_eq!(first.coverage.state, CoverageState::Partial);
+    assert!(host.requests.borrow()[0].contains("limit=25"));
 
     // The same page again comes from the store with no request.
     let again = block_on(history(&host, &first_query)).unwrap();
@@ -263,30 +266,39 @@ fn history_fetches_recent_first_then_resumes_from_cache_and_cursor() {
         (again.source, ids(&again)),
         (Source::Cache, vec!["500", "499", "498"])
     );
-    assert_eq!(host.requests.borrow().len(), 1);
-
-    // Older pages continue below the oldest examined ID, exclusive; a
-    // short page with confirmed history access marks the start.
-    host.respond(200, page_of(496..=497));
+    // So does the older page: the miss already cached it.
     let older = HistoryQuery {
+        channel_id: "100".into(),
+        limit: Some(3),
         cursor: first.next_cursor.clone(),
-        ..first_query
     };
     let older_page = block_on(history(&host, &older)).unwrap();
-    assert_eq!(ids(&older_page), ["497", "496"]);
-    assert!(host.requests.borrow()[1].contains("before=498"));
-    assert!(older_page.next_cursor.is_none());
-    assert_eq!(older_page.coverage.state, CoverageState::Complete);
-
-    // Replaying the first page's cursor after an interruption is served
-    // from the committed range, without duplicates or a request.
-    let replay = block_on(history(&host, &older)).unwrap();
     assert_eq!(
-        (replay.source, ids(&replay)),
-        (Source::Cache, vec!["497", "496"])
+        (older_page.source, ids(&older_page)),
+        (Source::Cache, vec!["497", "496", "495"])
     );
-    assert_eq!(host.requests.borrow().len(), 2);
+    // Replaying a cursor after an interruption is served from the committed
+    // range, without duplicates or a request.
+    let replay = block_on(history(&host, &older)).unwrap();
+    assert_eq!(ids(&replay), ["497", "496", "495"]);
+    assert_eq!(host.requests.borrow().len(), 1);
     assert!(host.requests.borrow().iter().all(|r| !r.contains("/ack")));
+}
+
+/// A short page with confirmed history access proves the channel's start.
+#[test]
+fn a_short_history_page_marks_the_start() {
+    let (host, _) = connected();
+    let query = HistoryQuery {
+        channel_id: "100".into(),
+        limit: Some(3),
+        cursor: None,
+    };
+    host.respond(200, page_of(499..=500));
+    let page = block_on(history(&host, &query)).unwrap();
+    assert_eq!(ids(&page), ["500", "499"]);
+    assert!(page.next_cursor.is_none());
+    assert_eq!(page.coverage.state, CoverageState::Complete);
 }
 
 #[test]

@@ -79,7 +79,7 @@ pub async fn preload<H: Host>(host: &H) -> Result<()> {
         } else {
             let head = store.scope(job.channel)?.map_or(0, |s| s.last_message_id);
             host.pause().await;
-            match fetch_history(host, job.channel, job.before, 25).await? {
+            match fetch_history(host, job.channel, job.before, super::history::SHARED_PAGE).await? {
                 Fetched::Page { bodies, exhausted } => {
                     let ids: Vec<_> = bodies.iter().map(|b| b["id"].snowflake()).collect();
                     let through = job.before.map_or_else(
