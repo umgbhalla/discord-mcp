@@ -232,7 +232,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | ID | Task | Depends | Status | Exit check |
 |---|---|---|---|---|
-| D1 | Deploy one isolated hosted account (owner-approved Cloudflare account and secrets) | H0–H7 | blocked: owner approval and credentials | Worker reachable over authenticated HTTP MCP |
+| D1 | Deploy one isolated hosted account (owner-approved Cloudflare account and secrets) | H0–H7 | partial (deployed 2026-11-28; DISCORD_TOKEN secret pending, owner sets it) | Worker reachable over authenticated HTTP MCP |
 | D2 | Measure: cold time to first usable rows, warm read and history-miss p50/p95, Discord calls, SQL rows and bytes, RPC count, reconnect outcomes, DO active duration, duty cycle | D1 | todo | Measurements recorded in `docs/target/evidence/` |
 | D3 | Demonstrate migration and rollback on the deployed object | D1, H6 | todo | Recorded run |
 | D4 | Placement: first-request placement measured before any location hint | D2 | todo | Recorded decision |
@@ -272,6 +272,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | Date | Change |
 |---|---|
+| 2026-11-28 | D1 deploy approved by the owner. `AccountReads` deleted (migration v3; nothing was deployed before, so no data existed). Deployed `discord-mcp-reader` to the owner's Cloudflare account with the inbox on for one account; `MCP_ACCESS_TOKEN` set from a 0600 file in the app data dir; unauthenticated `/mcp` returns 401. The owner sets `DISCORD_TOKEN` from the keychain; then S4 measures. E1: `~/hub/kb-mcp/.env` holds only Cloudflare credentials, no Discord test bot or account. |
 | 2026-11-28 | H6 and H11 done (emulated), L2, L3, L4, L6 done. Activity ID bug fixed (sequence restarts per session made IDs collide or change). Journeys 19/19; tests 185 + 15. |
 | 2026-11-28 | C3 X1/X2 done on hosted: activity is recorded with its dispatch and delivered from the single alarm with a send-time access recheck; revocation deletes unsent deliveries in its own transaction; fixture route may use a loopback http receiver. H5 done. Journeys 17/17. |
 | 2026-11-28 | H1–H4 done, H9 partial: new `account-mismatch`, `invalid-session` and `shared-miss` journeys; fixture can refuse Resume. Journeys 15/15. |
