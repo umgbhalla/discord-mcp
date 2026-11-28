@@ -8,7 +8,7 @@ use std::time::Duration;
 use discord_client::platform::{Clock, Frame, GatewayConnector, GatewaySocket, Scheduler};
 use futures::StreamExt;
 use wasm_bindgen::JsCast;
-use worker::{Date, Delay, Storage, WebSocket, WebsocketEvent};
+use worker::{Date, Delay, Storage, WebSocket, WebsocketEvent, web_sys};
 
 use crate::discord::DiscordNetwork;
 
@@ -133,6 +133,11 @@ impl GatewayConnector for DiscordNetwork {
             }
             crate::discord::UpgradeError::Failed(message) => anyhow::Error::msg(message),
         })?;
+        // workerd delivers binary messages as Blobs unless asked otherwise,
+        // and a Blob reads as zero bytes; ask for ArrayBuffers (register G15).
+        let raw: &web_sys::WebSocket = ws.as_ref();
+        js_sys::Reflect::set(raw, &"binaryType".into(), &"arraybuffer".into())
+            .map_err(|_| anyhow::anyhow!("could not select binary Gateway frames"))?;
         let (sender, events) = futures::channel::mpsc::unbounded();
         let pump = ws.clone();
         worker::wasm_bindgen_futures::spawn_local(async move {

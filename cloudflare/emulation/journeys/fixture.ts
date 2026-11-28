@@ -10,7 +10,7 @@ const permissions = String((1 << 10) | (1 << 11) | (1 << 16));
 
 export const accountToken = "fixture-token";
 export const mcpToken = "test-mcp-token";
-const message = (id: number, content: string) => ({
+export const message = (id: number, content: string) => ({
   id: String(id), channel_id: channel, guild_id: "10", content,
   author: { id: "2", username: "bob" }, timestamp: "2026-11-27T00:00:00Z",
 });
@@ -184,6 +184,15 @@ export function startDiscordProxy(upstream: URL) {
     /** Fail the next `count` activity deliveries with HTTP 500. */
     failWebhooks(count: number) {
       webhookFailures = count;
+    },
+    /** Send a dispatch as a text frame on the live socket. */
+    dispatchText(seq: number, t: string, d: object) {
+      for (const ws of sockets) dispatch(ws, seq, t, d);
+    },
+    /** Send a dispatch as a binary frame of UTF-8 JSON on the live socket. */
+    dispatchBinary(seq: number, t: string, d: object) {
+      assert.equal(sockets.size, 1, "a binary dispatch requires the active Gateway");
+      for (const ws of sockets) ws.send(new TextEncoder().encode(JSON.stringify({ op: 0, s: seq, t, d })));
     },
     /** Answer every Resume with INVALID_SESSION (d: false). */
     refuseResume() {

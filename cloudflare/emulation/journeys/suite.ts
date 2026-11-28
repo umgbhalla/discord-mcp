@@ -19,6 +19,7 @@ import activity from "./activity";
 import activityRevoked from "./activity-revoked";
 import interruptedUpgrade from "./interrupted-upgrade";
 import restore from "./restore";
+import binaryFrame from "./binary-frame";
 
 const journeys = [
   ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
@@ -26,7 +27,7 @@ const journeys = [
   ["warm-read", warmRead], ["migration", migration], ["rejected", rejected],
   ["alarm", alarm], ["rate-limit", rateLimit], ["parity", parity],
   ["account-mismatch", accountMismatch], ["invalid-session", invalidSession], ["shared-miss", sharedMiss], ["activity", activity], ["activity-revoked", activityRevoked],
-  ["interrupted-upgrade", interruptedUpgrade], ["restore", restore],
+  ["interrupted-upgrade", interruptedUpgrade], ["restore", restore], ["binary-frame", binaryFrame],
 ] as const;
 const names = process.argv.slice(2);
 if (names.some((name) => !journeys.some(([id]) => id === name))) {

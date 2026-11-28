@@ -20,10 +20,10 @@ defines the hosted and native storage and execution model.
 |---|---|---|---|---|
 | [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 3 | 323 | open |
 | [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 3 | 237 | open |
-| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 215 | 228 | open |
+| [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 216 | 227 | open |
 | [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 5 | 148 | open |
 | [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 0 | 188 | open |
-| **Total** | **1350** | **226** | **1124** | **open** |
+| **Total** | **1350** | **227** | **1123** | **open** |
 
 ## How a requirement closes
 

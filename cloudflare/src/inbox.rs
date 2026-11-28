@@ -971,7 +971,19 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                     }
                     return Err(reason);
                 }
-                Either::Left((Some(Ok(Frame::Binary(_))), _)) => continue,
+                // Uncompressed JSON was requested, so a binary frame carries the
+                // same UTF-8 JSON as a text frame; its sequence must be seen.
+                Either::Left((Some(Ok(Frame::Binary(bytes))), _)) => {
+                    let text = String::from_utf8(bytes)
+                        .map_err(|_| "Discord sent a binary Gateway frame that is not UTF-8")?;
+                    driver.on_text(
+                        &text,
+                        account.now_ms(),
+                        &mut account.gateway_session.borrow_mut(),
+                        &mut supervisor,
+                        js_sys::Math::random(),
+                    )
+                }
                 Either::Left((Some(Ok(Frame::Text(text))), _)) => driver.on_text(
                     &text,
                     account.now_ms(),
