@@ -16,5 +16,7 @@ export default async function coldStart(test: Journey) {
     (p) => inboxHas(p, channel, "501") && inboxHas(p, dm));
   assert.equal(page.source, "cache");
   assert.ok(page.items.find((item) => item.channel_id === channel)?.preview?.includes(privateText));
-  return `first response ${firstMs} ms; first usable rows ${ms(start)} ms (${page.items.length} rows)`;
+  // The Worker asks for zlib-stream; the Gateway must really be compressed.
+  assert.ok(test.discord.compressedFrames > 0, "the Gateway session was not zlib-stream compressed");
+  return `first response ${firstMs} ms; first usable rows ${ms(start)} ms (${page.items.length} rows); ${test.discord.compressedFrames} zlib-stream frames`;
 }

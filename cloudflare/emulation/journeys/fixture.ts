@@ -1,3 +1,4 @@
+import { createDeflate, constants, type Deflate } from "node:zlib";
 import assert from "node:assert/strict";
 import type { Server, ServerWebSocket } from "bun";
 
@@ -41,7 +42,9 @@ export async function startSharedDiscord() {
 export function startDiscordProxy(upstream: URL) {
   const calls: { method: string; path: string }[] = [];
   const packets: GatewayPacket[] = [];
-  const sockets = new Set<ServerWebSocket<undefined>>();
+  type SocketData = { zlib?: { deflate: Deflate; queue: Promise<void> } };
+  type Socket = ServerWebSocket<SocketData>;
+  const sockets = new Set<Socket>();
   let ready = true;
   let releaseReady = () => {};
   let readyGate = Promise.resolve();
@@ -54,14 +57,38 @@ export function startDiscordProxy(upstream: URL) {
   let refuseResume = false;
   let supplemental = false;
   const closes: number[] = [];
+  let compressed = 0;
   const webhooks: { body: string; authorization: string | null; status: number }[] = [];
   let webhookFailures = 0;
   let limited: { path: string; retryAfter: number } | undefined;
 
-  const send = (ws: ServerWebSocket<undefined>, packet: object) => ws.send(JSON.stringify(packet));
-  const dispatch = (ws: ServerWebSocket<undefined>, s: number, t: string, d: object) =>
+  // zlib-stream when the client asked for it: one deflate context per socket,
+  // a sync flush after every payload, frames sent in order.
+  const out = (ws: Socket, payload: string | Uint8Array) => {
+    const zlib = ws.data?.zlib;
+    if (!zlib) {
+      ws.send(payload);
+      return;
+    }
+    zlib.queue = zlib.queue.then(() => new Promise<void>((done) => {
+      const chunks: Buffer[] = [];
+      const collect = (chunk: Buffer) => chunks.push(chunk);
+      zlib.deflate.on("data", collect);
+      zlib.deflate.write(typeof payload === "string" ? payload : Buffer.from(payload));
+      zlib.deflate.flush(constants.Z_SYNC_FLUSH, () => {
+        zlib.deflate.off("data", collect);
+        if (ws.readyState === 1) {
+          ws.send(Buffer.concat(chunks));
+          compressed += 1;
+        }
+        done();
+      });
+    }));
+  };
+  const send = (ws: Socket, packet: object) => out(ws, JSON.stringify(packet));
+  const dispatch = (ws: Socket, s: number, t: string, d: object) =>
     send(ws, { op: 0, s, t, d });
-  const server = Bun.serve<undefined>({
+  const server = Bun.serve<SocketData>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, server) {
@@ -73,7 +100,9 @@ export function startDiscordProxy(upstream: URL) {
         return new Response(status === 200 ? "ok" : "fail", { status });
       }
       calls.push({ method: req.method, path: url.pathname });
-      if (url.pathname === "/gateway" && server.upgrade(req, { data: undefined })) return;
+      const compress = url.searchParams.get("compress") === "zlib-stream";
+      const data: SocketData = compress ? { zlib: { deflate: createDeflate(), queue: Promise.resolve() } } : {};
+      if (url.pathname === "/gateway" && server.upgrade(req, { data })) return;
       if (req.method !== "GET" || /\/ack(?:\/|$)/.test(url.pathname)) {
         return new Response("fixture permits passive reads only", { status: 405 });
       }
@@ -186,6 +215,9 @@ export function startDiscordProxy(upstream: URL) {
     },
     webhooks,
     closes,
+    get compressedFrames() {
+      return compressed;
+    },
     get open() {
       return sockets.size;
     },
@@ -199,7 +231,7 @@ export function startDiscordProxy(upstream: URL) {
     },
     /** Send raw text on the live socket (for malformed frames). */
     sendRaw(text: string) {
-      for (const ws of sockets) ws.send(text);
+      for (const ws of sockets) out(ws, text);
     },
     /** Ask the live session to reconnect (op 7 RECONNECT). */
     requestReconnect() {
@@ -213,7 +245,7 @@ export function startDiscordProxy(upstream: URL) {
     /** Send a dispatch as a binary frame of UTF-8 JSON on the live socket. */
     dispatchBinary(seq: number, t: string, d: object) {
       assert.equal(sockets.size, 1, "a binary dispatch requires the active Gateway");
-      for (const ws of sockets) ws.send(new TextEncoder().encode(JSON.stringify({ op: 0, s: seq, t, d })));
+      for (const ws of sockets) out(ws, new TextEncoder().encode(JSON.stringify({ op: 0, s: seq, t, d })));
     },
     /** Answer every Resume with INVALID_SESSION (d: false). */
     refuseResume() {

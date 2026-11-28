@@ -974,6 +974,7 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
         account.now_ms(),
     );
     let mut supervisor = GatewaySupervisor::default();
+    let mut zlib = discord_client::gateway_zlib::ZlibStream::default();
     loop {
         if account.idle() {
             // Resumable: a request soon after idle can still Resume (G48).
@@ -1017,11 +1018,14 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                     }
                     return Err(reason);
                 }
-                // Uncompressed JSON was requested, so a binary frame carries the
-                // same UTF-8 JSON as a text frame; its sequence must be seen.
+                // zlib-stream: binary frames inflate through the connection's
+                // one context; a payload may span frames.
                 Either::Left((Some(Ok(Frame::Binary(bytes))), _)) => {
-                    let text = String::from_utf8(bytes)
-                        .map_err(|_| "Discord sent a binary Gateway frame that is not UTF-8")?;
+                    let Some(payload) = zlib.push(&bytes).map_err(|e| format!("{e:#}"))? else {
+                        continue;
+                    };
+                    let text = String::from_utf8(payload)
+                        .map_err(|_| "Discord sent a Gateway payload that is not UTF-8")?;
                     driver.on_text(
                         &text,
                         account.now_ms(),

@@ -14,6 +14,8 @@ mod gateway;
 pub mod gateway_driver;
 #[path = "gateway/protocol.rs"]
 pub mod gateway_protocol;
+#[path = "gateway/zlib.rs"]
+pub mod gateway_zlib;
 pub mod inbox;
 mod json;
 #[cfg(feature = "native")]

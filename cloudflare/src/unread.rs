@@ -69,6 +69,7 @@ async fn snapshot(
     };
     let mut driver = Driver::new(identity, Duration::from_secs(20), false, now());
     let mut last_seq: Option<u64> = None;
+    let mut zlib = discord_client::gateway_zlib::ZlibStream::default();
     let result = loop {
         let wait = driver
             .next_deadline()
@@ -104,15 +105,20 @@ async fn snapshot(
                     _ => format!("Discord closed the gateway ({code})"),
                 });
             }
-            Some(Some(Ok(Frame::Binary(bytes)))) => match String::from_utf8(bytes) {
-                Ok(text) => driver.on_text(
-                    &text,
-                    now(),
-                    &mut session,
-                    &mut supervisor,
-                    js_sys::Math::random(),
-                ),
-                Err(_) => break Err("Discord sent a binary Gateway frame that is not UTF-8".into()),
+            // zlib-stream: inflate through the connection's one context.
+            Some(Some(Ok(Frame::Binary(bytes)))) => match zlib.push(&bytes) {
+                Err(e) => break Err(format!("{e:#}")),
+                Ok(None) => continue,
+                Ok(Some(payload)) => match String::from_utf8(payload) {
+                    Ok(text) => driver.on_text(
+                        &text,
+                        now(),
+                        &mut session,
+                        &mut supervisor,
+                        js_sys::Math::random(),
+                    ),
+                    Err(_) => break Err("Discord sent a Gateway payload that is not UTF-8".into()),
+                },
             },
             Some(Some(Ok(Frame::Text(text)))) => driver.on_text(
                 &text,

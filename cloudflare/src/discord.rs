@@ -190,7 +190,10 @@ impl DiscordNetwork {
         url.query_pairs_mut()
             .clear()
             .append_pair("encoding", "json")
-            .append_pair("v", "9");
+            .append_pair("v", "9")
+            // zlib-stream, as the native client uses: one context per
+            // connection, inflated by `gateway_zlib` (register G14, G17).
+            .append_pair("compress", "zlib-stream");
 
         let headers = Headers::new();
         headers
