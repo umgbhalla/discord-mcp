@@ -39,6 +39,11 @@ use worker::{
 };
 /// The account object is on demand: active after a request, idle after.
 const POLICY: Policy = Policy::ON_DEMAND;
+/// At most this many Gateway sessions per window, whatever the cause.
+const SESSION_CAP: usize = 3;
+const SESSION_WINDOW_MS: i64 = 600_000;
+/// Spacing after a session that ended before becoming healthy.
+const REFUSED_SPACING_MS: i64 = 30_000;
 
 /// The production policy, except that fixture journeys may shorten the
 /// recovery interval (`INBOX_TEST_RECOVERY_MS`) and the active window
@@ -195,6 +200,10 @@ struct Account {
     policy: Policy,
     /// Reconnects since the last healthy session, for backoff.
     reconnects: Cell<u32>,
+    /// Start times of recent Gateway sessions, for the hard session cap.
+    sessions: RefCell<std::collections::VecDeque<i64>>,
+    /// When a session last ended before becoming healthy.
+    refused_at: Cell<i64>,
     /// The configured activity destination, if delivery is enabled (C3).
     subscription: Option<crate::webhook::Subscription>,
     gateway_error: RefCell<Option<String>>,
@@ -354,6 +363,8 @@ impl AccountInbox {
                 .is_ok_and(|v| v.to_string() == "fixture"),
             policy: fixture_policy(&self.env),
             reconnects: Cell::new(0),
+            sessions: RefCell::default(),
+            refused_at: Cell::new(0),
             subscription: crate::webhook::Subscription::from_env(&self.env)
                 .map_err(|e| format!("{e:#}"))?,
             gateway_error: RefCell::default(),
@@ -676,9 +687,40 @@ impl Account {
     }
 
     fn start_gateway(self: &Rc<Self>) {
-        if !self.connected.replace(true) {
-            spawn_local(run_gateway(self.clone()));
+        if self.connected.get() {
+            return;
         }
+        // Hard cap: at most SESSION_CAP Gateway sessions per SESSION_WINDOW_MS.
+        // A burst of logins from datacenter addresses gets a user account
+        // flagged (2026-11-28), so the cap holds whatever the cause.
+        let now = self.now_ms();
+        // After a session Discord ended before READY/RESUMED, no request
+        // or alarm starts another for REFUSED_SPACING_MS.
+        if now - self.refused_at.get() < REFUSED_SPACING_MS {
+            return;
+        }
+        {
+            let mut sessions = self.sessions.borrow_mut();
+            while sessions
+                .front()
+                .is_some_and(|&at| now - at >= SESSION_WINDOW_MS)
+            {
+                sessions.pop_front();
+            }
+            if sessions.len() >= SESSION_CAP {
+                let until = sessions.front().copied().unwrap_or(now) + SESSION_WINDOW_MS;
+                drop(sessions);
+                self.halt(
+                    HaltKind::Cooldown,
+                    until,
+                    "Gateway session cap reached; waiting before reconnecting",
+                );
+                return;
+            }
+            sessions.push_back(now);
+        }
+        self.connected.set(true);
+        spawn_local(run_gateway(self.clone()));
     }
 
     fn preload_if_due(self: &Rc<Self>) {
@@ -912,8 +954,11 @@ impl discord_client::engine::Runtime for Account {
 async fn run_gateway(account: Rc<Account>) {
     let result = gateway(&account).await;
     // A session that reached READY or RESUMED resets the backoff.
-    if account.tracker.view().healthy {
+    let was_healthy = account.tracker.view().healthy;
+    if was_healthy {
         account.reconnects.set(0);
+    } else {
+        account.refused_at.set(account.now_ms());
     }
     if let Err(error) = result {
         worker::console_warn!("inbox gateway closed: {error}");
@@ -930,7 +975,10 @@ async fn run_gateway(account: Rc<Account>) {
     // Inside the active window, reconnect now (with backoff) instead of
     // waiting for the next request or alarm: op 7, op 9, a zombie connection
     // or a dropped socket all land here (register G35, G46).
-    if !account.halted() && !account.idle() {
+    // Only a session that had become healthy reconnects at once (op 7, a
+    // drop mid-session). One that ended before READY/RESUMED waits for the
+    // recovery wake: Discord refused it, and retrying fast looks like abuse.
+    if was_healthy && !account.halted() && !account.idle() {
         let attempt = account.reconnects.get();
         account.reconnects.set(attempt.saturating_add(1));
         let base = 1_000_u64.saturating_mul(1 << attempt.min(6));

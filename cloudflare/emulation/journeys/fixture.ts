@@ -56,6 +56,7 @@ export function startDiscordProxy(upstream: URL) {
   let rejected = false;
   let refuseResume = false;
   let supplemental = false;
+  let dropSessions = false;
   const closes: number[] = [];
   let compressed = 0;
   const webhooks: { body: string; authorization: string | null; status: number }[] = [];
@@ -136,6 +137,10 @@ export function startDiscordProxy(upstream: URL) {
         packets.push(packet);
         // Heartbeat ACK is Gateway housekeeping, not a message read receipt.
         if (packet.op === 1) send(ws, { op: 11, d: null });
+        if (dropSessions && (packet.op === 2 || packet.op === 6)) {
+          ws.close(4000, "Unknown error");
+          return;
+        }
         if (rejected && (packet.op === 2 || packet.op === 6)) {
           ws.close(4004, "Authentication failed.");
           return;
@@ -224,6 +229,10 @@ export function startDiscordProxy(upstream: URL) {
     /** Fail the next `count` activity deliveries with HTTP 500. */
     failWebhooks(count: number) {
       webhookFailures = count;
+    },
+    /** Close every handshake with 4000, as Discord did on 2026-11-28. */
+    dropEverySession() {
+      dropSessions = true;
     },
     /** Follow READY with READY_SUPPLEMENTAL, as a full session does. */
     sendSupplemental() {

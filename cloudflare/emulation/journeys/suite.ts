@@ -24,6 +24,7 @@ import reconnect from "./reconnect";
 import idleClose from "./idle-close";
 import malformedFrame from "./malformed-frame";
 import unreadSnapshot from "./unread-snapshot";
+import sessionCap from "./session-cap";
 
 const journeys = [
   ["cold-start", coldStart], ["restart", restart], ["rollback", rollback],
@@ -31,7 +32,7 @@ const journeys = [
   ["warm-read", warmRead], ["migration", migration], ["rejected", rejected],
   ["alarm", alarm], ["rate-limit", rateLimit], ["parity", parity],
   ["account-mismatch", accountMismatch], ["invalid-session", invalidSession], ["shared-miss", sharedMiss], ["activity", activity], ["activity-revoked", activityRevoked],
-  ["interrupted-upgrade", interruptedUpgrade], ["restore", restore], ["binary-frame", binaryFrame], ["reconnect", reconnect], ["idle-close", idleClose], ["malformed-frame", malformedFrame], ["unread-snapshot", unreadSnapshot],
+  ["interrupted-upgrade", interruptedUpgrade], ["restore", restore], ["binary-frame", binaryFrame], ["reconnect", reconnect], ["idle-close", idleClose], ["malformed-frame", malformedFrame], ["unread-snapshot", unreadSnapshot], ["session-cap", sessionCap],
 ] as const;
 const names = process.argv.slice(2);
 if (names.some((name) => !journeys.some(([id]) => id === name))) {
