@@ -23,6 +23,7 @@ pub(crate) async fn read(
         contract::GET_ACCOUNT
             | contract::GET_MESSAGE
             | contract::GET_CHANNEL
+            | contract::GET_GUILD
             | "discord_list_guilds"
             | "discord_list_channels"
             | "discord_list_dms"
@@ -44,6 +45,7 @@ pub(crate) async fn read(
         contract::GET_ACCOUNT => shared(reads::get_account(&rest).await),
         contract::GET_MESSAGE => shared(reads::get_message(&rest, &parse(args)?).await),
         contract::GET_CHANNEL => shared(reads::get_channel(&rest, &parse(args)?).await),
+        contract::GET_GUILD => shared(reads::get_guild(&rest, &parse(args)?).await),
         "discord_list_guilds" => shared(reads::list_guilds(&rest, &parse(args)?).await),
         "discord_list_channels" => shared(reads::list_channels(&rest, &parse(args)?).await),
         "discord_list_dms" => shared(reads::list_dms(&rest, &parse(args)?).await),

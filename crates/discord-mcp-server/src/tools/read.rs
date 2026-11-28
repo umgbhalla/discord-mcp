@@ -1,9 +1,9 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams, ReadParams,
-    SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
-    found_user,
+    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, MentionsParams, Messages, PinPage,
+    PinsParams, ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels,
+    UnreadParams, Users, found_user,
 };
 use discord_client as discord;
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -24,6 +24,17 @@ impl DiscordServer {
         Parameters(p): Parameters<ChannelParams>,
     ) -> ToolResult<Json<ChannelDetails>> {
         crate::reads::get_channel(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_get_guild(
+        &self,
+        Parameters(p): Parameters<GuildParams>,
+    ) -> ToolResult<Json<GuildDetails>> {
+        crate::reads::get_guild(&self.discord.rest(), &p)
             .await
             .map(Json)
             .map_err(|e| tool_error(&e))

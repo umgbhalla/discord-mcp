@@ -11,8 +11,9 @@ use serde_json::Value;
 
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams,
-    ReadParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, Users, found_user,
+    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, MentionsParams, Messages, PinPage,
+    PinsParams, ReadParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, Users,
+    found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -41,6 +42,14 @@ fn optional_id(raw: Option<&str>, field: &str) -> Result<Option<u64>> {
 pub async fn get_channel<H: Http>(rest: &Rest<'_, H>, p: &ChannelParams) -> Result<ChannelDetails> {
     let channel = rest.channel(id(&p.channel_id, "channel_id")?).await?;
     Ok(ChannelDetails::from(channel.raw))
+}
+
+/// `discord_get_guild`.
+pub async fn get_guild<H: Http>(rest: &Rest<'_, H>, p: &GuildParams) -> Result<GuildDetails> {
+    let guild = rest
+        .guild_details(id(&p.guild_id, "guild_id")?, p.with_counts)
+        .await?;
+    Ok(GuildDetails::from(guild.raw))
 }
 
 /// `discord_list_guilds`.
@@ -401,6 +410,15 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_get_channel", &out);
+
+        let guild = json!({"id": "10", "name": "G", "owner_id": "9", "icon": "i",
+            "features": ["COMMUNITY"], "approximate_member_count": 5});
+        let out = ready(get_guild(
+            &Rest::new(&Fixture(guild)),
+            &args(json!({"guild_id": "10", "with_counts": true})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_guild", &out);
 
         let user = json!({"id": "5", "username": "a", "global_name": null, "discriminator": "0"});
         let out = ready(get_account(&Rest::new(&Fixture(user)))).unwrap();

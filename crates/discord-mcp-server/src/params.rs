@@ -465,6 +465,14 @@ pub struct ReactParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct GuildParams {
+    /// Server (guild) ID.
+    pub guild_id: String,
+    /// Include approximate member and presence counts. Default false.
+    pub with_counts: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct ChannelParams {
     /// Channel, thread, or DM ID.
     pub channel_id: String,

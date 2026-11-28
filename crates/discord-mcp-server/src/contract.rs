@@ -11,9 +11,10 @@ use serde_json::{Map, Value, json};
 
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
-    FindUserParams, GetMessage, GuildPage, Guilds, LoginParams, MentionsParams, MessageParams,
-    Messages, NoArguments, PinPage, PinsParams, ReactParams, ReadParams, SearchPage, SearchParams,
-    SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, Users,
+    FindUserParams, GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, LoginParams,
+    MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams, ReactParams,
+    ReadParams, SearchPage, SearchParams, SendParams, Threads, ThreadsParams, UnreadChannels,
+    UnreadParams, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -25,6 +26,7 @@ pub const SUPPORTED_VERSIONS: [&str; 3] =
 pub const GET_ACCOUNT: &str = "discord_get_account";
 pub const GET_MESSAGE: &str = "discord_get_message";
 pub const GET_CHANNEL: &str = "discord_get_channel";
+pub const GET_GUILD: &str = "discord_get_guild";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -440,6 +442,15 @@ pub const TOOLS: &[ToolContract] = &[
         READ_HINTS,
         ChannelParams,
         Some(schema::<ChannelDetails>)
+    ),
+    route!(
+        GET_GUILD,
+        "Get Discord server",
+        "Read one Discord server (guild) by ID: name, owner, icon, features, roles, emojis and, with with_counts, approximate member and presence counts.",
+        Read,
+        READ_HINTS,
+        GuildParams,
+        Some(schema::<GuildDetails>)
     ),
     route!(
         "discord_list_guilds",
