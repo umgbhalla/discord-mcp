@@ -19,6 +19,10 @@ pub struct SessionCheckpoint {
 }
 
 impl SessionCheckpoint {
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
     pub fn account_id(&self) -> u64 {
         self.account_id
     }

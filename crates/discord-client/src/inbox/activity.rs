@@ -119,6 +119,32 @@ impl Event {
         bulk: bool,
     ) -> Self {
         let mut digest = Sha256::new();
+        // A message is created, deleted or mentions the account once, so those
+        // events are keyed by the message: a replay, a new session (sequence
+        // numbers restart at 1) or a restored store yields the same ID, and two
+        // messages never share one. Updates and gaps recur, so they stay keyed
+        // by the session-scoped stream and its sequence.
+        let once = matches!(
+            kind,
+            Kind::MessageCreated | Kind::MessageDeleted | Kind::MentionObserved
+        );
+        if let Some((channel, message)) = scope.filter(|_| once) {
+            digest.update(b"discord-mcp/activity/v2/message\0");
+            digest.update([match kind {
+                Kind::MessageCreated => 0,
+                Kind::MessageDeleted => 2,
+                _ => 3,
+            }]);
+            digest.update(channel.to_be_bytes());
+            digest.update(message.to_be_bytes());
+            return Self {
+                event_id: format!("{:x}", digest.finalize()),
+                kind,
+                observed_at_ms,
+                channel_id: Some(channel.to_string()),
+                message_id: Some(message.to_string()),
+            };
+        }
         digest.update(b"discord-mcp/activity/v1\0");
         digest.update(sequence.to_be_bytes());
         digest.update([match kind {
@@ -318,6 +344,26 @@ mod tests {
             Event::gap("account-session", 12, 25).event_id
         );
         assert!(!serde_json::to_string(&first).unwrap().contains("content"));
+    }
+
+    #[test]
+    fn message_events_keep_one_id_across_sessions_and_never_collide() {
+        let create = |stream, seq, id: &str| {
+            Event::from_dispatch(
+                stream,
+                seq,
+                1,
+                "MESSAGE_CREATE",
+                &json!({"id": id, "channel_id": "40"}),
+                false,
+            )[0]
+            .event_id
+            .clone()
+        };
+        // The same message seen again in a new session, at another sequence.
+        assert_eq!(create("session-a", 2, "50"), create("session-b", 7, "50"));
+        // Another message at the same sequence of a new session.
+        assert_ne!(create("session-a", 2, "50"), create("session-b", 2, "51"));
     }
 
     #[test]

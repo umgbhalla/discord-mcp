@@ -743,8 +743,11 @@ impl Account {
                                 == Some(self.expected)
                         })
                     });
+                // Sequence numbers restart with each session, so the stream
+                // names the session (updates and gaps are keyed by it).
+                let stream = format!("gateway:{}", candidate.map_or("", |c| c.session_id()));
                 let events = discord_client::inbox::activity::Event::from_dispatch(
-                    "gateway",
+                    &stream,
                     seq,
                     self.now_ms(),
                     event,
