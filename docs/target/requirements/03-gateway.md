@@ -159,7 +159,7 @@ here), `present-mismatch` (present, does not match Discord's documented shape).
 | G122 | Close 4002 Decode error | met | Same. | `repeated_protocol_errors_stop_replaying_the_same_bad_payload` | — |
 | G123 | Close 4003 Not authenticated | met | Fresh IDENTIFY after backoff. | `close_codes_choose_the_next_handshake` `crates/discord-client/src/gateway/protocol.rs:343` | — |
 | G124 | Close 4004 Authentication failed, native | met | Waits for a new token. | `close_codes_choose_the_next_handshake` `crates/discord-client/src/gateway/mod.rs:327` | — |
-| G125 | Close 4004 Authentication failed, Worker inbox | missing | Retried like any close (4.1). | `cloudflare/src/inbox.rs:461-463` | The account object suppresses subsequent connects while resident. A new object can try the same rejected secret after eviction. |
+| G125 | Close 4004 Authentication failed, Worker inbox | met | 4004 records a persisted `credential` halt; no request, eviction or alarm reconnects until the credential changes, and every read fails with `credential_rejected`. | journey `rejected` (0 upstream calls after eviction); `halts_persist_until_their_condition_clears` | Fixed 2026-11-28 (H12). |
 | G126 | Close 4005 Already authenticated | met | Reconnects and keeps the session. | `repeated_protocol_errors_stop_replaying_the_same_bad_payload` | — |
 | G127 | Close 4007 Invalid `seq` | met | Fresh IDENTIFY. | `close_codes_choose_the_next_handshake` `crates/discord-client/src/gateway/protocol.rs:343` | — |
 | G128 | Close 4008 Rate limited | met | Normal backoff and resume; no separate throttle. | `disconnect_policy_preserves_only_eligible_replay_cursors` `crates/discord-client/src/gateway/protocol.rs:347` | — |
