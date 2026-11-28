@@ -813,3 +813,66 @@ fn channel_info_and_voice_session_updates_replace_and_clear_supplied_fields() {
     );
     assert_eq!(read(&state)["status"], "closing");
 }
+
+/// B1: deleting the role that grants a channel revokes it.
+#[test]
+fn deleting_the_granting_role_revokes_the_channel() {
+    let mut state = State::default();
+    let ready = state.apply("READY", &ready_with_roles(), NOW);
+    assert!(
+        scope_of(&ready, 101).unwrap().access.unwrap().view,
+        "role 77 grants #secret"
+    );
+    let ops = state.apply(
+        "GUILD_ROLE_DELETE",
+        &json!({"guild_id": "10", "role_id": "77"}),
+        NOW,
+    );
+    assert!(
+        ops.iter().any(
+            |op| matches!(op, Op::Scope(s) if s.channel_id == 101 && !s.access.unwrap().view)
+                || matches!(op, Op::ScopeGone { channel_id: 101 })
+        ),
+        "role deletion left #secret visible: {ops:?}"
+    );
+}
+
+/// B1: a role update that removes view revokes every channel it granted.
+#[test]
+fn a_role_update_removing_view_revokes_its_channels() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let ops = state.apply(
+        "GUILD_ROLE_UPDATE",
+        &json!({"guild_id": "10", "role": {"id": "10", "name": "@everyone", "permissions": "0"}}),
+        NOW,
+    );
+    assert!(
+        ops.iter().any(
+            |op| matches!(op, Op::Scope(s) if s.channel_id == 100 && !s.access.unwrap().view)
+                || matches!(op, Op::ScopeGone { channel_id: 100 })
+        ),
+        "@everyone losing view left #general visible: {ops:?}"
+    );
+}
+
+/// B1: a deleted thread's scope is removed.
+#[test]
+fn a_deleted_thread_is_gone() {
+    let mut state = State::default();
+    state.apply("READY", &ready_with_roles(), NOW);
+    let thread = json!({"id": "300", "guild_id": "10", "parent_id": "100", "type": 11,
+        "name": "t", "last_message_id": "0", "thread_metadata": {"archived": false}});
+    state.apply("THREAD_CREATE", &thread, NOW);
+    let ops = state.apply(
+        "THREAD_DELETE",
+        &json!({"id": "300", "guild_id": "10", "parent_id": "100", "type": 11}),
+        NOW,
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, Op::ScopeGone { channel_id: 300 })
+                || matches!(op, Op::Scope(s) if s.channel_id == 300 && !s.access.unwrap().view)),
+        "thread deletion kept its scope: {ops:?}"
+    );
+}

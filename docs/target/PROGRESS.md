@@ -209,7 +209,7 @@ Critical subsets only; the rest is in the breadth tail below.
 
 | ID | Task | Depends | Status | Exit check | Register |
 |---|---|---|---|---|---|
-| B1 | Access-affecting dispatches: permission loss, channel/thread delete, role change, member removal, guild leave purge history, search, previews and pending responses | H2 | todo | Revocation journey on native and hosted | subset of G137–G443 (4.5), N 5.5 |
+| B1 | Access-affecting dispatches: permission loss, channel/thread delete, role change, member removal, guild leave purge history, search, previews and pending responses | H2 | done | Hosted: `revoked-access` and `activity-revoked` journeys. Engine (shared by native and hosted): reducer tests for permission overwrite loss, `GUILD_UPDATE` role inventory, `GUILD_MEMBER_UPDATE`/`REMOVE`, `GUILD_DELETE`, `CHANNEL_DELETE`, and new `GUILD_ROLE_DELETE`, `GUILD_ROLE_UPDATE`, `THREAD_DELETE` tests; store `revocation_purges_and_fences_pages` (purges history, previews, jobs and now unsent activity); read tests drop revoked rows from pages and search | subset of G137–G443 (4.5), N 5.5 |
 | B2 | READY data the inbox needs: read states, partial/versioned arrays, guild settings | — | partial | Rows met with verification | subset of G 4.6 (46 open), N 5.1 |
 | B3 | Inbox constants and limits | — | todo | Rows met | N 5.8 (23 open) |
 | B4 | What the inbox store keeps (hosted serves from cache, so anything dropped is lost to hosted callers) | — | todo | Rows met; native and DO fixtures agree | M 1n (11 open) |
