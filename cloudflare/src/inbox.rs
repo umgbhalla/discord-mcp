@@ -499,6 +499,19 @@ impl Account {
             )?,
             _ => anyhow::bail!("Unknown inbox read tool"),
         };
+        let mut page = page;
+        // While the inbox is not current, say why the Gateway is not ready, so a
+        // caller (and an operator) can tell "still syncing" from "failing".
+        if page["freshness"] != "current"
+            && page["error"].is_null()
+            && let Some(reason) = self.gateway_error.borrow().clone()
+        {
+            use discord_client::inbox::model::{DomainError, ErrorCode};
+            page["error"] = serde_json::to_value(DomainError::new(
+                ErrorCode::AccessUnverified,
+                format!("Gateway: {reason}"),
+            ))?;
+        }
         Ok(page)
     }
 
@@ -943,7 +956,13 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
     let resume_host = resume.is_some() && !account.fixture;
     let url = resume.filter(|_| !account.fixture).unwrap_or_default();
     let mut socket = match account.network.connect(&url).await {
-        Ok(socket) => socket,
+        Ok(socket) => {
+            worker::console_log!(
+                "{}",
+                json!({"event": "inbox_gateway", "state": "connected", "resume": !url.is_empty()})
+            );
+            socket
+        }
         Err(e) => {
             if let Some(limit) = e.downcast_ref::<discord_client::platform::RateLimited>() {
                 let wait = limit
@@ -1059,6 +1078,12 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
                 Action::End(end) => return Err(format!("Gateway connection ended ({end:?})")),
                 Action::Dispatch { event, seq, data } => {
                     driver.dispatched(account.now_ms());
+                    if matches!(event.as_str(), "READY" | "RESUMED") {
+                        worker::console_log!(
+                            "{}",
+                            json!({"event": "inbox_gateway", "state": event, "seq": seq})
+                        );
+                    }
                     if let Err(reason) = account.dispatch(seq, &event, &data) {
                         let _ = socket
                             .send(Frame::Close(Some((1000, "dispatch rejected".into()))))
