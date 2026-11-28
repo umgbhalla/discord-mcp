@@ -11,10 +11,10 @@ use serde_json::{Map, Value, json};
 
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
-    FindUserParams, GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, LoginParams,
-    MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams, ReactParams,
-    ReadParams, SearchPage, SearchParams, SendParams, Threads, ThreadsParams, UnreadChannels,
-    UnreadParams, Users,
+    FindUserParams, GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, LoginParams, Member,
+    MemberParams, MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams,
+    ReactParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams, SendParams, Threads,
+    ThreadsParams, UnreadChannels, UnreadParams, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -27,6 +27,8 @@ pub const GET_ACCOUNT: &str = "discord_get_account";
 pub const GET_MESSAGE: &str = "discord_get_message";
 pub const GET_CHANNEL: &str = "discord_get_channel";
 pub const GET_GUILD: &str = "discord_get_guild";
+pub const LIST_ROLES: &str = "discord_list_roles";
+pub const GET_MEMBER: &str = "discord_get_member";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -451,6 +453,24 @@ pub const TOOLS: &[ToolContract] = &[
         READ_HINTS,
         GuildParams,
         Some(schema::<GuildDetails>)
+    ),
+    route!(
+        LIST_ROLES,
+        "List Discord server roles",
+        "List a server's roles (name, color, position, permissions) and, with with_member_counts, how many members hold each.",
+        Read,
+        READ_HINTS,
+        RolesParams,
+        Some(schema::<Roles>)
+    ),
+    route!(
+        GET_MEMBER,
+        "Get Discord server member",
+        "Read one member of a server (nick, roles, join date, avatar), or the account's own membership when user_id is omitted.",
+        Read,
+        READ_HINTS,
+        MemberParams,
+        Some(schema::<Member>)
     ),
     route!(
         "discord_list_guilds",

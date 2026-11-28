@@ -465,6 +465,37 @@ pub struct ReactParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct RolesParams {
+    /// Server (guild) ID.
+    pub guild_id: String,
+    /// Also return how many members hold each role. Default false.
+    pub with_member_counts: Option<bool>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Roles {
+    /// Discord's role objects: name, color, position, permissions, flags.
+    pub roles: Vec<Value>,
+    /// Members per role ID, when requested.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub member_counts: std::collections::BTreeMap<String, u64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct MemberParams {
+    /// Server (guild) ID.
+    pub guild_id: String,
+    /// The member's user ID. Omit for the account's own membership.
+    pub user_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Member {
+    /// Discord's guild member object: nick, roles, join date, avatar, flags.
+    pub member: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct GuildParams {
     /// Server (guild) ID.
     pub guild_id: String,

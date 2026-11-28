@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, MentionsParams, Messages, PinPage,
-    PinsParams, ReadParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, Users,
-    found_user,
+    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
+    Messages, PinPage, PinsParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams,
+    ThreadDetails, Threads, ThreadsParams, Users, found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -50,6 +50,31 @@ pub async fn get_guild<H: Http>(rest: &Rest<'_, H>, p: &GuildParams) -> Result<G
         .guild_details(id(&p.guild_id, "guild_id")?, p.with_counts)
         .await?;
     Ok(GuildDetails::from(guild.raw))
+}
+
+/// `discord_list_roles`.
+pub async fn list_roles<H: Http>(rest: &Rest<'_, H>, p: &RolesParams) -> Result<Roles> {
+    let guild = id(&p.guild_id, "guild_id")?;
+    let roles = rest.guild_roles(guild).await?;
+    let member_counts = if p.with_member_counts.unwrap_or(false) {
+        rest.guild_role_member_counts(guild).await?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    Ok(Roles {
+        roles,
+        member_counts,
+    })
+}
+
+/// `discord_get_member`.
+pub async fn get_member<H: Http>(rest: &Rest<'_, H>, p: &MemberParams) -> Result<Member> {
+    let guild = id(&p.guild_id, "guild_id")?;
+    let member = match p.user_id.as_deref() {
+        Some(user) => rest.guild_member(guild, id(user, "user_id")?).await?,
+        None => rest.current_guild_member(guild).await?,
+    };
+    Ok(Member { member })
 }
 
 /// `discord_list_guilds`.
@@ -419,6 +444,22 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_get_guild", &out);
+
+        let roles = json!([{"id": "10", "name": "@everyone", "permissions": "0", "position": 0}]);
+        let out = ready(list_roles(
+            &Rest::new(&Fixture(roles)),
+            &args(json!({"guild_id": "10"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_roles", &out);
+
+        let member = json!({"user": {"id": "1"}, "nick": "n", "roles": ["77"], "joined_at": "2030-01-01T00:00:00+00:00"});
+        let out = ready(get_member(
+            &Rest::new(&Fixture(member)),
+            &args(json!({"guild_id": "10"})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_member", &out);
 
         let user = json!({"id": "5", "username": "a", "global_name": null, "discriminator": "0"});
         let out = ready(get_account(&Rest::new(&Fixture(user)))).unwrap();

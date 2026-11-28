@@ -1,9 +1,9 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, MentionsParams, Messages, PinPage,
-    PinsParams, ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels,
-    UnreadParams, Users, found_user,
+    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
+    Messages, PinPage, PinsParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams,
+    Threads, ThreadsParams, UnreadChannels, UnreadParams, Users, found_user,
 };
 use discord_client as discord;
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -35,6 +35,28 @@ impl DiscordServer {
         Parameters(p): Parameters<GuildParams>,
     ) -> ToolResult<Json<GuildDetails>> {
         crate::reads::get_guild(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_list_roles(
+        &self,
+        Parameters(p): Parameters<RolesParams>,
+    ) -> ToolResult<Json<Roles>> {
+        crate::reads::list_roles(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_get_member(
+        &self,
+        Parameters(p): Parameters<MemberParams>,
+    ) -> ToolResult<Json<Member>> {
+        crate::reads::get_member(&self.discord.rest(), &p)
             .await
             .map(Json)
             .map_err(|e| tool_error(&e))
