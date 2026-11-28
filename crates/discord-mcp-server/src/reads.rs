@@ -196,6 +196,11 @@ pub async fn search_messages<H: Http>(
         messages,
         total_results: page.total_results,
         context,
+        threads: page.threads.into_iter().map(|t| t.model).collect(),
+        channels: page.channels.into_iter().map(|c| c.model).collect(),
+        members: page.members,
+        doing_deep_historical_index: page.doing_deep_historical_index,
+        documents_indexed: page.documents_indexed,
     })
 }
 
@@ -318,6 +323,25 @@ mod tests {
             "neighbours are kept as context"
         );
         assert_eq!(page.total_results, 3);
+    }
+
+    #[test]
+    fn search_keeps_threads_members_and_indexing_state() {
+        let body = json!({"total_results": 1, "messages": [[{"id": "2", "channel_id": "300", "hit": true}]],
+            "threads": [{"id": "300", "type": 11, "name": "t", "parent_id": "6"}],
+            "members": [{"id": "300", "user_id": "1"}],
+            "doing_deep_historical_index": true, "documents_indexed": 42});
+        let page = ready(search_messages(
+            &Rest::new(&Fixture(body)),
+            &args(json!({"guild_id": "10", "content": "x"})),
+            async |_| Ok(None),
+        ))
+        .unwrap();
+        assert_eq!(page.threads.len(), 1);
+        assert_eq!(page.members.len(), 1);
+        assert_eq!(page.doing_deep_historical_index, Some(true));
+        assert_eq!(page.documents_indexed, Some(42));
+        matches_contract("discord_search_messages", &page);
     }
 
     #[test]

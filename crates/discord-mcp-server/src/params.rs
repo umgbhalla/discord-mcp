@@ -837,6 +837,20 @@ pub struct SearchPage {
     /// when empty, so it is optional in the advertised schema (`default`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub context: std::collections::BTreeMap<String, Vec<discord::Message>>,
+    /// Threads the hits belong to, as Discord returns them with the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<discord::Channel>,
+    /// Channels Discord returns with the page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<discord::Channel>,
+    /// Thread members for those threads, as Discord returns them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<serde_json::Value>,
+    /// Discord is still indexing older history, so results may be incomplete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing_deep_historical_index: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documents_indexed: Option<u64>,
 }
 
 #[derive(Serialize, JsonSchema)]
