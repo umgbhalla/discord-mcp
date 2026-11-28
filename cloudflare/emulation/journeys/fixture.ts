@@ -185,6 +185,11 @@ export function startDiscordProxy(upstream: URL) {
     failWebhooks(count: number) {
       webhookFailures = count;
     },
+    /** Ask the live session to reconnect (op 7 RECONNECT). */
+    requestReconnect() {
+      assert.equal(sockets.size, 1, "op 7 requires the active Gateway");
+      for (const ws of sockets) send(ws, { op: 7, d: null });
+    },
     /** Send a dispatch as a text frame on the live socket. */
     dispatchText(seq: number, t: string, d: object) {
       for (const ws of sockets) dispatch(ws, seq, t, d);

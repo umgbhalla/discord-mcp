@@ -186,6 +186,8 @@ struct Account {
     fixture: bool,
     /// `Policy::ON_DEMAND`; only the fixture route may shorten its recovery.
     policy: Policy,
+    /// Reconnects since the last healthy session, for backoff.
+    reconnects: Cell<u32>,
     /// The configured activity destination, if delivery is enabled (C3).
     subscription: Option<crate::webhook::Subscription>,
     gateway_error: RefCell<Option<String>>,
@@ -344,6 +346,7 @@ impl AccountInbox {
                 .var("DISCORD_NETWORK_ROUTE")
                 .is_ok_and(|v| v.to_string() == "fixture"),
             policy: fixture_policy(&self.env),
+            reconnects: Cell::new(0),
             subscription: crate::webhook::Subscription::from_env(&self.env)
                 .map_err(|e| format!("{e:#}"))?,
             gateway_error: RefCell::default(),
@@ -877,7 +880,12 @@ impl discord_client::engine::Runtime for Account {
 }
 
 async fn run_gateway(account: Rc<Account>) {
-    if let Err(error) = gateway(&account).await {
+    let result = gateway(&account).await;
+    // A session that reached READY or RESUMED resets the backoff.
+    if account.tracker.view().healthy {
+        account.reconnects.set(0);
+    }
+    if let Err(error) = result {
         worker::console_warn!("inbox gateway closed: {error}");
         // A halt already recorded its coded reason; keep it.
         if !account.halted() {
@@ -889,6 +897,20 @@ async fn run_gateway(account: Rc<Account>) {
     account.notify_ready();
     // A cooldown arms its own end; a terminal halt arms nothing.
     let _ = account.ensure_wake(Reason::Progress).await;
+    // Inside the active window, reconnect now (with backoff) instead of
+    // waiting for the next request or alarm: op 7, op 9, a zombie connection
+    // or a dropped socket all land here (register G35, G46).
+    if !account.halted() && !account.idle() {
+        let attempt = account.reconnects.get();
+        account.reconnects.set(attempt.saturating_add(1));
+        let base = 1_000_u64.saturating_mul(1 << attempt.min(6));
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let jitter = (js_sys::Math::random() * 1_000.0) as u64;
+        Delay::from(Duration::from_millis(base.min(60_000) + jitter)).await;
+        if !account.halted() && !account.idle() && !account.connected.get() {
+            account.start_gateway();
+        }
+    }
 }
 
 /// One gateway session on the shared protocol driver: identify or resume,
