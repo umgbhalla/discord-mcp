@@ -361,12 +361,8 @@ pub async fn read(name: &str, args: &Value, token: &str) -> Result<Value> {
     }
     let network = WORKER_ENV.with(DiscordNetwork::from_env)?;
     match name {
-        "discord_unread" if network.binding.is_none() && !network.fixture => {
-            crate::unread::unread(token, args).await
-        }
-        "discord_unread" => {
-            Err("The selected Discord network route is unavailable for this Gateway read".into())
-        }
+        // Any route: the snapshot uses the route's own Gateway connector.
+        "discord_unread" => crate::unread::unread(&network, token, args).await,
         _ => Err("Unknown Discord read tool".into()),
     }
 }

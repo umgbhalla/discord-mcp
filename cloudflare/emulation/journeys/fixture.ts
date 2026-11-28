@@ -52,6 +52,7 @@ export function startDiscordProxy(upstream: URL) {
   let revoked = false;
   let rejected = false;
   let refuseResume = false;
+  let supplemental = false;
   const closes: number[] = [];
   const webhooks: { body: string; authorization: string | null; status: number }[] = [];
   let webhookFailures = 0;
@@ -131,6 +132,7 @@ export function startDiscordProxy(upstream: URL) {
             ] },
           });
           dispatch(ws, 2, "MESSAGE_CREATE", message(501, privateText));
+          if (supplemental) dispatch(ws, 3, "READY_SUPPLEMENTAL", { guilds: [], merged_presences: { friends: [], guilds: [] } });
         }
         if (packet.op === 6) {
           if (refuseResume) {
@@ -190,6 +192,10 @@ export function startDiscordProxy(upstream: URL) {
     /** Fail the next `count` activity deliveries with HTTP 500. */
     failWebhooks(count: number) {
       webhookFailures = count;
+    },
+    /** Follow READY with READY_SUPPLEMENTAL, as a full session does. */
+    sendSupplemental() {
+      supplemental = true;
     },
     /** Send raw text on the live socket (for malformed frames). */
     sendRaw(text: string) {

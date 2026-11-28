@@ -4,17 +4,19 @@ use discord_client::{
     gateway_protocol::{GatewaySession, GatewaySupervisor},
 };
 use futures::{
-    FutureExt, StreamExt,
+    FutureExt,
     future::{Either, select},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
-use worker::{Date, Delay, WebSocket, WebsocketEvent};
+use worker::{Date, Delay};
 
-pub async fn unread(token: &str, args: &Value) -> Result<Value, String> {
+use crate::discord::DiscordNetwork;
+
+pub async fn unread(network: &DiscordNetwork, token: &str, args: &Value) -> Result<Value, String> {
     let mut reducer = discord_client::inbox::State::default();
     {
-        let work = snapshot(token, &mut reducer).fuse();
+        let work = snapshot(network, token, &mut reducer).fuse();
         let timeout = Delay::from(Duration::from_secs(20)).fuse();
         futures::pin_mut!(work, timeout);
         if let Either::Left((result, _)) = select(work, timeout).await {
@@ -43,23 +45,18 @@ pub(super) fn render(
     json!({"unread": result, "coverage": coverage})
 }
 
-async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Result<(), String> {
-    let ws = WebSocket::connect(
-        "wss://gateway.discord.gg/?encoding=json&v=9"
-            .parse()
-            .map_err(|_| "invalid gateway URL")?,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    struct CloseSocket<'a>(&'a WebSocket);
-    impl Drop for CloseSocket<'_> {
-        fn drop(&mut self) {
-            let _ = self.0.close(Some(1000), Some("snapshot finished"));
-        }
-    }
-    let _close = CloseSocket(&ws);
-    let mut events = ws.events().map_err(|e| e.to_string())?;
-    ws.accept().map_err(|e| e.to_string())?;
+/// One short Gateway session through the account's network route (the same
+/// connector the inbox uses), read until READY_SUPPLEMENTAL, then closed.
+async fn snapshot(
+    network: &DiscordNetwork,
+    token: &str,
+    reducer: &mut discord_client::inbox::State,
+) -> Result<(), String> {
+    use discord_client::{
+        gateway_protocol::{CloseAction, close_action},
+        platform::{Frame, GatewayConnector, GatewaySocket},
+    };
+    let mut socket = network.connect("").await.map_err(|e| format!("{e:#}"))?;
     let now = || Date::now().as_millis() as i64;
     let mut session = GatewaySession::default();
     let mut supervisor = GatewaySupervisor::default();
@@ -72,95 +69,107 @@ async fn snapshot(token: &str, reducer: &mut discord_client::inbox::State) -> Re
     };
     let mut driver = Driver::new(identity, Duration::from_secs(20), false, now());
     let mut last_seq: Option<u64> = None;
-    loop {
-        let received_actions = match driver.next_deadline() {
-            Some(at) => {
-                let wait = u64::try_from(at - now()).unwrap_or(0);
-                let timer = Delay::from(Duration::from_millis(wait));
-                let packet = events.next();
-                futures::pin_mut!(timer, packet);
-                match select(packet, timer).await {
-                    Either::Left((event, _)) => {
-                        received(event, &mut driver, &mut session, &mut supervisor, now())?
-                    }
-                    Either::Right(_) => Some(driver.on_timer(now(), &mut session)),
-                }
+    let result = loop {
+        let wait = driver
+            .next_deadline()
+            .map_or(20_000, |at| at.saturating_sub(now()).max(0));
+        let frame = {
+            let next = socket.recv();
+            let timer = Delay::from(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
+            futures::pin_mut!(next, timer);
+            match select(next, timer).await {
+                Either::Left((frame, _)) => Some(frame),
+                Either::Right(_) => None,
             }
-            None => received(
-                events.next().await,
-                &mut driver,
+        };
+        let actions = match frame {
+            None => driver.on_timer(now(), &mut session),
+            // A clean end after READY still yields usable read states.
+            Some(None) => break ready_or("Discord closed the gateway before READY", reducer),
+            Some(Some(Err(e))) => break Err(format!("{e:#}")),
+            Some(Some(Ok(Frame::Close(close)))) => {
+                let code = close.map_or(1005, |(code, _)| code);
+                if code == 1000 {
+                    break ready_or("Discord closed the gateway before READY", reducer);
+                }
+                // Read the close code (register G18): a rejected credential
+                // or rate limit is reported as such, not as a generic failure.
+                break Err(match close_action(code) {
+                    CloseAction::RejectCredential => {
+                        format!("credential_rejected: Discord closed the gateway ({code})")
+                    }
+                    CloseAction::Throttle => {
+                        format!("gateway_cooldown: Discord closed the gateway ({code})")
+                    }
+                    _ => format!("Discord closed the gateway ({code})"),
+                });
+            }
+            Some(Some(Ok(Frame::Binary(bytes)))) => match String::from_utf8(bytes) {
+                Ok(text) => driver.on_text(
+                    &text,
+                    now(),
+                    &mut session,
+                    &mut supervisor,
+                    js_sys::Math::random(),
+                ),
+                Err(_) => break Err("Discord sent a binary Gateway frame that is not UTF-8".into()),
+            },
+            Some(Some(Ok(Frame::Text(text)))) => driver.on_text(
+                &text,
+                now(),
                 &mut session,
                 &mut supervisor,
-                now(),
-            )?,
+                js_sys::Math::random(),
+            ),
         };
-        let Some(actions) = received_actions else {
-            // A clean end after READY still yields usable read states.
-            return if reducer.my_id().is_empty() {
-                Err("Discord gateway closed before READY".into())
-            } else {
-                Ok(())
-            };
-        };
+        let mut finished = None;
         for action in actions {
             match action {
-                Action::Send(packet) => ws.send(&packet).map_err(|e| e.to_string())?,
-                Action::Close(code) => {
-                    let _ = ws.close(Some(code), Some("snapshot ended"));
+                Action::Send(packet) => {
+                    if let Err(e) = socket.send(Frame::Text(packet.to_string())).await {
+                        finished = Some(Err(format!("{e:#}")));
+                        break;
+                    }
                 }
+                Action::Close(_) | Action::Disconnected | Action::InvalidateCheckpoint => {}
                 Action::End(end) => {
-                    return Err(format!("Discord gateway ended the snapshot ({end:?})"));
+                    finished = Some(Err(format!("Discord gateway ended the snapshot ({end:?})")));
+                    break;
                 }
-                Action::Disconnected | Action::InvalidateCheckpoint => {}
                 Action::Dispatch { event, seq, data } => {
                     driver.dispatched(now());
                     if last_seq.is_some_and(|last| seq <= last) {
                         continue;
                     }
                     if last_seq.is_some_and(|last| last.checked_add(1) != Some(seq)) {
-                        return Err("Discord gateway snapshot has a sequence gap".into());
+                        finished = Some(Err("Discord gateway snapshot has a sequence gap".into()));
+                        break;
                     }
                     last_seq = Some(seq);
                     reducer.apply(&event, &data, discord_client::snowflake_at(now()));
                     if event == "READY_SUPPLEMENTAL" {
-                        return Ok(());
+                        finished = Some(Ok(()));
+                        break;
                     }
                 }
             }
         }
-    }
+        if let Some(result) = finished {
+            break result;
+        }
+    };
+    // A one-shot snapshot ends its session (register G50 records this cost).
+    let _ = socket
+        .send(Frame::Close(Some((1000, "snapshot finished".into()))))
+        .await;
+    result
 }
 
-/// Feeds one socket event to the driver. A clean close or end of stream
-/// finishes the snapshot if READY was seen.
-/// `None` means the stream ended cleanly (end of events or close 1000).
-fn received(
-    event: Option<worker::Result<WebsocketEvent>>,
-    driver: &mut Driver,
-    session: &mut GatewaySession,
-    supervisor: &mut GatewaySupervisor,
-    now: i64,
-) -> Result<Option<Vec<Action>>, String> {
-    let Some(event) = event else {
-        return Ok(None);
-    };
-    match event.map_err(|e| e.to_string())? {
-        WebsocketEvent::Message(message) => {
-            let Some(text) = message.text() else {
-                return Err("Discord gateway returned an unexpected binary message".into());
-            };
-            Ok(Some(driver.on_text(
-                &text,
-                now,
-                session,
-                supervisor,
-                js_sys::Math::random(),
-            )))
-        }
-        WebsocketEvent::Close(close) if close.code() == 1000 => Ok(None),
-        WebsocketEvent::Close(close) => {
-            Err(format!("Discord closed the gateway ({})", close.code()))
-        }
+fn ready_or(message: &str, reducer: &discord_client::inbox::State) -> Result<(), String> {
+    if reducer.my_id().is_empty() {
+        Err(message.into())
+    } else {
+        Ok(())
     }
 }
 
