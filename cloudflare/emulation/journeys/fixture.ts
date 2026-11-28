@@ -52,6 +52,7 @@ export function startDiscordProxy(upstream: URL) {
   let revoked = false;
   let rejected = false;
   let refuseResume = false;
+  const closes: number[] = [];
   const webhooks: { body: string; authorization: string | null; status: number }[] = [];
   let webhookFailures = 0;
   let limited: { path: string; retryAfter: number } | undefined;
@@ -96,8 +97,9 @@ export function startDiscordProxy(upstream: URL) {
         sockets.add(ws);
         send(ws, { op: 10, d: { heartbeat_interval: 45_000 } });
       },
-      close(ws) {
+      close(ws, code) {
         sockets.delete(ws);
+        closes.push(code);
       },
       async message(ws, raw) {
         const packet: GatewayPacket = JSON.parse(String(raw));
@@ -181,6 +183,10 @@ export function startDiscordProxy(upstream: URL) {
       }
     },
     webhooks,
+    closes,
+    get open() {
+      return sockets.size;
+    },
     /** Fail the next `count` activity deliveries with HTTP 500. */
     failWebhooks(count: number) {
       webhookFailures = count;

@@ -41,8 +41,9 @@ use worker::{
 const POLICY: Policy = Policy::ON_DEMAND;
 
 /// The production policy, except that fixture journeys may shorten the
-/// recovery interval with `INBOX_TEST_RECOVERY_MS` to observe alarms. The
-/// public and binding routes ignore it.
+/// recovery interval (`INBOX_TEST_RECOVERY_MS`) and the active window
+/// (`INBOX_TEST_ACTIVE_WINDOW_MS`) to observe alarms and idling. The public and
+/// binding routes ignore both.
 fn fixture_policy(env: &Env) -> Policy {
     let fixture = env
         .var("DISCORD_NETWORK_ROUTE")
@@ -52,8 +53,14 @@ fn fixture_policy(env: &Env) -> Policy {
         .ok()
         .and_then(|v| v.to_string().parse::<i64>().ok())
         .filter(|ms| fixture && *ms > 0);
+    let window = env
+        .var("INBOX_TEST_ACTIVE_WINDOW_MS")
+        .ok()
+        .and_then(|v| v.to_string().parse::<i64>().ok())
+        .filter(|ms| fixture && *ms > 0);
     Policy {
         recovery_ms: recovery.unwrap_or(POLICY.recovery_ms),
+        active_window_ms: window.or(POLICY.active_window_ms),
         ..POLICY
     }
 }
@@ -706,6 +713,16 @@ impl Account {
         }
     }
 
+    /// When the active window closes, for an on-demand policy.
+    fn idle_at(&self) -> Option<i64> {
+        self.policy.active_window_ms.map(|window| {
+            self.last_request
+                .get()
+                .saturating_add(window)
+                .max(self.job_window_until.get())
+        })
+    }
+
     fn idle(&self) -> bool {
         self.policy.idle(
             self.now_ms(),
@@ -959,12 +976,19 @@ async fn gateway(account: &Rc<Account>) -> std::result::Result<(), String> {
     let mut supervisor = GatewaySupervisor::default();
     loop {
         if account.idle() {
-            let _ = socket.send(Frame::Close(Some((1000, "idle".into())))).await;
+            // Resumable: a request soon after idle can still Resume (G48).
+            let _ = socket.send(Frame::Close(Some((4000, "idle".into())))).await;
             return Ok(());
         }
+        // Wake for the driver's next deadline or the end of the active
+        // window, whichever is first, so the idle close is not late.
+        let now = account.now_ms();
         let wait = driver
             .next_deadline()
-            .map_or(20_000, |at| at.saturating_sub(account.now_ms()).max(0));
+            .into_iter()
+            .chain(account.idle_at())
+            .min()
+            .map_or(20_000, |at| at.saturating_sub(now).max(0));
         let actions = {
             let next = socket.recv();
             let timer = Delay::from(Duration::from_millis(u64::try_from(wait).unwrap_or(0)));
