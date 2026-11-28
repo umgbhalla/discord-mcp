@@ -10,12 +10,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 
 use crate::params::{
-    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
-    FindUserParams, GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, LoginParams, Member,
-    MemberParams, MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams,
-    PollVotersParams, ReactParams, ReactionUsersParams, ReadParams, Roles, RolesParams, SearchPage,
-    SearchParams, SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, UserList,
-    Users,
+    AuditLog, AuditLogParams, Bans, BansParams, ChannelDetails, ChannelParams, Channels,
+    ChannelsParams, DmChannel, DmParams, Dms, DmsParams, EditParams, FindUserParams, GetMessage,
+    GuildDetails, GuildPage, GuildParams, Guilds, LoginParams, Member, MemberParams,
+    MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams, PollVotersParams,
+    ReactParams, ReactionUsersParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams,
+    SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, UserList, Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -32,6 +32,9 @@ pub const LIST_ROLES: &str = "discord_list_roles";
 pub const GET_MEMBER: &str = "discord_get_member";
 pub const REACTION_USERS: &str = "discord_list_reaction_users";
 pub const POLL_VOTERS: &str = "discord_list_poll_voters";
+pub const GET_DM: &str = "discord_get_dm";
+pub const LIST_BANS: &str = "discord_list_bans";
+pub const AUDIT_LOG: &str = "discord_get_audit_log";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -492,6 +495,33 @@ pub const TOOLS: &[ToolContract] = &[
         READ_HINTS,
         PollVotersParams,
         Some(schema::<UserList>)
+    ),
+    route!(
+        GET_DM,
+        "Get Discord DM",
+        "Read the existing direct message channel with one user, by their user ID. Does not open a new DM.",
+        Read,
+        READ_HINTS,
+        DmParams,
+        Some(schema::<DmChannel>)
+    ),
+    route!(
+        LIST_BANS,
+        "List Discord server bans",
+        "List a server's bans with their reasons. Needs ban permission in that server. Page with before or after.",
+        Read,
+        READ_HINTS,
+        BansParams,
+        Some(schema::<Bans>)
+    ),
+    route!(
+        AUDIT_LOG,
+        "Get Discord audit log",
+        "Read a server's audit log, filtered by user, target or action type. Needs audit log permission in that server.",
+        Read,
+        READ_HINTS,
+        AuditLogParams,
+        Some(schema::<AuditLog>)
     ),
     route!(
         "discord_list_guilds",

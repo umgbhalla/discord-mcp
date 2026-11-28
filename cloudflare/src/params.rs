@@ -28,6 +28,9 @@ pub(crate) async fn read(
             | contract::GET_MEMBER
             | contract::REACTION_USERS
             | contract::POLL_VOTERS
+            | contract::GET_DM
+            | contract::LIST_BANS
+            | contract::AUDIT_LOG
             | "discord_list_guilds"
             | "discord_list_channels"
             | "discord_list_dms"
@@ -54,6 +57,9 @@ pub(crate) async fn read(
         contract::GET_MEMBER => shared(reads::get_member(&rest, &parse(args)?).await),
         contract::REACTION_USERS => shared(reads::list_reaction_users(&rest, &parse(args)?).await),
         contract::POLL_VOTERS => shared(reads::list_poll_voters(&rest, &parse(args)?).await),
+        contract::GET_DM => shared(reads::get_dm(&rest, &parse(args)?).await),
+        contract::LIST_BANS => shared(reads::list_bans(&rest, &parse(args)?).await),
+        contract::AUDIT_LOG => shared(reads::get_audit_log(&rest, &parse(args)?).await),
         "discord_list_guilds" => shared(reads::list_guilds(&rest, &parse(args)?).await),
         "discord_list_channels" => shared(reads::list_channels(&rest, &parse(args)?).await),
         "discord_list_dms" => shared(reads::list_dms(&rest, &parse(args)?).await),

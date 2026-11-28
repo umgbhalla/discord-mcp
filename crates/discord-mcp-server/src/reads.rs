@@ -10,11 +10,11 @@ use discord_client::{Message, Query, User};
 use serde_json::Value;
 
 use crate::params::{
-    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
-    Messages, PinPage, PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles,
-    RolesParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, UserList, Users,
-    found_user,
+    AuditLog, AuditLogParams, Bans, BansParams, ChannelDetails, ChannelParams, Channels,
+    ChannelsParams, DmChannel, DmParams, Dms, DmsParams, FindUserParams, GetMessage, GuildDetails,
+    GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams, Messages, PinPage,
+    PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles, RolesParams, SearchPage,
+    SearchParams, ThreadDetails, Threads, ThreadsParams, UserList, Users, found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -61,6 +61,50 @@ fn user_page(
         after: after.map(|a| id(a, "after")).transpose()?,
         limit,
     })
+}
+
+fn opt_id(value: Option<&str>, name: &str) -> Result<Option<u64>> {
+    value.map(|v| id(v, name)).transpose()
+}
+
+/// `discord_get_dm`.
+pub async fn get_dm<H: Http>(rest: &Rest<'_, H>, p: &DmParams) -> Result<DmChannel> {
+    let dm = rest.dm_channel(id(&p.user_id, "user_id")?).await?;
+    Ok(DmChannel { channel: dm.raw })
+}
+
+/// `discord_list_bans`.
+pub async fn list_bans<H: Http>(rest: &Rest<'_, H>, p: &BansParams) -> Result<Bans> {
+    use discord_client::rest::guilds::SnowflakeCursor;
+    let cursor = match (
+        opt_id(p.before.as_deref(), "before")?,
+        opt_id(p.after.as_deref(), "after")?,
+    ) {
+        (Some(_), Some(_)) => anyhow::bail!("pass before or after, not both"),
+        (Some(before), None) => Some(SnowflakeCursor::Before(before)),
+        (None, Some(after)) => Some(SnowflakeCursor::After(after)),
+        (None, None) => None,
+    };
+    let bans = rest
+        .guild_bans(id(&p.guild_id, "guild_id")?, cursor, p.limit.unwrap_or(100))
+        .await?;
+    Ok(Bans { bans })
+}
+
+/// `discord_get_audit_log`.
+pub async fn get_audit_log<H: Http>(rest: &Rest<'_, H>, p: &AuditLogParams) -> Result<AuditLog> {
+    let query = discord_client::rest::guilds::AuditLogQuery {
+        before: opt_id(p.before.as_deref(), "before")?,
+        after: opt_id(p.after.as_deref(), "after")?,
+        limit: p.limit,
+        user_id: opt_id(p.user_id.as_deref(), "user_id")?,
+        target_id: opt_id(p.target_id.as_deref(), "target_id")?,
+        action_type: p.action_type,
+    };
+    let audit_log = rest
+        .guild_audit_log(id(&p.guild_id, "guild_id")?, &query)
+        .await?;
+    Ok(AuditLog { audit_log })
 }
 
 /// `discord_list_reaction_users`.
@@ -530,6 +574,28 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_list_poll_voters", &out);
+
+        let dm = json!({"id": "200", "type": 1, "recipients": [{"id": "2", "username": "bob"}]});
+        let out = ready(get_dm(
+            &Rest::new(&Fixture(dm)),
+            &args(json!({"user_id": "2"})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_dm", &out);
+        let bans = json!([{"user": {"id": "3", "username": "c"}, "reason": "spam"}]);
+        let out = ready(list_bans(
+            &Rest::new(&Fixture(bans)),
+            &args(json!({"guild_id": "10"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_bans", &out);
+        let log = json!({"audit_log_entries": [], "users": [], "webhooks": []});
+        let out = ready(get_audit_log(
+            &Rest::new(&Fixture(log)),
+            &args(json!({"guild_id": "10"})),
+        ))
+        .unwrap();
+        matches_contract("discord_get_audit_log", &out);
 
         let user = json!({"id": "5", "username": "a", "global_name": null, "discriminator": "0"});
         let out = ready(get_account(&Rest::new(&Fixture(user)))).unwrap();

@@ -465,6 +465,60 @@ pub struct ReactParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct DmParams {
+    /// The other user's ID.
+    pub user_id: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DmChannel {
+    /// Discord's private channel object for the existing DM with that user.
+    pub channel: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct BansParams {
+    /// Server (guild) ID. Needs ban permission.
+    pub guild_id: String,
+    /// Bans before this user ID.
+    pub before: Option<String>,
+    /// Bans after this user ID.
+    pub after: Option<String>,
+    /// Bans per page (1–1000, default 100).
+    pub limit: Option<u16>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Bans {
+    /// Discord's ban objects: the user and the reason.
+    pub bans: Vec<Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AuditLogParams {
+    /// Server (guild) ID. Needs audit log permission.
+    pub guild_id: String,
+    /// Entries before this entry ID.
+    pub before: Option<String>,
+    /// Entries after this entry ID.
+    pub after: Option<String>,
+    /// Entries per page (1–100, default 50).
+    pub limit: Option<u8>,
+    /// Only actions by this user.
+    pub user_id: Option<String>,
+    /// Only actions on this target.
+    pub target_id: Option<String>,
+    /// Only this audit log action type.
+    pub action_type: Option<u16>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AuditLog {
+    /// Discord's audit log: entries, users, webhooks, threads, integrations.
+    pub audit_log: Value,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct ReactionUsersParams {
     /// Channel, thread, or DM ID.
     pub channel_id: String,

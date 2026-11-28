@@ -1,10 +1,11 @@
 use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
-    ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
-    GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
-    Messages, PinPage, PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles,
-    RolesParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams,
-    UserList, Users, found_user,
+    AuditLog, AuditLogParams, Bans, BansParams, ChannelDetails, ChannelParams, Channels,
+    ChannelsParams, DmChannel, DmParams, Dms, DmsParams, FindUserParams, GetMessage, GuildDetails,
+    GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams, Messages, PinPage,
+    PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles, RolesParams, SearchPage,
+    SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, UserList, Users,
+    found_user,
 };
 use discord_client as discord;
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -36,6 +37,39 @@ impl DiscordServer {
         Parameters(p): Parameters<GuildParams>,
     ) -> ToolResult<Json<GuildDetails>> {
         crate::reads::get_guild(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_get_dm(
+        &self,
+        Parameters(p): Parameters<DmParams>,
+    ) -> ToolResult<Json<DmChannel>> {
+        crate::reads::get_dm(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_list_bans(
+        &self,
+        Parameters(p): Parameters<BansParams>,
+    ) -> ToolResult<Json<Bans>> {
+        crate::reads::list_bans(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_get_audit_log(
+        &self,
+        Parameters(p): Parameters<AuditLogParams>,
+    ) -> ToolResult<Json<AuditLog>> {
+        crate::reads::get_audit_log(&self.discord.rest(), &p)
             .await
             .map(Json)
             .map_err(|e| tool_error(&e))
