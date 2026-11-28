@@ -13,8 +13,9 @@ use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, EditParams,
     FindUserParams, GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, LoginParams, Member,
     MemberParams, MentionsParams, MessageParams, Messages, NoArguments, PinPage, PinsParams,
-    ReactParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams, SendParams, Threads,
-    ThreadsParams, UnreadChannels, UnreadParams, Users,
+    PollVotersParams, ReactParams, ReactionUsersParams, ReadParams, Roles, RolesParams, SearchPage,
+    SearchParams, SendParams, Threads, ThreadsParams, UnreadChannels, UnreadParams, UserList,
+    Users,
 };
 
 pub const MODERN_VERSION: &str = "2026-07-28";
@@ -29,6 +30,8 @@ pub const GET_CHANNEL: &str = "discord_get_channel";
 pub const GET_GUILD: &str = "discord_get_guild";
 pub const LIST_ROLES: &str = "discord_list_roles";
 pub const GET_MEMBER: &str = "discord_get_member";
+pub const REACTION_USERS: &str = "discord_list_reaction_users";
+pub const POLL_VOTERS: &str = "discord_list_poll_voters";
 pub const UNREAD: &str = "discord_unread";
 
 const COMMON_INSTRUCTIONS: &str = "Access to the user's own Discord account (servers, channels, DMs). \
@@ -471,6 +474,24 @@ pub const TOOLS: &[ToolContract] = &[
         READ_HINTS,
         MemberParams,
         Some(schema::<Member>)
+    ),
+    route!(
+        REACTION_USERS,
+        "List Discord reaction users",
+        "List who reacted to a message with one emoji (normal or super reactions). Pass the last user ID as after for the next page.",
+        Read,
+        READ_HINTS,
+        ReactionUsersParams,
+        Some(schema::<UserList>)
+    ),
+    route!(
+        POLL_VOTERS,
+        "List Discord poll voters",
+        "List who voted for one answer of a poll. Pass the last user ID as after for the next page.",
+        Read,
+        READ_HINTS,
+        PollVotersParams,
+        Some(schema::<UserList>)
     ),
     route!(
         "discord_list_guilds",

@@ -2,8 +2,9 @@ use super::{DiscordServer, ToolResult, tool_error};
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
     GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
-    Messages, PinPage, PinsParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams,
-    Threads, ThreadsParams, UnreadChannels, UnreadParams, Users, found_user,
+    Messages, PinPage, PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles,
+    RolesParams, SearchPage, SearchParams, Threads, ThreadsParams, UnreadChannels, UnreadParams,
+    UserList, Users, found_user,
 };
 use discord_client as discord;
 use rmcp::{Json, handler::server::wrapper::Parameters, tool, tool_router};
@@ -35,6 +36,28 @@ impl DiscordServer {
         Parameters(p): Parameters<GuildParams>,
     ) -> ToolResult<Json<GuildDetails>> {
         crate::reads::get_guild(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_list_reaction_users(
+        &self,
+        Parameters(p): Parameters<ReactionUsersParams>,
+    ) -> ToolResult<Json<UserList>> {
+        crate::reads::list_reaction_users(&self.discord.rest(), &p)
+            .await
+            .map(Json)
+            .map_err(|e| tool_error(&e))
+    }
+
+    #[tool]
+    async fn discord_list_poll_voters(
+        &self,
+        Parameters(p): Parameters<PollVotersParams>,
+    ) -> ToolResult<Json<UserList>> {
+        crate::reads::list_poll_voters(&self.discord.rest(), &p)
             .await
             .map(Json)
             .map_err(|e| tool_error(&e))

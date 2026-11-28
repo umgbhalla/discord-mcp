@@ -465,6 +465,39 @@ pub struct ReactParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct ReactionUsersParams {
+    /// Channel, thread, or DM ID.
+    pub channel_id: String,
+    pub message_id: String,
+    /// Unicode emoji, or a custom emoji as `name:id` or `<:name:id>`.
+    pub emoji: String,
+    /// true: only super reactions; false: only normal ones. Default normal.
+    pub burst: Option<bool>,
+    /// Start after this user ID.
+    pub after: Option<String>,
+    /// Users per page (1–100, default 25).
+    pub limit: Option<u8>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PollVotersParams {
+    /// Channel, thread, or DM ID.
+    pub channel_id: String,
+    /// The poll's message ID.
+    pub message_id: String,
+    pub answer_id: u64,
+    /// Start after this user ID.
+    pub after: Option<String>,
+    /// Users per page (1–100, default 25).
+    pub limit: Option<u8>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct UserList {
+    pub users: Vec<discord::User>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct RolesParams {
     /// Server (guild) ID.
     pub guild_id: String,

@@ -12,8 +12,9 @@ use serde_json::Value;
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
     GetMessage, GuildDetails, GuildPage, GuildParams, Guilds, Member, MemberParams, MentionsParams,
-    Messages, PinPage, PinsParams, ReadParams, Roles, RolesParams, SearchPage, SearchParams,
-    ThreadDetails, Threads, ThreadsParams, Users, found_user,
+    Messages, PinPage, PinsParams, PollVotersParams, ReactionUsersParams, ReadParams, Roles,
+    RolesParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, UserList, Users,
+    found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -50,6 +51,61 @@ pub async fn get_guild<H: Http>(rest: &Rest<'_, H>, p: &GuildParams) -> Result<G
         .guild_details(id(&p.guild_id, "guild_id")?, p.with_counts)
         .await?;
     Ok(GuildDetails::from(guild.raw))
+}
+
+fn user_page(
+    after: Option<&str>,
+    limit: Option<u8>,
+) -> Result<discord_client::rest::messages::UserPage> {
+    Ok(discord_client::rest::messages::UserPage {
+        after: after.map(|a| id(a, "after")).transpose()?,
+        limit,
+    })
+}
+
+/// `discord_list_reaction_users`.
+pub async fn list_reaction_users<H: Http>(
+    rest: &Rest<'_, H>,
+    p: &ReactionUsersParams,
+) -> Result<UserList> {
+    use discord_client::rest::messages::ReactionType;
+    let kind = p.burst.map(|burst| {
+        if burst {
+            ReactionType::Burst
+        } else {
+            ReactionType::Regular
+        }
+    });
+    let users = rest
+        .reaction_users(
+            id(&p.channel_id, "channel_id")?,
+            id(&p.message_id, "message_id")?,
+            &p.emoji,
+            kind,
+            &user_page(p.after.as_deref(), p.limit)?,
+        )
+        .await?;
+    Ok(UserList {
+        users: users.into_iter().map(|u| u.model).collect(),
+    })
+}
+
+/// `discord_list_poll_voters`.
+pub async fn list_poll_voters<H: Http>(
+    rest: &Rest<'_, H>,
+    p: &PollVotersParams,
+) -> Result<UserList> {
+    let users = rest
+        .poll_voters(
+            id(&p.channel_id, "channel_id")?,
+            id(&p.message_id, "message_id")?,
+            p.answer_id,
+            &user_page(p.after.as_deref(), p.limit)?,
+        )
+        .await?;
+    Ok(UserList {
+        users: users.into_iter().map(|u| u.model).collect(),
+    })
 }
 
 /// `discord_list_roles`.
@@ -460,6 +516,20 @@ mod tests {
         ))
         .unwrap();
         matches_contract("discord_get_member", &out);
+
+        let users = json!([{"id": "1", "username": "a"}]);
+        let out = ready(list_reaction_users(
+            &Rest::new(&Fixture(users.clone())),
+            &args(json!({"channel_id": "20", "message_id": "11", "emoji": "👍"})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_reaction_users", &out);
+        let out = ready(list_poll_voters(
+            &Rest::new(&Fixture(json!({"users": users}))),
+            &args(json!({"channel_id": "20", "message_id": "11", "answer_id": 1})),
+        ))
+        .unwrap();
+        matches_contract("discord_list_poll_voters", &out);
 
         let user = json!({"id": "5", "username": "a", "global_name": null, "discriminator": "0"});
         let out = ready(get_account(&Rest::new(&Fixture(user)))).unwrap();

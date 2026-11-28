@@ -19,11 +19,11 @@ defines the hosted and native storage and execution model.
 | Register | Requirements | Met | Open | Status |
 |---|---|---|---|---|
 | [`01-message-metadata.md`](01-message-metadata.md) — Message metadata | 326 | 243 | 83 | open |
-| [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 72 | 168 | open |
+| [`02-rest-endpoints.md`](02-rest-endpoints.md) — REST surface | 240 | 74 | 166 | open |
 | [`03-gateway.md`](03-gateway.md) — Gateway surface | 443 | 168 | 275 | open |
 | [`04-unread-state.md`](04-unread-state.md) — Unread and notification state | 153 | 118 | 35 | open |
 | [`05-tools-auth.md`](05-tools-auth.md) — Tool surface and platform | 188 | 82 | 106 | open |
-| **Total** | **1350** | **683** | **667** | **open** |
+| **Total** | **1350** | **685** | **665** | **open** |
 
 ## How a requirement closes
 
