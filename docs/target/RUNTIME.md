@@ -33,9 +33,8 @@ Keep Discord credentials and MCP authentication secrets in their respective
 secret providers. A credential change fences pending jobs and reads and forces
 reverification. Native and hosted stores each have their own revision and
 cursor space. When multiple clients need one snapshot, point their reads at the
-same account service. Keep the existing `ACCOUNT_READS` binding during the
-transition. Legacy private cache entries must respect scope denial or bypass
-cache before exposing the hosted inbox. [Current Worker setup](../../cloudflare/README.md)
+same account service. The legacy `ACCOUNT_READS` cache is retired (migration `v3`
+deletes it), so no private cache entry can outlive a scope denial. [Current Worker setup](../../cloudflare/README.md)
 
 On demand, attempt Gateway Resume while Discord accepts the checkpoint. Otherwise
 start a new session, reestablish channel access, and reconcile known gaps.

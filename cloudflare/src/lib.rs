@@ -1,4 +1,3 @@
-mod cache;
 mod discord;
 mod inbox;
 mod modern;
@@ -8,7 +7,6 @@ mod protocol;
 mod unread;
 pub mod webhook;
 
-pub use cache::AccountReads;
 pub use inbox::AccountInbox;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

@@ -6,10 +6,6 @@ compatibility_date = "2026-11-26"
 command = "worker-build --release --locked"
 
 [[durable_objects.bindings]]
-name = "ACCOUNT_READS"
-class_name = "AccountReads"
-
-[[durable_objects.bindings]]
 name = "ACCOUNT_INBOX"
 class_name = "AccountInbox"
 
@@ -17,10 +13,16 @@ class_name = "AccountInbox"
 tag = "v1"
 new_sqlite_classes = ["AccountReads"]
 
-# Additive: the inbox gets its own namespace; AccountReads is untouched.
+# Additive: the inbox gets its own namespace.
 [[migrations]]
 tag = "v2"
 new_sqlite_classes = ["AccountInbox"]
+
+# The legacy read cache is retired: every hosted read uses the shared tools and
+# the inbox object. This deletes the class and its stored cache entries.
+[[migrations]]
+tag = "v3"
+deleted_classes = ["AccountReads"]
 
 [vars]
 # Lists discord_inbox, discord_inbox_history and discord_inbox_search.

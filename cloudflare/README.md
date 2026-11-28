@@ -29,14 +29,10 @@ outbound reads. `MCP_ACCESS_TOKEN` is a separate high-entropy secret for MCP
 clients. Clients send the latter as `Authorization: Bearer <MCP_ACCESS_TOKEN>`.
 Keep both secrets outside the repository. Use a client supporting MCP over HTTP.
 
-The Worker sends reads to an SQLite-backed Durable Object selected by a digest
-of the Discord credential. It caches successful small results for reuse for
-15 seconds and keeps up to 256 entries. Expiration controls reuse; cached
-content can remain in storage until cleanup on a later write. Rotating the
-Discord credential selects a different object. A cache miss uses Discord HTTPS,
-or a short-lived outbound Gateway WebSocket for unread state. No account writes
-or message acknowledgements are exposed. Discord rate limits and gateway
-availability apply. The cache is for repeated queries, not a full account archive.
+Plain reads go straight to Discord HTTPS through the shared read tools, and
+`discord_unread` without the inbox uses a short-lived outbound Gateway
+WebSocket. No account writes or message acknowledgements are exposed. Discord
+rate limits and Gateway availability apply.
 
 ## Inbox (opt-in)
 
@@ -60,7 +56,7 @@ commits in one `storage.transactionSync` call, so a failed statement rolls back
 the whole dispatch. The object never sends, edits or acknowledges anything.
 
 The class has its own `v2` migration and binding (`ACCOUNT_INBOX`). The
-`AccountReads` cache and its `v1` migration are unchanged.
+retired `AccountReads` cache (`v1`) is deleted by migration `v3`.
 
 For local emulation only, `DISCORD_API_ORIGIN` and `DISCORD_GATEWAY_URL` point
 the object at a fixture server instead of Discord. `INBOX_TEST_REJECT_MESSAGE_ID`
@@ -69,8 +65,7 @@ three unset in deployments.
 
 ## Network
 
-HTTPS clients reach the Worker at `/mcp`. The `AccountReads` Durable Object
-makes an upstream request on a legacy REST cache miss. The default
+HTTPS clients reach the Worker at `/mcp`. The default
 `DISCORD_NETWORK_ROUTE=public` uses Discord's HTTPS REST endpoint. Public
 Gateway connections use WebSocket upgrades over HTTPS. A Gateway socket
 opened by a Durable Object stays active until the session closes.
@@ -118,8 +113,8 @@ in `wrangler.toml`. The public route rejects these overrides. Tests use the
 production MCP REST handler and a separate emulation-only Gateway probe.
 
 Local emulation on 2026-11-27 measured 20 uncached `discord_get_message`
-calls per route after one warm-up call. Each sample includes local MCP, the
-`AccountReads` object, and one fixture GET.
+calls per route after one warm-up call. Each sample included local MCP, the
+then-current `AccountReads` cache object (since retired), and one fixture GET.
 
 | Emulated REST route | p50 | p95 |
 | --- | ---: | ---: |
