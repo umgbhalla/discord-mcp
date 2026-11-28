@@ -107,6 +107,7 @@ impl DmsParams {
                         .flatten()
                         .map(discord::User::from)
                         .collect(),
+                    raw,
                 })
                 .collect(),
         }
@@ -772,6 +773,9 @@ pub struct DmDetails {
     channel: discord::Dm,
     /// Recipient IDs, usernames and display names when Discord supplies them.
     recipient_details: Box<[discord::User]>,
+    /// Discord's private channel object: group owner and icon, message
+    /// request and spam markers, and unknown additions.
+    raw: Value,
 }
 
 #[derive(Serialize, JsonSchema)]
