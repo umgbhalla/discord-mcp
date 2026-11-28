@@ -135,7 +135,7 @@ impl DiscordServer {
         let previews = page
             .threads
             .iter_mut()
-            .filter_map(|t| t.first_message.as_mut());
+            .filter_map(|t| t.thread.first_message.as_mut());
         self.discord.resolve_mentions(previews.collect()).await;
         Ok(Json(page))
     }

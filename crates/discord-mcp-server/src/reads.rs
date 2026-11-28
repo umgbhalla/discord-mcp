@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::params::{
     ChannelDetails, ChannelParams, Channels, ChannelsParams, Dms, DmsParams, FindUserParams,
     GetMessage, GuildDetails, GuildPage, Guilds, MentionsParams, Messages, PinPage, PinsParams,
-    ReadParams, SearchPage, SearchParams, Threads, ThreadsParams, Users, found_user,
+    ReadParams, SearchPage, SearchParams, ThreadDetails, Threads, ThreadsParams, Users, found_user,
 };
 
 fn query(pairs: Vec<(&'static str, String)>) -> Query {
@@ -146,10 +146,14 @@ pub async fn list_threads<H: Http>(rest: &Rest<'_, H>, p: &ThreadsParams) -> Res
         threads: page
             .threads
             .into_iter()
-            .map(|thread| thread.thread.model)
+            .map(|thread| ThreadDetails {
+                raw: thread.thread.raw,
+                thread: thread.thread.model,
+            })
             .collect(),
-        has_more: None,
-        total_results: None,
+        has_more: page.has_more,
+        total_results: page.total_results,
+        members: page.raw["members"].as_array().cloned().unwrap_or_default(),
     })
 }
 
@@ -323,6 +327,31 @@ mod tests {
             "neighbours are kept as context"
         );
         assert_eq!(page.total_results, 3);
+    }
+
+    #[test]
+    fn threads_keep_discords_object_paging_and_membership() {
+        let body = json!({
+            "threads": [{"id": "300", "type": 11, "name": "t", "parent_id": "6",
+                "owner_id": "9", "message_count": 4, "rate_limit_per_user": 5, "flags": 2,
+                "applied_tags": ["77"],
+                "thread_metadata": {"archived": false, "locked": true, "auto_archive_duration": 1440}}],
+            "members": [{"id": "300", "user_id": "1", "flags": 1}],
+            "has_more": true, "total_results": 12, "first_messages": []
+        });
+        let page = ready(list_threads(
+            &Rest::new(&Fixture(body)),
+            &args(json!({"channel_id": "6"})),
+        ))
+        .unwrap();
+        assert_eq!(page.has_more, Some(true));
+        assert_eq!(page.total_results, Some(12));
+        assert_eq!(page.members.len(), 1);
+        let raw = &page.threads[0].raw;
+        assert_eq!(raw["applied_tags"][0], "77");
+        assert_eq!(raw["thread_metadata"]["locked"], true);
+        assert_eq!(raw["owner_id"], "9");
+        matches_contract("discord_list_threads", &page);
     }
 
     #[test]

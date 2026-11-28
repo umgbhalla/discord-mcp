@@ -855,11 +855,23 @@ pub struct SearchPage {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Threads {
-    pub threads: Vec<discord::Thread>,
+    pub threads: Vec<ThreadDetails>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_more: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_results: Option<u64>,
+    /// The account's membership in the listed threads, as Discord returns it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<Value>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ThreadDetails {
+    #[serde(flatten)]
+    pub thread: discord::Thread,
+    /// Discord's thread object: owner, counts, slowmode, flags, full
+    /// `thread_metadata`, `applied_tags` and unknown additions.
+    pub raw: Value,
 }
 
 #[derive(Serialize, JsonSchema)]
