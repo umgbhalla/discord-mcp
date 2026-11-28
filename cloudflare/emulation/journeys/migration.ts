@@ -7,7 +7,7 @@ type Row = { value: number };
 const store = new URL("../../../crates/discord-client/src/inbox/store/", import.meta.url);
 
 /** The SQL string literals of one `const NAME` in the Rust schema module. */
-async function statements(name: string): Promise<string[]> {
+export async function statements(name: string): Promise<string[]> {
   const source = await readFile(new URL("schema.rs", store), "utf8");
   const start = source.indexOf(`const ${name}:`);
   assert.ok(start >= 0, `schema.rs has no ${name}`);
@@ -16,7 +16,7 @@ async function statements(name: string): Promise<string[]> {
 }
 
 /** The newest schema version this build migrates to. */
-async function latest(): Promise<number> {
+export async function latest(): Promise<number> {
   const source = await readFile(new URL("migrate.rs", store), "utf8");
   return Math.max(...[...source.matchAll(/\((\d+), schema::V\d+\)/g)].map((m) => Number(m[1])));
 }
